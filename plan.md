@@ -1,0 +1,202 @@
+# Planning PE — Plan de développement
+
+## 1. Vision
+
+Application web de planning d'équipes pour entreprises industrielles et tertiaires. Versatile : roulements postés, horaires variables, gestion multi-sites. Déployable en un container Docker, authentification entreprise intégrée.
+
+## 2. Objectifs techniques
+
+| Critère | Cible |
+|---------|-------|
+| Déploiement | Docker Compose, image unique |
+| Performance | < 200ms p95 sur les vues planning |
+| Concurrence | < 500 utilisateurs simultanés |
+| DB concurrente | Transactions ACID, pas de corruption sous charge |
+| UI | Moderne, responsive, accessible (WCAG AA) |
+
+## 3. Stack technique retenue
+
+### Backend
+- **Framework** : FastAPI (Python 3.12+) — rapide, async natif, OpenAPI auto-généré
+- **ORM** : SQLAlchemy 2.0 avec async — transactions robustes, pool de connexions
+- **Base de données** : PostgreSQL 16 — MVCC, row-level locking, pas de corruption concurrente
+- **Cache** : Redis 7 — sessions, cache planning, files d'attente
+- **Migrations** : Alembic — versioning DB structuré
+
+### Frontend
+- **Framework** : React 18 + TypeScript
+- **Build** : Vite — rapide, HMR
+- **UI** : Tailwind CSS + shadcn/ui — beau par défaut, accessible
+- **Calendrier** : Custom (Grid CSS + drag & drop natif HTML5)
+- **State** : TanStack Query (React Query) — cache optimiste, sync auto
+
+### Infrastructure
+- **Container** : Docker multi-stage (Python + Node build, runtime slim)
+- **Reverse proxy** : Nginx intégré au container
+- **WSGI** : Uvicorn workers + Gunicorn
+- **Auth** : LDAP/AD via `ldap3` + fallback local (matricule + mot de passe)
+
+### Pourquoi ces choix
+- **FastAPI async** : 500 users parallèles = I/O bound, async gère mieux que sync
+- **PostgreSQL MVCC** : écritures concurrentes sans verrou global, isolation snapshot
+- **React + Tailwind** : écosystème mature, composants accessibles, design moderne
+- **LDAP** : standard entreprise, matricule Windows natif
+
+## 4. Architecture
+
+```
+┌─────────────────────────────────────────┐
+│  Nginx (reverse proxy + static)         │
+├─────────────────────────────────────────┤
+│  FastAPI (Uvicorn workers)              │
+│  ├── /api/v1/planning                   │
+│  ├── /api/v1/users                      │
+│  ├── /api/v1/auth                       │
+│  └── /api/v1/export                     │
+├─────────────────────────────────────────┤
+│  Redis (cache + sessions)               │
+├─────────────────────────────────────────┤
+│  PostgreSQL (données persistantes)      │
+└─────────────────────────────────────────┘
+```
+
+## 5. Modèle de données (high-level)
+
+### Entités principales
+
+| Entité | Description |
+|--------|-------------|
+| `User` | Matricule, nom, prénom, email, rôle (admin/manager/user), site |
+| `Team` | Équipe, site, manager |
+| `Shift` | Type de poste (jour/nuit/week-end), heure début/fin, couleur |
+| `Rotation` | Cycle de roulement (ex: 3x8, 2x12), séquence de shifts |
+| `Assignment` | Affectation user/shift/date, statut (planifié/confirmé/absent) |
+| `Site` | Site géographique, fuseau horaire |
+| `CalendarEvent` | Événement exceptionnel (formation, congé, réunion) |
+
+### Relations clés
+- User → Team (N:1)
+- Team → Rotation (N:1)
+- Assignment → User + Shift + Date (N:1:1)
+- Rotation → Shift sequence (1:N ordered)
+
+## 6. Fonctionnalités prioritaires
+
+### Phase 1 — MVP (Semaines 1-4)
+- [ ] Auth LDAP + fallback local (matricule + mdp)
+- [ ] CRUD Users, Teams, Shifts, Sites
+- [ ] Calendrier hebdomadaire (vue équipe)
+- [ ] Affectation manuelle shift/user/date (drag & drop)
+- [ ] Gestion des conflits (double affectation, repos minimum)
+
+### Phase 2 — Roulements (Semaines 5-8)
+- [ ] Définition cycles de rotation (templates)
+- [ ] Application auto roulement sur période
+- [ ] Vue mensuelle / trimestrielle
+- [ ] Export PDF/Excel/ICS
+- [ ] Notifications email (rappel shift)
+
+### Phase 3 — Avancé (Semaines 9-12)
+- [ ] Demandes d'échange de shift entre users
+- [ ] Validation manager workflow
+- [ ] Statistiques (heures travaillées, couverture)
+- [ ] API publique (REST + webhooks)
+- [ ] Multi-sites, multi-fuseaux
+
+## 7. Concurrence et intégrité DB
+
+### Stratégie PostgreSQL
+- **Isolation level** : `READ COMMITTED` (défaut) ou `REPEATABLE READ` pour rapports
+- **Verrous** : `SELECT FOR UPDATE` sur affectations conflictuelles
+- **Contraintes** : `UNIQUE(user_id, date, shift_id)` pour éviter double booking
+- **Retry** : backoff exponentiel sur deadlock (SQLAlchemy)
+
+### Pool de connexions
+- Min 5, max 50 connexions
+- Timeout 30s, recycle 3600s
+- Health check intégré
+
+## 8. Sécurité
+
+- **Auth** : LDAPS (TLS) obligatoire pour LDAP, session JWT courte durée (15min) + refresh
+- **Autorisation** : RBAC (admin > manager > user), scopes par site
+- **CORS** : restreint au domaine de déploiement
+- **Rate limiting** : 100 req/min par IP sur /api
+- **Audit** : log toutes modifications planning (qui, quand, quoi)
+
+## 9. Déploiement
+
+### Docker Compose (single node)
+```yaml
+services:
+  app:
+    build: .
+    ports: ["80:80"]
+    environment:
+      - DATABASE_URL=postgresql://...
+      - REDIS_URL=redis://...
+      - LDAP_SERVER=ldaps://ad.entreprise.local
+    depends_on: [db, redis]
+  
+  db:
+    image: postgres:16-alpine
+    volumes: [pgdata:/var/lib/postgresql/data]
+  
+  redis:
+    image: redis:7-alpine
+```
+
+### Volumes
+- `pgdata` : persistance DB
+- `app/static` : assets frontend buildés
+
+## 10. Tests
+
+| Type | Outil | Couverture cible |
+|------|-------|------------------|
+| Unit | pytest | 80%+ |
+| Intégration | pytest + testcontainers | API + DB |
+| E2E | Playwright | parcours critiques |
+| Charge | Locust | 500 users, 95% < 200ms |
+
+## 11. Structure du repo
+
+```
+planning_pe/
+├── plan.md                 # Ce fichier
+├── docker-compose.yml
+├── Dockerfile
+├── backend/
+│   ├── app/
+│   │   ├── main.py
+│   │   ├── models/
+│   │   ├── routers/
+│   │   ├── services/
+│   │   └── core/
+│   ├── alembic/
+│   ├── tests/
+│   └── pyproject.toml
+├── frontend/
+│   ├── src/
+│   │   ├── components/
+│   │   ├── pages/
+│   │   ├── hooks/
+│   │   └── lib/
+│   ├── package.json
+│   └── vite.config.ts
+└── docs/
+    ├── api.md
+    └── deployment.md
+```
+
+## 12. Prochaines étapes
+
+1. Valider ce plan
+2. Initialiser le repo (backend + frontend skeleton)
+3. Setup Docker Compose dev
+4. Implémenter auth LDAP
+5. Première vue calendrier statique
+
+---
+
+*Dernière mise à jour : 2026-12-20*
