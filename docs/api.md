@@ -11,13 +11,13 @@
 
 | Code | Signification |
 |------|---------------|
-| 400 | Validation échouée (champ manquant, format) |
-| 401 | Non authentifié (token expiré ou absent) |
-| 403 | Non autorisé (rôle insuffisant) |
+| 400 | Validation échouée |
+| 401 | Non authentifié |
+| 403 | Non autorisé |
 | 404 | Ressource non trouvée |
 | 409 | Conflit (double affectation, contrainte violée) |
-| 422 | Erreur métier (règle de gestion) |
-| 429 | Rate limit dépassé |
+| 422 | Erreur métier |
+| 429 | Rate limit |
 | 500 | Erreur serveur |
 
 Format erreur :
@@ -28,6 +28,19 @@ Format erreur :
   "field": "date",
   "context": {}
 }
+```
+
+---
+
+## 0. Health
+
+### GET /health
+
+Health check (pas d'auth requise).
+
+**Response 200**
+```json
+{"status": "ok", "db": "connected", "redis": "connected"}
 ```
 
 ---
@@ -50,7 +63,6 @@ Login LDAP (matricule + mot de passe Windows).
 ```json
 {
   "access_token": "eyJ...",
-  "refresh_token": "eyJ...",
   "token_type": "bearer",
   "expires_in": 900,
   "user": {
@@ -66,10 +78,19 @@ Login LDAP (matricule + mot de passe Windows).
     "acces_planning": "ecriture_equipe",
     "equipe_id": 5,
     "departement_id": 2,
-    "site_id": 1
+    "site_id": 1,
+    "eligible_derogation_60h": false,
+    "quotite": 100,
+    "contrat_heures": 2100,
+    "is_cadre_astreinte": false,
+    "is_chef_centrale": false,
+    "is_delegataire_chef": false,
+    "is_top5": false
   }
 }
 ```
+
+**Note** : Le refresh token est renvoyé dans un **cookie httpOnly** (`Set-Cookie: refresh_token=...; HttpOnly; Secure; SameSite=Strict`), jamais dans le body JSON.
 
 **Response 401**
 ```json
@@ -81,11 +102,15 @@ Login LDAP (matricule + mot de passe Windows).
 
 ### POST /auth/refresh
 
-Refresh access token.
+Refresh access token. Le refresh token est lu depuis le cookie httpOnly.
+
+**Request** : Cookie `refresh_token` (automatique)
+
+**Response 200** : nouveau access_token
 
 ### POST /auth/logout
 
-Invalide les tokens (blacklist Redis).
+Invalide les tokens (blacklist Redis + suppression cookie).
 
 ---
 
@@ -93,17 +118,17 @@ Invalide les tokens (blacklist Redis).
 
 ### GET /planning/departement
 
-Vue département (page d'accueil) : toutes les équipes d'un département.
+Vue département (page d'accueil).
 
 **Query params**
 | Param | Type | Défaut | Description |
 |-------|------|--------|-------------|
-| date | date | aujourd'hui | N'importe quel jour de la période cible |
+| date | date | aujourd'hui | Jour de référence |
 | departement_id | int | user.departement_id | Département |
 | period | string | `1m` | `1j`, `1w`, `1m`, `3m` |
-| equipe_id | int | — | Filtre équipe optionnel |
-| poste_id | int | — | Filtre poste optionnel |
-| type_horaire_id | int | — | Filtre type horaire optionnel |
+| equipe_id | int | — | Filtre équipe |
+| poste_id | int | — | Filtre poste |
+| type_horaire_id | int | — | Filtre type horaire |
 
 **Response 200**
 ```json
@@ -145,13 +170,34 @@ Vue département (page d'accueil) : toutes les équipes d'un département.
 }
 ```
 
+**Note** : `n_chambre` et `arret_navette` sont calculés par jointure sur les tables d'affectation périodiques (`AffectationAgentChambre`, `AffectationAgentArret`) à la date du planning.
+
 ### GET /planning/user/{user_id}
 
 Planning individuel.
 
 **Query params** : `start_date`, `end_date`
 
-**Response** : liste assignments avec détails types horaire
+### POST /planning/generate
+
+Générer planning à partir des plans roulement.
+
+**Request**
+```json
+{
+  "equipe_id": 5,
+  "date_debut": "2026-01-01",
+  "date_fin": "2026-12-31"
+}
+```
+
+**Response 200**
+```json
+{
+  "generated": 3650,
+  "conflicts": []
+}
+```
 
 ### POST /planning/regenerate
 
@@ -190,7 +236,9 @@ Créer/modifier une affectation (demi-journée).
   "date": "2026-12-22",
   "demi_journee": "07-19",
   "type_horaire_id": 3,
-  "statut": "planifie"
+  "statut": "planifie",
+  "override": false,
+  "override_reason": null
 }
 ```
 
@@ -208,11 +256,12 @@ Créer/modifier une affectation (demi-journée).
 }
 ```
 
-**Response 409**
+**Response 409** (conflit, override possible)
 ```json
 {
   "detail": "Conflit : repos minimum 10h non respecté",
   "code": "CONFLICT_REST_MIN",
+  "override_possible": true,
   "context": {
     "previous_end": "2026-12-21T23:00:00",
     "new_start": "2026-12-22T07:00:00",
@@ -221,41 +270,51 @@ Créer/modifier une affectation (demi-journée).
 }
 ```
 
+**Override** : Renvoyer la requête avec `"override": true, "override_reason": "Urgence opérationnelle"`.
+
 ### PUT /assignments/{id}
 
 Modifier une affectation.
 
 ### DELETE /assignments/{id}
 
-Supprimer une affectation (soft delete).
+Supprimer (soft delete).
 
 ---
 
 ## 4. Administration — Référentiels
 
-### CRUD /admin/agents
+### CRUD /admin/sites
 
-Gestion agents.
+Gestion sites.
 
-**Champs** : matricule, nom, prenom, email, statut, type_agent, manager, cadre, acces_planning, date_depart, n_chambre_id, arret_navette_id
+**Champs** : code, nom, fuseau_horaire, adresse
 
 ### CRUD /admin/departements
 
 Gestion départements.
 
-**Champs** : nom, couleur, date_cloture
+**Champs** : code, nom, site_id, couleur, date_cloture
 
 ### CRUD /admin/equipes
 
 Gestion équipes.
 
-**Champs** : nom, description, departement_id, couleur, date_cloture, manager_id
+**Champs** : code, nom, description, departement_id, couleur, date_cloture, manager_id, effectif_cible
 
 ### CRUD /admin/postes
 
 Gestion postes.
 
-**Champs** : nom, description, couleur, date_cloture
+**Champs** : code, nom, description, couleur, date_cloture
+
+### CRUD /admin/agents
+
+Gestion agents.
+
+**Champs** : matricule, nom, prenom, email, statut, type_agent, manager, cadre, acces_planning, eligible_derogation_60h, quotite, contrat_heures, is_cadre_astreinte, is_chef_centrale, is_delegataire_chef, is_top5, date_depart
+
+**Note** : `n_chambre` et `arret_navette` ne sont PAS sur Agent. Utiliser les affectations périodiques.
 
 ### CRUD /admin/types-horaire
 
@@ -267,13 +326,13 @@ Gestion types horaire.
 
 Gestion plans roulement journalier.
 
-**Champs** : nom, description, type_horaire_id, heure_debut, heure_fin
+**Champs** : nom, description, type_horaire_id, heure_debut, heure_fin, site_id
 
 ### CRUD /admin/plans-roulement
 
 Gestion plans roulement.
 
-**Champs** : nom, description, type, temps_pause, duree_semaines, sequence
+**Champs** : nom, description, type, temps_pause, duree_semaines, sequence, site_id
 
 ---
 
@@ -298,16 +357,23 @@ Affecter agent à poste + équipe.
 
 Affecter plan roulement à poste + équipe.
 
+### POST /admin/affectations/agent-arret
+
+Affecter agent à arrêt navette.
+
 **Request**
 ```json
 {
-  "plan_roulement_id": 3,
-  "poste_id": 10,
-  "equipe_id": 5,
+  "user_id": 1,
+  "arret_navette_id": 3,
   "date_debut": "2026-01-01",
   "date_fin": null
 }
 ```
+
+### POST /admin/affectations/agent-chambre
+
+Affecter agent à chambre.
 
 ### GET /admin/affectations
 
@@ -315,19 +381,29 @@ Liste affectations avec filtres.
 
 ---
 
-## 6. Transport (optionnel)
+## 6. Jours fériés
+
+### CRUD /admin/jours-feries
+
+Gestion jours fériés.
+
+**Champs** : nom, date, type (`date_annuel` / `chome_specifique`), poste_id (nullable)
+
+---
+
+## 7. Transport (optionnel)
 
 ### CRUD /admin/arrets-navette
 
 Gestion arrêts.
 
-**Champs** : nom, adresse
+**Champs** : nom, adresse, site_id, actif
 
 ### CRUD /admin/trajets
 
 Gestion trajets.
 
-**Champs** : nom, direction, arrets_ordonnes
+**Champs** : nom, direction, arrets_ordonnes, site_id
 
 ### GET /transport
 
@@ -339,23 +415,15 @@ Liste transports planifiés.
 
 Générer transports selon roulement.
 
-**Request**
-```json
-{
-  "date_debut": "2026-12-01",
-  "date_fin": "2026-12-31"
-}
-```
-
 ---
 
-## 7. Base Vie (optionnel)
+## 8. Base Vie (optionnel)
 
 ### CRUD /admin/chambres
 
 Gestion chambres.
 
-**Champs** : nom
+**Champs** : nom, site_id, actif
 
 ### GET /base-vie/mises-a-blanc
 
@@ -369,7 +437,43 @@ Générer mises à blanc selon roulement.
 
 ---
 
-## 8. Exports
+## 9. Échanges et absences
+
+### POST /exchanges
+
+Créer demande échange.
+
+### POST /exchanges/{id}/accept
+
+Accepter échange.
+
+### POST /exchanges/{id}/validate
+
+Valider échange (manager).
+
+### POST /absences
+
+Déclarer absence.
+
+### POST /absences/{id}/validate
+
+Valider absence (manager).
+
+---
+
+## 10. RC
+
+### GET /rc/{user_id}
+
+Consulter compteur RC.
+
+### POST /rc/transform
+
+Transformer RC en CP (automatique ou manuel).
+
+---
+
+## 11. Exports
 
 ### GET /export/pdf
 
@@ -393,19 +497,23 @@ Générer mises à blanc selon roulement.
 
 Dump complet base de données.
 
+**Sécurité** : Admin uniquement. Exclusion secrets LDAP chiffrés.
+
 **Response** : JSON avec toutes les entités
 
 ### POST /export/json/import
 
 Restaurer depuis dump JSON.
 
+**Sécurité** : Admin uniquement. Validation format. Log audit.
+
 ---
 
-## 9. Suivi activité
+## 12. Suivi activité
 
 ### GET /suivi/heures
 
-Compteurs heures par user/équipe/type horaire.
+Compteurs heures.
 
 **Query params** : `user_id`, `equipe_id`, `type_horaire_id`, `start_date`, `end_date`
 
@@ -428,11 +536,21 @@ Compteurs heures par user/équipe/type horaire.
 
 Liste déviations règles métier.
 
-**Query params** : `user_id`, `equipe_id`, `start_date`, `end_date`
-
 ---
 
-## 10. Journal
+## 13. Administration système
+
+### GET /admin/settings/ldap
+
+Lire config LDAP.
+
+### PUT /admin/settings/ldap
+
+Modifier config LDAP.
+
+### POST /admin/settings/ldap/test
+
+Tester connexion LDAP.
 
 ### GET /admin/journal
 

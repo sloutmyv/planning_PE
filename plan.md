@@ -33,7 +33,7 @@ Application web de planning d'équipes pour entreprises industrielles et tertiai
 
 ### Infrastructure
 - **Container** : Docker multi-stage (Python + Node build, runtime slim)
-- **Reverse proxy** : Nginx intégré au container
+- **Reverse proxy** : Nginx intégré au conteneur app
 - **WSGI** : Uvicorn workers + Gunicorn
 - **Auth** : LDAP/AD via `ldap3` (matricule + mot de passe Windows)
 
@@ -47,7 +47,7 @@ Application web de planning d'équipes pour entreprises industrielles et tertiai
 
 ```
 ┌─────────────────────────────────────────┐
-│  Nginx (reverse proxy + static)         │
+│  Nginx (reverse proxy + static)         │  ← intégré au conteneur app
 ├─────────────────────────────────────────┤
 │  FastAPI (Uvicorn workers)              │
 │  ├── /api/v1/planning                   │
@@ -71,70 +71,58 @@ Application web de planning d'équipes pour entreprises industrielles et tertiai
 Site
 └── Département
     └── Équipe
-        └── Poste
-            └── Agent (affecté sur période)
+        └── Poste (indépendant, réutilisable entre équipes)
+            └── Agent (affecté sur période via table Affectation)
 ```
+
+**Note** : Un poste n'appartient pas à une équipe. Il est référencé dans une équipe via une affectation périodique (agent→poste+équipe, plan→poste+équipe). Le schéma ci-dessus est une vue logique, pas une relation FK directe.
 
 ### Entités principales
 
 | Entité | Description |
 |--------|-------------|
-| `User` | Matricule, nom, prénom, email, statut (encadrant/maitrise/executant), type (enercal/externe), manager, cadre, accès planning, date départ, photo, téléphone, n° chambre, arrêt navette |
-| `Departement` | Département (Encadrement, Exploitation, Maintenance, Support), couleur, date clôture |
-| `Team` | Équipe, département, description, couleur, date clôture, manager |
-| `Poste` | Poste, description, couleur, date clôture |
-| `ShiftType` | Type d'horaire (25 types : JT, JTC, AS_SITE, AS_DOM, CP, RC, etc.) |
+| `User` | Matricule, nom, prénom, email, statut, type_agent, manager, cadre, acces_planning, date_depart, eligible_derogation_60h, quotite, contrat_heures |
+| `Departement` | Département, couleur, date_cloture |
+| `Team` | Équipe, département, description, couleur, date_cloture, manager, effectif_cible |
+| `Poste` | Poste indépendant, description, couleur, date_cloture |
+| `ShiftType` | Type d'horaire (25 types : JT, JTC, AS_SITE, AS_DOM, CP, RC, FERIE, REPOS, etc.) |
 | `PlanRoulementJournalier` | Plan journalier (nom, description, type horaire, heures début/fin) |
-| `PlanRoulement` | Cycle de roulement (nom, type journee/quart, temps pause, durée semaines, séquence) |
-| `Assignment` | Affectation user/shift/date/demi-journée, statut (planifié/confirmé/absent) |
+| `PlanRoulement` | Cycle de roulement (nom, type, temps_pause, duree_semaines, sequence) |
+| `Assignment` | Affectation user/type_horaire/date/demi_journee, statut |
 | `Site` | Site géographique, fuseau horaire |
-| `RCCounter` | Compteur RC par user (heures accumulées, jours transformés, solde CP) |
+| `RCCounter` | Compteur RC par user |
 | `ArretNavette` | Arrêt de navette (nom, adresse) |
-| `Trajet` | Trajet navette (nom, direction, arrêts ordonnés) |
-| `Transport` | Transport planifié (user, date, type aller/retour, arrêt, trajet, heure) |
+| `Trajet` | Trajet navette (nom, direction, arrets_ordonnes) |
+| `Transport` | Transport planifié |
 | `Chambre` | Chambre base vie (nom) |
-| `MiseABlanc` | Mise à blanc chambre (date, statut) |
-| `JourFerie` | Jour férié (nom, date) |
+| `MiseABlanc` | Mise à blanc chambre |
+| `JourFerie` | Jour férié (nom, date, type: date_annuel / chome_specifique, poste_id nullable) |
 
-### Affectations périodiques
+### Affectations périodiques (source unique de vérité)
 
-| Relation | Description |
-|----------|-------------|
-| Agent → Poste + Équipe | Affectation agent à un poste dans une équipe sur période |
-| PlanRoulement → Poste + Équipe | Affectation plan roulement à un poste dans une équipe sur période |
-| Agent → ArrêtNavette | Affectation agent à un arrêt sur période |
-| Agent → Chambre | Affectation agent à une chambre sur période |
+| Relation | Table | Description |
+|----------|-------|-------------|
+| Agent → Poste + Équipe | `AffectationAgentPoste` | Affectation agent à un poste dans une équipe sur période |
+| PlanRoulement → Poste + Équipe | `AffectationPlanPoste` | Affectation plan roulement à un poste dans une équipe sur période |
+| Agent → ArrêtNavette | `AffectationAgentArret` | Affectation agent à un arrêt sur période |
+| Agent → Chambre | `AffectationAgentChambre` | Affectation agent à une chambre sur période |
 
-## 6. Fonctionnalités prioritaires
+**Note** : Les champs `n_chambre` et `arret_navette` sur `User` sont supprimés. La source unique de vérité est les tables d'affectation périodiques. Les vues planning affichent la chambre/navette via jointure sur la période courante.
 
-### Phase 1 — MVP (Semaines 1-4)
-- [ ] Auth LDAP (matricule + mdp Windows)
-- [ ] CRUD Agents, Types horaire, Plans roulement journalier, Plans roulement, Départements, Équipes, Postes
-- [ ] Affectations périodiques (agent→poste+équipe, plan→poste+équipe)
-- [ ] Génération planning auto (application plans roulement)
-- [ ] Calendrier département (vue multi-équipes, 1 mois par défaut, demi-journées)
-- [ ] Modification manuelle demi-journée (click cellule)
-- [ ] Gestion des conflits (double affectation, repos minimum)
-- [ ] Suivi heures travaillées par type horaire
-- [ ] Gestion RC (compteur, transformation CP)
-- [ ] Indicateurs déviations règles métier
-- [ ] Export/Import JSON config
+## 6. Phases (alignées sur roadmap.md)
 
-### Phase 2 — Roulements + Modules Prony (Semaines 5-8)
-- [ ] Régénération planning à partir d'une date
-- [ ] Vue mensuelle / trimestrielle / annuelle
-- [ ] Export PDF/Excel/ICS
-- [ ] Détection déviations règles métier avancée
-- [ ] Module Transport (CRUD arrêts, trajets, génération auto selon roulement)
-- [ ] Module Base Vie (CRUD chambres, mises à blanc auto)
+| Phase | Contenu | Durée |
+|-------|---------|-------|
+| 1 | Fondations (setup, DB, auth) | Sem 1-2 |
+| 2 | Référentiels (CRUD) | Sem 3-4 |
+| 3 | Affectations + génération planning | Sem 5-6 |
+| 4 | Vue planning (grille, modif, filtres) | Sem 7-8 |
+| 5 | Suivi + exports | Sem 9-10 |
+| 6 | Modules Prony (transport, base vie) | Sem 11-12 |
+| 7 | Avancé (échanges, absences, RC, multi-sites) | Sem 13-16 |
+| 8 | Production (E2E, déploiement) | Sem 17-18 |
 
-### Phase 3 — Avancé (Semaines 9-12)
-- [ ] Demandes d'échange de shift
-- [ ] Validation manager workflow
-- [ ] Statistiques avancées (heures, couverture)
-- [ ] API publique (REST + webhooks)
-- [ ] Multi-sites, multi-fuseaux
-- [ ] Notifications email (transporteur, rappels)
+**Détail** : Voir `docs/roadmap.md` pour les 26 blocs vérifiables.
 
 ## 7. Concurrence et intégrité DB
 
@@ -171,22 +159,39 @@ services:
     build: .
     ports: ["80:80"]
     environment:
-      - DATABASE_URL=postgresql://...
-      - REDIS_URL=redis://...
-      - LDAP_SERVER=ldaps://ad.entreprise.local
-    depends_on: [db, redis]
+      - DATABASE_URL=postgresql://planning:${DB_PASSWORD}@db:5432/planning_pe
+      - REDIS_URL=redis://redis:6379/0
+      - LDAP_SERVER=ldaps://ad.enercal.local:636
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
   
   db:
     image: postgres:16-alpine
-    volumes: [pgdata:/var/lib/postgresql/data]
+    environment:
+      - POSTGRES_USER=planning
+      - POSTGRES_PASSWORD=${DB_PASSWORD}
+      - POSTGRES_DB=planning_pe
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U planning"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
   
   redis:
-7-alpine
+    image: redis:7-alpine
+    volumes:
+      - redisdata:/data
 ```
 
 ### Volumes
 - `pgdata` : persistance DB
-- `app/static` : assets frontend buildés
+- `redisdata` : persistance Redis
+- `app_static` : assets frontend buildés (dans conteneur app)
 
 ## 10. Tests
 
@@ -224,7 +229,11 @@ planning_pe/
 │   └── vite.config.ts
 └── docs/
     ├── api.md
-    └── deployment.md
+    ├── deployment.md
+    ├── roadmap.md
+    ├── spec-fonctionnelle.md
+    ├── strategie-ia.md
+    └── ux-flows.md
 ```
 
 ## 12. Prochaines étapes

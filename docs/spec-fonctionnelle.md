@@ -8,12 +8,21 @@
 |------|-----------|--------|
 | `admin` | Tous sites | Tout : config, users, rotations, validation |
 | `manager` | Son département | Planning département, validation échanges, exports |
-| `cadre` | Variable (peut manager une équipe ou non) | Droits étendus selon affectation |
+| `cadre` | Variable | Droits étendus selon affectation |
 | `user` | Soi-même | Consultation planning, demande congé, demande échange |
 
-### 1.2 Accès planning par agent
+### 1.2 Validateurs métier (rôles fonctionnels)
 
-Chaque agent a un niveau d'accès défini dans son profil :
+Ces rôles ne sont pas des rôles système mais des fonctions métier attribuées à des users existants :
+
+| Fonction | Attribut User | Responsabilité |
+|----------|---------------|----------------|
+| Cadre d'Astreinte | `is_cadre_astreinte` (bool) | Validation HS jusqu'à 12h/jour |
+| Chef de Centrale | `is_chef_centrale` (bool) | Validation dérogation 60h/sem |
+| Délégataire Chef Centrale | `is_delegataire_chef` (bool) | Suppléance Chef Centrale |
+| TOP 5 | `is_top5` (bool) | Validation dépassement 12h/jour |
+
+### 1.3 Accès planning par agent
 
 | Niveau | Description |
 |--------|-------------|
@@ -21,12 +30,11 @@ Chaque agent a un niveau d'accès défini dans son profil :
 | `ecriture_equipe` | Modification planning de son équipe |
 | `ecriture_tout` | Modification planning de tout le département |
 
-### 1.3 Règles d'accès
+### 1.4 Règles d'accès
 
 - Un `user` voit le planning de son département (toutes équipes) en lecture seule
 - Un `manager` peut modifier les affectations de son département
-- Un `cadre` peut avoir des droits en écriture sur le planning même sans manager une équipe (configurable par admin)
-- Un `admin` peut tout modifier, y compris les rotations et la config LDAP
+- Un `cadre` peut avoir des droits en écriture même sans manager une équipe
 - Les modifications sont auditées : qui, quand, ancienne valeur, nouvelle valeur
 
 ## 2. Gestion des utilisateurs
@@ -35,13 +43,13 @@ Chaque agent a un niveau d'accès défini dans son profil :
 
 **LDAP/AD (obligatoire)**
 - Bind avec matricule (sAMAccountName ou uid) + mot de passe Windows
-- Recherche dans l'OU configurée (ex: `OU=Users,DC=entreprise,DC=local`)
+- Recherche dans l'OU configurée
 - Attributs synchronisés : `displayName`, `mail`, `department`, `memberOf`
 - Fallback local uniquement pour admin de secours
 
 **Session**
 - JWT access token : 15 minutes
-- Refresh token : 7 jours, stocké en httpOnly cookie
+- Refresh token : 7 jours, stocké en **cookie httpOnly** (jamais dans le body JSON)
 - Déconnexion : invalidation côté serveur (blacklist Redis)
 
 ### 2.2 Profil utilisateur
@@ -57,11 +65,18 @@ Chaque agent a un niveau d'accès défini dans son profil :
 | Manager | bool | Flag manager |
 | Cadre | bool | Flag cadre |
 | Accès planning | enum | `lecture_seul` / `ecriture_equipe` / `ecriture_tout` |
-| Date départ | date | Date de départ (masqué si renseigné) |
+| Éligible dérogation 60h | bool | Liste Inspection du Travail |
+| Quotité | int (%) | Temps partiel (100 = temps plein) |
+| Contrat heures | int (minutes/sem) | Base calcul HS |
+| is_cadre_astreinte | bool | Validateur HS ≤12h |
+| is_chef_centrale | bool | Validateur dérogation 60h |
+| is_delegataire_chef | bool | Délégataire Chef Centrale |
+| is_top5 | bool | Validateur dépassement 12h |
+| Date départ | date | Masqué si renseigné |
 | Photo | file | Photo profil |
 | Téléphone | string | Téléphone |
-| N° chambre | FK | Chambre (optionnel, Prony) |
-| Arrêt navette | FK | Arrêt (optionnel, Prony) |
+
+**Note** : Les chambres et arrêts navette ne sont PAS sur User. Voir §7.5 et §8.3 (affectations périodiques).
 
 ## 3. Structure organisationnelle
 
@@ -71,13 +86,13 @@ Chaque agent a un niveau d'accès défini dans son profil :
 Site
 └── Département
     └── Équipe
-        └── Poste
-            └── Agent (affecté sur période)
+        └── Poste (indépendant, réutilisable entre équipes)
+            └── Agent (affecté sur période via AffectationAgentPoste)
 ```
 
-### 3.2 Sites
+**Note** : Un poste n'appartient pas à une équipe par FK. Il est lié via `AffectationAgentPoste` et `AffectationPlanPoste` (période + équipe).
 
-Un site = une entité géographique avec fuseau horaire.
+### 3.2 Sites
 
 | Attribut | Type | Obligatoire |
 |----------|------|-------------|
@@ -88,21 +103,17 @@ Un site = une entité géographique avec fuseau horaire.
 
 ### 3.3 Départements
 
-Un département = regroupement organisationnel au-dessus des équipes.
-
 | Attribut | Type | Obligatoire |
 |----------|------|-------------|
 | Code | string(20) | Oui |
 | Nom | string(100) | Oui |
 | Site | FK | Oui |
 | Couleur | hex | Non |
-| Date clôture | date | Non (masqué si renseigné) |
+| Date clôture | date | Non |
 
-**Départements par défaut** : `Encadrement`, `Exploitation`, `Maintenance`, `Support`
+**Défaut** : Encadrement, Exploitation, Maintenance, Support
 
 ### 3.4 Équipes
-
-Une équipe appartient à un département, a un manager.
 
 | Attribut | Type | Obligatoire |
 |----------|------|-------------|
@@ -117,7 +128,7 @@ Une équipe appartient à un département, a un manager.
 
 ### 3.5 Postes
 
-Un poste = une fonction au sein d'une équipe. Peut être présent dans plusieurs équipes.
+Un poste = une fonction. Indépendant, réutilisable entre équipes.
 
 | Attribut | Type | Obligatoire |
 |----------|------|-------------|
@@ -127,9 +138,9 @@ Un poste = une fonction au sein d'une équipe. Peut être présent dans plusieur
 | Couleur | hex | Non |
 | Date clôture | date | Non |
 
-### 3.6 Affectation agent → poste (période)
+### 3.6 Affectation agent → poste + équipe (période)
 
-Un agent ne peut être sur plusieurs postes à la fois sur la même période, ni dans plusieurs équipes.
+Un agent = un poste max sur période, une équipe max sur période.
 
 | Champ | Type | Description |
 |-------|------|-------------|
@@ -137,93 +148,84 @@ Un agent ne peut être sur plusieurs postes à la fois sur la même période, ni
 | user_id | FK | Agent |
 | poste_id | FK | Poste |
 | equipe_id | FK | Équipe |
-| date_debut | date | Début affectation |
-| date_fin | date | Fin affectation (null = indéfini) |
+| date_debut | date | Début |
+| date_fin | date | Fin (null = indéfini) |
 
-### 3.7 Affectation plan roulement → poste (période)
+### 3.7 Affectation plan roulement → poste + équipe (période)
 
-Un seul plan de roulement valable sur une période pour un poste dans une équipe.
+Un seul plan valable sur une période pour un poste dans une équipe.
 
 | Champ | Type | Description |
 |-------|------|-------------|
 | id | int | Identifiant |
-| plan_roulement_id | FK | Plan de roulement |
+| plan_roulement_id | FK | Plan |
 | poste_id | FK | Poste |
 | equipe_id | FK | Équipe |
-| date_debut | date | Début affectation (décale le cycle) |
-| date_fin | date | Fin affectation (null = indéfini) |
+| date_debut | date | Début (décale cycle) |
+| date_fin | date | Fin (null = indéfini) |
 
-### 3.8 Types d'horaire
+### 3.8 Types d'horaire (référentiel complet)
 
-Regroupement visuel des plans de roulement journalier. C'est le type d'horaire qui s'affiche sur le planning (couleur).
+| Code | Nom | Couleur | Utilisable roulement |
+|------|-----|---------|---------------------|
+| `JT` | Jour travaillé | `#3B82F6` | Oui |
+| `JTC` | Jour travaillé conduite | `#2563EB` | Oui |
+| `JTT` | Jour travaillé télétravail | `#60A5FA` | Oui |
+| `NUIT` | Nuit travail conduite | `#1E40AF` | Oui |
+| `J43` | Travail 43 journée | `#1D4ED8` | Oui |
+| `AS_SITE` | Astreinte sur site | `#F59E0B` | Oui |
+| `AS_DOM` | Astreinte à domicile | `#FBBF24` | Oui |
+| `REPOS` | Repos | `#6B7280` | Oui |
+| `FERIE` | Jour férié | `#9CA3AF` | Non (remplace auto) |
+| `CP` | Congés payés | `#10B981` | Non |
+| `CP_PREV` | Congés payés prévisionnel | `#34D399` | Non |
+| `RC` | Repos compensateur | `#059669` | Non |
+| `JF` | Journée flottante | `#6EE7B7` | Non |
+| `CS` | Congés spéciaux | `#A7F3D0` | Non |
+| `NUIT_SUP` | Nuit supplémentaire | `#D1D5DB` | Non |
+| `MALADIE` | Maladie | `#EF4444` | Non |
+| `ABS_INJ` | Absence injustifiée | `#DC2626` | Non |
+| `DELEG` | Délégation du personnel | `#F87171` | Non |
+| `CE` | Comité d'entreprise | `#FCA5A5` | Non |
+| `CHSCT` | Comité hygiène sécurité | `#FECACA` | Non |
+| `FORM_SITE` | Formation sur site | `#8B5CF6` | Non |
+| `FORM_EXT` | Formation à l'extérieur | `#A78BFA` | Non |
+| `JIM` | Journée information mission | `#C4B5FD` | Non |
+| `MISS_EXT` | Mission à l'extérieur | `#DDD6FE` | Non |
+| `RQC` | Remplacement De Quart chimie | `#EDE9FE` | Non |
+| `GREVE` | Grève | `#F3F4F6` | Non |
+| `HS` | Heure supplémentaire | `#F97316` | Non |
+| `VACANT` | Poste vacant | `#E5E7EB` | Non |
 
-| Attribut | Type | Obligatoire |
-|----------|------|-------------|
-| Code | string(10) | Oui |
-| Nom | string(50) | Oui |
-| Couleur | hex | Oui |
-| Utilisable_dans_roulement | bool | Oui (ex: false pour CP, RC, maladie) |
-
-**Types d'horaire complets** :
-
-| Code | Nom | Utilisable roulement |
-|------|-----|---------------------|
-| `CP_PREV` | Congés payés prévisionnel | Non |
-| `CP` | Congés payés | Non |
-| `RC` | Repos compensateur | Non |
-| `JF` | Journée flottante | Non |
-| `CS` | Congés spéciaux | Non |
-| `AS_SITE` | Astreinte sur site | Oui |
-| `AS_DOM` | Astreinte à domicile | Oui |
-| `NUIT_SUP` | Nuit supplémentaire | Non |
-| `MALADIE` | Maladie | Non |
-| `ABS_INJ` | Absence injustifiée | Non |
-| `DELEG` | Délégation du personnel | Non |
-| `CE` | Comité d'entreprise | Non |
-| `CHSCT` | Comité d'hygiène et de sécurité du travail | Non |
-| `FORM_SITE` | Formation sur site | Non |
-| `FORM_EXT` | Formation à l'extérieur | Non |
-| `JT` | Travail / Jours travaillé | Oui |
-| `JTT` | Jours travaillé en télétravail | Oui |
-| `JTC` | Jours travaillé conduite | Oui |
-| `NUIT` | Nuit travail conduite | Oui |
-| `J43` | Travail 43 journée | Oui |
-| `JIM` | Journée d'information mission | Non |
-| `MISS_EXT` | Mission à l'extérieur | Non |
-| `RQC` | Remplacement De Quart chimie | Non |
-| `GREVE` | Grève | Non |
-| `HS` | Heure supplémentaire | Non |
-| `VACANT` | Poste vacant | Non |
+**Note** : `FERIE` n'est pas utilisable dans roulement car il remplace automatiquement le type généré (§4.4).
 
 ### 3.9 Plans de roulement journalier
 
-Définit un type d'horaire particulier sur une journée. Utilisé pour générer les plans de roulement.
-
 | Attribut | Type | Description |
 |----------|------|-------------|
 | id | int | Identifiant |
-| nom | string(100) | Nom du plan journalier |
+| nom | string(100) | Nom |
 | description | text | Description |
-| type_horaire_id | FK | Type d'horaire |
-| heure_debut | time | Heure de début (défaut 07:00) |
-| heure_fin | time | Heure de fin (défaut 19:00) |
+| type_horaire_id | FK | Type horaire |
+| heure_debut | time | Début (défaut 07:00) |
+| heure_fin | time | Fin (défaut 19:00) |
 | site_id | FK | Site |
 
-**Note** : Par défaut, journées divisées en 07:00-19:00 et 19:00-07:00. Pas d'autres demi-journées.
+**Note sur les heures** : Les heures début/fin définissent la durée théorique du plan journalier (pour calcul heures). L'affichage planning est toujours en demi-journées fixes 07-19 / 19-07. Un plan journalier avec heures différentes (ex: 06:00-14:00) est affiché dans la demi-journée correspondante mais sa durée réelle est utilisée pour les calculs d'heures.
+
+**Interventions d'astreinte fractionnées** : Voir §5.3. Les interventions réelles (ex: 2h→4h + 12h→18h15) sont stockées dans une table séparée `InterventionAstreinte` liée à l'Assignment, pas dans le plan journalier.
 
 ### 3.10 Plans de roulement
 
-Composition de plans journaliers sur une semaine ou groupe de semaines qui se répète.
-
 | Attribut | Type | Description |
 |----------|------|-------------|
 | id | int | Identifiant |
-| nom | string(100) | Nom du plan |
+| nom | string(100) | Nom |
 | description | text | Description |
 | type | enum | `journee` / `quart` |
-| temps_pause | int (minutes) | Temps de pause |
-| duree_semaines | int | Durée du cycle en semaines |
-| sequence | JSON | `[{semaine: 1, jours: [{jour: 1, plan_journalier_id: 5}, ...]}, ...]` |
+| temps_pause | int (minutes) | Pause |
+| duree_semaines | int | Cycle en semaines |
+| sequence | JSON | Plans journaliers par semaine/jour |
 | site_id | FK | Site |
 
 ## 4. Génération et modification du planning
@@ -232,27 +234,26 @@ Composition de plans journaliers sur une semaine ou groupe de semaines qui se r�
 
 1. Admin définit : types horaire, plans journaliers, plans roulement
 2. Admin affecte : plan roulement → poste + équipe (période)
-3. Système génère les affectations pour chaque agent selon son poste et son plan roulement
+3. Système génère les affectations pour chaque agent selon son poste et son plan
 4. Décalage : date de début de période du plan roulement décale le cycle
 
 ### 4.2 Modification manuelle
 
 - Manager/Cadre modifie une demi-journée : remplace le type d'horaire généré
-- Ne casse pas le cycle : modification locale sur la période concernée uniquement
-- Exemple : cycle = 4 JT/semaine, agent pose congé → 3 JT + 1 CP sur cette semaine, autres semaines inchangées
+- Ne casse pas le cycle : modification locale uniquement
+- Exemple : cycle = 4 JT/semaine, agent pose congé → 3 JT + 1 CP sur cette semaine
 
 ### 4.3 Régénération à partir d'une date
 
-- Possibilité de régénérer le planning à partir d'une date donnée
-- Sans modifier le passé : tout ce qui est avant la date de régénération est conservé
-- Utile pour appliquer un nouveau plan de roulement ou corriger une erreur
+- Régénérer le planning à partir d'une date donnée
+- Sans modifier le passé : tout ce qui est avant la date est conservé
+- Option : conserver modifications manuelles
 
 ### 4.4 Jours fériés
 
-- Table à part, affectés aux postes
-- Types :
-  - **Datés** : se répètent chaque année (ex : 1er janvier, 25 décembre)
-  - **Chômés spécifiques** : ajoutés pour une année précise
+- Table `JourFerie` : nom, date, type (`date_annuel` / `chome_specifique`), `poste_id` (nullable)
+- Si `poste_id` = null : férié global (tous postes)
+- Si `poste_id` renseigné : férié spécifique à ce poste
 - Le cycle n'est pas décalé : le jour férié remplace le type d'horaire généré
 - Exemple : cycle = 4 JT/semaine, mercredi = férié → 3 JT + 1 FERIE
 
@@ -262,19 +263,19 @@ Composition de plans journaliers sur une semaine ou groupe de semaines qui se r�
 
 | Règle | Valeur | Dérogation | Validateur |
 |-------|--------|------------|------------|
-| Durée max/jour | 12h | Oui, jusqu'à 12h+ | TOP 5 (validation écrite, messagerie OK) |
+| Durée max/jour | 12h | Oui | TOP 5 (`is_top5`) |
 | Repos journalier | 10h min dont 8h consécutives | Non | — |
-| Durée max/semaine | 48h | Oui, jusqu'à 60h | Chef de Centrale (ou délégataire) |
+| Durée max/semaine | 48h | Oui, jusqu'à 60h | Chef Centrale (`is_chef_centrale` ou `is_delegataire_chef`) |
 | Jours consécutifs max | 6 jours | Non | — |
 | Repos hebdomadaire | 24h consécutives | Non | — |
 
 ### 5.2 Gestion des heures supplémentaires (HS)
 
-- HS jusqu'à 12h/jour : sur décision du Cadre d'Astreinte
-- Dépassement 48h/sem jusqu'à 60h/sem : validation Chef de Centrale, agents sur liste Inspection du Travail
-- Dépassement 12h/jour : validation écrite TOP 5
+- HS jusqu'à 12h/jour : sur décision du Cadre d'Astreinte (`is_cadre_astreinte`)
+- Dépassement 48h/sem jusqu'à 60h/sem : validation Chef de Centrale, agents avec `eligible_derogation_60h` = true
+- Dépassement 12h/jour : validation écrite TOP 5 (`is_top5`)
 
-### 5.3 Exemple de calcul complexe
+### 5.3 Exemple de calcul complexe (astreinte fractionnée)
 
 ```
 Agent appelé à 2h du matin (astreinte).
@@ -282,67 +283,74 @@ Travail : 2h → 4h (2h)
 Repos : 4h → 12h (8h, respecte les 8h consécutives)
 Reprise : 12h → 18h15 (6h15)
 Total journée : 8h15 (2h + 6h15)
-Il manque des heures dans le PHI (Plan Horaire Individualisé).
-À poser en RC (Repos Compensateur) mais à recréditer auprès des RH.
+Il manque des heures dans le PHI.
+À poser en RC mais à recréditer auprès des RH.
 ```
+
+**Stockage** : L'Assignment du jour a type_horaire = AS_SITE (ou AS_DOM). Les interventions réelles sont dans `InterventionAstreinte` :
+
+| Champ | Type | Description |
+|-------|------|-------------|
+| id | int | Identifiant |
+| assignment_id | FK | Assignment parent |
+| heure_debut | datetime | Début intervention |
+| heure_fin | datetime | Fin intervention |
+| duree_minutes | int | Durée calculée |
 
 ### 5.4 Détection de déviations
 
-Le système détecte et affiche les écarts :
 - Indicateur rouge sur l'agent si écart
-- Indicateur rouge sur la semaine ou la journée concernée
+- Indicateur rouge sur la semaine ou la journée
 - Détail de la règle violée au click
-- Export du rapport de non-conformité
+- Export rapport non-conformité
 
 ### 5.5 Dérogation 60h
 
-- Case à cocher en cas de dépassement 48h/sem pour valider l'écart
-- Validation par la hiérarchie (Chef de Centrale ou délégataire)
-- Liste des agents éligibles gérée par admin (flag sur user)
+- Case à cocher en cas de dépassement 48h/sem
+- Validation par `is_chef_centrale` ou `is_delegataire_chef`
+- Liste agents éligibles : `eligible_derogation_60h` = true
 
 ## 6. Repos Compensateur (RC)
 
 ### 6.1 Concept
 
-- Type d'horaire spécifique `RC`
+- Type d'horaire `RC`
 - Comptabilisé en heures
-- Quand le compteur atteint l'équivalent d'un jour travaillé : transformation en CP (Congé Payé)
-- Un CP est retiré du solde annuel de congés
+- Quand compteur atteint équivalent jour travaillé : transformation en CP
+- Un CP retiré du solde annuel
 
 ### 6.2 Demande de RC
 
-- L'agent demande un RC pour finir plus tôt (ex : après astreinte)
-- Validation par le manager
-- Le RC est déduit du temps de travail planifié
+- Agent demande RC pour finir plus tôt
+- Validation manager
+- RC déduit du temps planifié
 
 ### 6.3 Compteur RC
 
 | Champ | Type | Description |
 |-------|------|-------------|
 | user_id | FK | Agent |
-| heures_accumulees | int (minutes) | Total RC en heures |
-| jours_transformes | int | Nombre de jours transformés en CP |
-| solde_cp_annuel | int | CP restants (synchronisé ou saisi) |
+| heures_accumulees | int (minutes) | Total RC |
+| jours_transformes | int | Jours transformés en CP |
+| solde_cp_annuel | int | CP restants |
 
 ## 7. Transport (spécifique Prony Energies, optionnel)
 
 ### 7.1 Concept
 
-- Gestion des navettes pour amener/ramener les agents sur site
-- Lié au roulement : règles automatiques de génération
-- Onglet dédié dans la navbar
+- Navettes pour amener/ramener agents sur site
+- Lié au roulement : règles automatiques
+- Onglet dédié navbar
 
 ### 7.2 Règles de génération automatique
 
 | Condition | Action |
 |-----------|--------|
-| Agent affecté JT le lundi, dimanche = rien (repos) | Navette générée lundi matin pour amener sur site |
-| Agent termine JT le jeudi, vendredi = rien | Navette générée jeudi fin de journée pour ramener chez lui |
-| Agent sur site, rien le lendemain | Considéré comme départ chez lui → navette retour |
+| Agent JT le lundi, dimanche = rien | Navette lundi matin |
+| Agent termine JT jeudi, vendredi = rien | Navette jeudi fin journée |
+| Agent sur site, rien lendemain | Départ chez lui → navette retour |
 
-**Principe général**
-- Agent pas sur site = considéré chez lui
-- Agent sur site = départ chez lui si rien le lendemain
+**Principe** : Agent pas sur site = chez lui. Agent sur site = départ si rien lendemain.
 
 ### 7.3 Modèle Transport
 
@@ -350,76 +358,79 @@ Le système détecte et affiche les écarts :
 |-------|------|-------------|
 | id | int | Identifiant |
 | user_id | FK | Agent |
-| date | date | Date du transport |
-| type | enum | `aller` (domicile→site) / `retour` (site→domicile) |
-| arret_navette_id | FK | Point de ramassage |
-| trajet_id | FK | Trajet (ordre arrêts défini par centrale) |
+| date | date | Date |
+| type | enum | `aller` / `retour` |
+| arret_navette_id | FK | Arrêt |
+| trajet_id | FK | Trajet |
 | statut | enum | `planifie` / `confirme` / `annule` |
-| heure_estimee | time | Horaire précis (généré par règle) |
+| heure_estimee | time | Horaire |
 
 ### 7.4 Arrêts de navette
 
 | Champ | Type | Description |
 |-------|------|-------------|
 | id | int | Identifiant |
-| nom | string | Nom de l'arrêt |
-| adresse | text | Adresse complète |
+| nom | string | Nom |
+| adresse | text | Adresse |
 | site_id | FK | Site |
-| actif | bool | Actif ou non |
+| actif | bool | Actif |
 
 ### 7.5 Affectation agent → arrêt (période)
+
+**Source unique de vérité** pour l'arrêt d'un agent.
 
 | Champ | Type | Description |
 |-------|------|-------------|
 | id | int | Identifiant |
 | user_id | FK | Agent |
 | arret_navette_id | FK | Arrêt |
-| date_debut | date | Début affectation |
-| date_fin | date | Fin affectation (null = indéfini) |
+| date_debut | date | Début |
+| date_fin | date | Fin (null = indéfini) |
 
 ### 7.6 Trajets
 
 | Champ | Type | Description |
 |-------|------|-------------|
 | id | int | Identifiant |
-| nom | string | Nom du trajet |
+| nom | string | Nom |
 | direction | enum | `vers_domicile` / `vers_centrale` |
-| arrets_ordonnes | JSON | Liste ordonnée des arrêts |
+| arrets_ordonnes | JSON | Arrêts ordonnés |
 | site_id | FK | Site |
 
 ### 7.7 Notifications transport
 
-- Email au transporteur avec listing des transports du jour/semaine
-- Adresses configurables :
-  - **Transporteur** : adresses diffusion mails génération transports
-  - **Interne** : adresses copie plannings
+- Email transporteur : listing transports
+- Email interne : copie plannings
+- Configurable en admin
 
 ## 8. Base Vie (spécifique Prony Energies, optionnel)
 
 ### 8.1 Concept
 
-- Gestion des chambres et des mises à blanc (nettoyage)
-- Lié au roulement : chambre nettoyée la veille d'une arrivée sur site
-- Onglet dédié dans la navbar
+- Chambres et mises à blanc (nettoyage)
+- Chambre nettoyée veille arrivée sur site
+- Onglet dédié navbar
 
 ### 8.2 Modèle Chambre
 
 | Champ | Type | Description |
 |-------|------|-------------|
 | id | int | Identifiant |
-| nom | string | Nom de la chambre |
+| nom | string | Nom |
 | site_id | FK | Site |
-| actif | bool | Active ou non |
+| actif | bool | Actif |
 
 ### 8.3 Affectation agent → chambre (période)
+
+**Source unique de vérité** pour la chambre d'un agent.
 
 | Champ | Type | Description |
 |-------|------|-------------|
 | id | int | Identifiant |
 | user_id | FK | Agent |
 | chambre_id | FK | Chambre |
-| date_debut | date | Début affectation |
-| date_fin | date | Fin affectation (null = indéfini) |
+| date_debut | date | Début |
+| date_fin | date | Fin (null = indéfini) |
 
 ### 8.4 Modèle Mise à Blanc
 
@@ -427,16 +438,16 @@ Le système détecte et affiche les écarts :
 |-------|------|-------------|
 | id | int | Identifiant |
 | chambre_id | FK | Chambre |
-| date | date | Date de la mise à blanc |
+| date | date | Date |
 | statut | enum | `planifie` / `realise` / `annule` |
 | commentaire | text | Commentaire |
 
-**Note** : Nettoyage fait par entreprise externe. Pas d'horaire précis, juste planification jour.
+**Note** : Nettoyage par entreprise externe. Pas d'horaire précis.
 
 ### 8.5 Règles de génération
 
-- Chambre nettoyée la veille d'une arrivée sur site d'un agent
-- Génération automatique des mises à blanc selon roulement
+- Chambre nettoyée veille arrivée sur site
+- Génération auto selon roulement
 
 ## 9. Affectations (Assignments)
 
@@ -450,155 +461,142 @@ Le système détecte et affiche les écarts :
 
 | Statut | Signification | Qui peut modifier |
 |--------|-------------|-------------------|
-| `planifie` | Généré par rotation ou saisi manuellement | Manager/Admin |
-| `confirme` | Validé par le manager | Manager |
-| `realise` | Pointage effectué (optionnel) | Système/Manager |
-| `annule` | Annulé avant réalisation | Manager/Admin |
+| `planifie` | Généré ou saisi | Manager/Admin |
+| `confirme` | Validé manager | Manager |
+| `realise` | Pointage effectué | Système/Manager |
+| `annule` | Annulé avant | Manager/Admin |
 | `absent` | Absence déclarée | Manager |
 
 ### 9.2 Règles de gestion
 
 **Conflit double affectation**
-- Un user ne peut avoir qu'un shift par demi-journée
-- Exception : shifts fractionnés si autorisé par config site
+- Un user = un shift par demi-journée
+- Contrainte DB : `UNIQUE(user_id, date, demi_journee)`
 
 **Repos minimum**
-- Vérification automatique : fin shift précédent + repos min ≤ début shift suivant
-- Si violation : blocage + message explicite
+- Vérification automatique : fin shift précédent + repos min ≤ début suivant
+- Si violation : **blocage avec possibilité d'override**
+- Override : champ `override_reason` + `override_by` (audit)
 
 **Modification**
 - Manager peut modifier jusqu'à J-1 (configurable)
-- Passé ce délai : demande d'échange obligatoire
-- Toute modification notifie le user concerné (email + in-app)
+- Passé délai : demande d'échange obligatoire
+- Notification user (Phase 2+)
 
 ## 10. Échanges de shifts
 
 ### 10.1 Workflow
 
 ```
-User A demande échange → User B accepte → Manager valide → Effectif
+User A demande → User B accepte → Manager valide → Effectif
 ```
 
 ### 10.2 Règles
 
-- Échange possible entre users de même équipe et même qualification (si définie)
-- User B doit être disponible (pas déjà affecté, pas en repos imposé)
-- Manager peut refuser sans justification (ou avec commentaire optionnel)
-- Échange annulable tant que pas validé par manager
+- Même équipe, même qualification
+- User B disponible
+- Manager peut refuser avec commentaire
+- Annulable tant que pas validé
 
 ### 10.3 Demandes d'absence / congés
 
 - User déclare absence (congé, maladie, formation)
-- Manager valide → statut `absent` sur les shifts concernés
-- Système propose remplaçants (users dispo, même équipe, pas en repos)
+- Manager valide → statut `absent`
+- Proposition remplaçants
 
 ## 11. Vues calendrier
 
 ### 11.1 Vue département (accueil)
 
-- **Page d'accueil** : planning du département avec toutes les équipes, au jour J sur 1 mois
-- Barre de navigation EN HAUT (réductible)
-- Filtres : département, équipe, poste, type d'horaire
-- Options affichage : 1 jour / 1 semaine / 1 mois (défaut) / 3 mois
-- Flèches navigation : précédent / suivant selon période
-- Grille : colonnes fixes (département, équipe, agent, n° chambre, arrêt navette) + jours
-- Chaque jour divisé en 2 demi-journées : 07:00-19:00 et 19:00-07:00
-- Cellule = couleur type d'horaire + code shift
-- Click demi-journée → modification (manager/cadre)
-- Indicateur rouge sur agent/journée/semaine si déviation
-- Visuel transport : indicateur sur les jours avec transport pour un agent
+- Planning département, toutes équipes, 1 mois par défaut
+- Topbar réductible
+- Filtres : département, équipe, poste, type horaire
+- Affichage : 1j / 1w / 1m / 3m
+- Grille : département, équipe, agent, chambre (via jointure période), navette (via jointure période) + jours
+- Demi-journées : 07-19 et 19-07
+- Click demi-journée → modification
+- Indicateur rouge déviation
+- Indicateur transport
 
-### 11.2 Vue hebdomadaire
+### 11.2 Autres vues
 
-- Grille : jours en colonnes, users en lignes
-- Cellule = shift affecté (couleur + code)
-- Drag & drop pour réaffecter (manager uniquement)
-- Filtres : équipe, shift, statut
-
-### 11.3 Vue mensuelle
-
-- Vue condensée : une ligne par user, pastilles colorées par jour
-- Click sur jour → détail + édition
-- Indicateurs : couverture (effectif présent / cible)
-
-### 11.4 Vue équipe (coverage)
-
-- Vue par shift : combien de users affectés par shift par jour
-- Alertes visuelles : sous-effectif (rouge), sureffectif (orange)
+- Hebdomadaire, mensuelle, équipe (coverage)
 
 ## 12. Suivi d'activité
 
 ### 12.1 Compteurs
 
-- Heures travaillées (par période, par user, par équipe, par type d'horaire)
-- Heures supplémentaires (HS) avec distinction des paliers de dérogation
-- Jours de congés (consommés / restants)
-- Jours de formation
-- Jours d'absence (maladie, autre)
-- Repos compensateurs (RC) acquis et consommés
-- Compteur RC → CP (transformation automatique quand seuil atteint)
+- Heures travaillées (par user, équipe, type horaire)
+- HS avec paliers dérogation
+- Congés, formation, absence
+- RC acquis/consommés
+- Compteur RC → CP
 
-### 12.2 Alertes et déviations
+### 12.2 Alertes
 
-- Détection automatique des écarts aux règles métier
-- Affichage des déviations sur le planning (icône warning)
-- Rapport de non-conformité exportable (PDF + JSON)
+- Détection auto écarts
+- Rapport exportable (PDF + JSON)
 
 ## 13. Notifications (Phase 2+)
 
 | Événement | Canal | Destinataire |
 |-----------|-------|--------------|
-| Affectation modifiée | Email + in-app | User concerné |
-| Demande d'échange | In-app | User B + Manager |
+| Affectation modifiée | Email + in-app | User |
+| Demande échange | In-app | User B + Manager |
 | Échange validé/refusé | Email + in-app | User A et B |
 | Absence déclarée | Email | Manager |
-| Rappel shift J-1 | Email | User (optionnel) |
-| Listing transport | Email | Transporteur + interne (configurable) |
+| Listing transport | Email | Transporteur + interne |
 
 ## 14. Exports
 
 | Format | Contenu | Destinataire |
 |--------|---------|--------------|
-| PDF | Planning hebdo/mensuel par équipe + suivi heures + listing transport + mises à blanc | Manager |
-| Excel | Données brutes + synthèse heures | Manager/Admin |
+| PDF | Planning + listings | Manager |
+| Excel | Données brutes + synthèse | Manager/Admin |
 | ICS | Calendrier personnel | User |
-| CSV | Export comptable (heures, primes) | Admin |
-| JSON | Dump complet base de données (import/export pour migration/sauvegarde) | Admin |
+| CSV | Export comptable | Admin |
+| JSON | Dump complet DB | **Admin uniquement** |
+
+**Sécurité dump JSON** :
+- Admin uniquement
+- Exclusion secrets LDAP chiffrés (bind_password)
+- Log audit de chaque export/import
 
 ## 15. Règles métier spécifiques
 
 ### 15.1 Calcul des heures
 
 - Heures travaillées = somme durée effective des shifts `realise`
-- Heures supplémentaires = au-delà du contrat (défini par user ou équipe)
-- Nuit = shift dont >50% de la durée tombe entre 21h et 6h (configurable)
-- Journée comptée de minuit à minuit (pour règle 12h/jour)
-- Semaine comptée du lundi au dimanche (pour règle 48h/60h)
-- Récapitulatif par type d'horaire (JT, CP, RC, etc.)
+- HS = au-delà du `contrat_heures` (défini par user)
+- Nuit = shift >50% entre 21h et 6h (configurable)
+- Journée = minuit à minuit
+- Semaine = lundi à dimanche
+- Récap par type horaire
 
 ### 15.2 Jours fériés
 
-- Calendrier par site (import manuel ou API publique)
-- Majoration automatique si shift tombe un férié (taux configurable)
+- Voir §4.4. Table `JourFerie` avec `poste_id` nullable.
+- Global si `poste_id` = null, spécifique poste sinon.
+- Majoration auto si shift férié (taux configurable)
 
 ### 15.3 Temps partiel
 
-- User avec quotité < 100% : affectation proportionnelle
+- `quotite` < 100% : affectation proportionnelle
 - Vérification : heures planifiées ≤ quotité × heures max
 
 ### 15.4 Astreintes
 
-- Type d'horaire spécifique `ASTREINTE`
-- Gestion des périodes d'astreinte (début/fin)
-- Calcul des heures d'intervention pendant astreinte
-- Lien avec les règles de repos et HS
-- Planifiées en avance dans le roulement
+- Types `AS_SITE` et `AS_DOM` (pas de type générique `ASTREINTE`)
+- Périodes planifiées en avance
+- Interventions réelles dans `InterventionAstreinte` (§5.3)
+- Lien avec règles repos et HS
 
 ## 16. Audit et historique
 
-- Toute modification d'affectation : log avec `user_id`, `timestamp`, `old_value`, `new_value`, `reason`
-- Historique consultable par manager (son équipe) et admin (tout)
-- Rétention : 2 ans (configurable)
+- Log : `user_id`, `timestamp`, `old_value`, `new_value`, `reason`
+- Override : `override_by`, `override_reason`
+- Historique consultable manager (équipe) et admin (tout)
+- Rétention : 2 ans
 
 ## 17. Configuration système
 

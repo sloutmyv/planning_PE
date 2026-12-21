@@ -16,7 +16,7 @@ Choix des modèles et efforts pour développer et vérifier, en restant léger e
 | 1 | 1.2 Modèles DB | Neon Medium | Helium Medium | medium | SQLAlchemy classique |
 | 1 | 1.3 Auth LDAP | Neon High | Helium High | high | Sécurité, multi-fichiers |
 | 2 | 2.x CRUD | Neon Medium | Helium Medium | medium | Pattern répétitif |
-| 3 | 3.x Affectations/Génération | Neon High | Helium High | high | Logique métier complexe (roulements, périodes) |
+| 3 | 3.x Affectations/Génération | Neon High | Helium High | high | Logique métier complexe |
 | 4 | 4.x Vue planning | Neon Medium | Helium Medium | medium | React grid, interaction temps réel |
 | 5 | 5.x Suivi/Exports | Neon Medium | Helium Medium | medium | Calculs + templates PDF |
 | 6 | 6.x Modules Prony | Neon High | Helium High | high | Règles génération spécifiques |
@@ -30,65 +30,60 @@ Choix des modèles et efforts pour développer et vérifier, en restant léger e
 | Revue code standard | Helium | low | Conventions, patterns |
 | Revue sécurité (auth, LDAP) | Neon High ou Opus 5.5 High | high | Critique |
 | Debug simple (stacktrace clair) | Helium Medium | medium | Cause évidente |
-| Debug complexe (roulement, concurrence) | Hydrogen High | high | Raisonnement lourd |
+| Debug complexe (roulement, concurrence) | Neon High/xhigh ou Carbon High | high/xhigh | Raisonnement lourd |
 | Tests E2E | Helium Low | low | Scénarios scriptés |
 | Revue architecture | Neon High | high | Cohérence globale |
 
 ## OpenCode Go (secours)
 
-Modèles disponibles sur le compte :
+Modèles disponibles sur le compte, par usage :
 
-| Situation | Modèle | Effort | Justification |
-|-----------|--------|--------|---------------|
-| Volume (quota AG bas) | `deepseek-v4.1-flash` | medium | Grand quota, 1M contexte |
-| Volume alternatif | `glm-5.3` | medium | Grand quota, polyvalent |
-| Review/debug blocage | `glm-5.4` | high | Raisonnement renforcé |
-| Debug difficile | `gemini-4-argon` | high | Raisonnement lourd |
-| Debug difficile alt | `grok-4.7` | high | Alternative raisonnement |
-| Review sécurité | `claude-haiku-5-5` | high | Spécialisé sécurité |
-| Review sécurité alt | `gpt-6-luna` | high | Alternative sécurité |
-| UI/frontend | `qwen3.8-flash` | low | Rapide, spécialisé UI |
-| UI/frontend alt | `qwen3.7-plus` | low | Alternative UI |
-| Tests/docs/commits | `deepseek-v4.1-flash` | low | Économique |
-| Question jetable | `iceman-contributor-free` | low | Gratuit, durée limitée |
-| Multimodal (images, PDF) | `gemini-4-argon` | medium | Support multimodal |
-| Multimodal alt | `qwen3.8-flash` | low | Alternative multimodal |
-| Architecture complexe | `kimi-k3.1-pro` | high | Raisonnement fort |
-| Architecture alt | `qwen4-max` | high | Alternative architecture |
-| Tâche longue/gros repo | `deepseek-v4.1-flash` | high | 1M contexte |
-| Tâche longue alt | `kimi-k3.1-pro` | high | Alternative longue |
-| Mécanique/rename | `glm-5.3-flash` | low | Rapide, économique |
-| Mécanique alt | `mimo-v2.6-flash` | low | Alternative mécanique |
-| Raisonnement quotidien | `kimi-k3` | medium | Équilibré |
-| Raisonnement alt | `minimax-m3` | medium | Alternative équilibrée |
-| Haute performance | `hy4` | high | Performance |
-| Haute performance alt | `qwen3.8-max` | high | Alternative performance |
-| Flash rapide | `minimax-m3.1-flash` | low | Latence faible |
-| Long contexte | `longcat-2.5` | medium | Contexte étendu |
-| Pro polyvalent | `mimo-v2.6-pro` | medium | Polyvalent pro |
-| GPT récent | `gpt-5.6-luna` | medium | GPT récent |
-| DeepSeek pro | `deepseek-v4-pro` | high | DeepSeek renforcé |
+| Usage | Modèle | Effort |
+|-------|--------|--------|
+| Volume | `deepseek-v4.1-flash` | medium |
+| Volume alternatif | `glm-5.3` | medium |
+| Review/debug blocage | `glm-5.4` | high |
+| Debug difficile | `gemini-4-argon` | high |
+| Debug difficile alt | `grok-4.7` | high |
+| Review sécurité | `claude-haiku-5-5` | high |
+| Review sécurité alt | `gpt-6-luna` | high |
+| UI/frontend | `qwen3.8-flash` | low |
+| UI/frontend alt | `qwen3.7-plus` | low |
+| Tests/docs/commits | `deepseek-v4.1-flash` | low |
+| Question jetable | `iceman-contributor-free` | low |
+| Multimodal | `gemini-4-argon` | medium |
+| Multimodal alt | `qwen3.8-flash` | low |
+| Architecture complexe | `kimi-k3.1-pro` | high |
+| Architecture alt | `qwen4-max` | high |
+| Tâche longue/gros repo | `deepseek-v4.1-flash` | high |
+| Tâche longue alt | `kimi-k3.1-pro` | high |
+| Mécanique/rename | `glm-5.3-flash` | low |
+| Mécanique alt | `mimo-v2.6-flash` | low |
+| Raisonnement quotidien | `kimi-k3` | medium |
+| Raisonnement alt | `minimax-m3` | medium |
+| Haute performance | `hy4` | high |
+| Haute performance alt | `qwen3.8-max` | high |
+| Flash rapide | `minimax-m3.1-flash` | low |
+| Long contexte | `longcat-2.5` | medium |
+| Pro polyvalent | `mimo-v2.6-pro` | medium |
+| GPT récent | `gpt-5.6-luna` | medium |
+| DeepSeek pro | `deepseek-v4-pro` | high |
 
 ## Règles pour rester léger et rapide
 
 1. **Un bloc = une session** : pas de changement de modèle au milieu. Le cache de prompt économise les tokens.
 
-2. **Prompt précis** : objectif + fichiers exacts + critère de fin. Exemple :
-   ```
-   Implémenter Bloc 1.2 : modèles SQLAlchemy Site, Departement, Team, Poste, User, ShiftType.
-   Fichiers : backend/app/models/*.py
-   Critère : alembic upgrade head OK, pytest test_models.py OK.
-   ```
+2. **Prompt précis** : objectif + fichiers exacts + critère de fin.
 
-3. **Spec avant code** : l'agent lit `docs/roadmap.md` + `docs/spec-fonctionnelle.md`. Pas besoin de re-coller le contexte.
+3. **Spec avant code** : l'agent lit `docs/roadmap.md` + `docs/spec-fonctionnelle.md`. Pas de re-coller le contexte.
 
 4. **Exclure** : `node_modules/`, `dist/`, `.venv/`, `__pycache__/`, `*.pyc`.
 
-5. **Tests une fois** : `pytest` et `npm test` à la fin du bloc, pas à chaque fichier.
+5. **Tests une fois** : `pytest` et `npm test` à la fin du bloc.
 
-6. **Après 2 échecs** : reformuler avec l'erreur exacte, monter d'un cran (medium → high), pas relancer 5 fois.
+6. **Après 2 échecs** : reformuler avec l'erreur exacte, monter d'un cran, pas relancer 5 fois.
 
-7. **Ne pas sur-spécifier** : laisser l'agent lire les fichiers existants plutôt que tout réécrire dans le prompt.
+7. **Ne pas sur-spécifier** : laisser l'agent lire les fichiers existants.
 
 ## Workflow type par bloc
 
@@ -99,7 +94,7 @@ Modèles disponibles sur le compte :
 3. Tests locaux (pytest + npm test)
 4. Revue Helium Low (conventions, patterns)
 5. Si bug : Helium Medium debug
-6. Si bug persistant : Hydrogen High
+6. Si bug persistant : Neon High/xhigh ou Carbon High
 7. Commit + mise à jour roadmap.md (statut)
 ```
 

@@ -12,22 +12,18 @@
 
 - Docker 24+
 - Docker Compose v2+
-- PostgreSQL 16 (via Docker)
-- Redis 7 (via Docker)
 - Accès LDAP/AD Enercal
 
 ## Structure Docker Compose
 
 ```yaml
-version: '3.8'
-
 services:
   app:
     build: .
     ports:
       - "80:80"
     environment:
-      - DATABASE_URL=postgresql://planning:planning@db:5432/planning_pe
+      - DATABASE_URL=postgresql://planning:${DB_PASSWORD}@db:5432/planning_pe
       - REDIS_URL=redis://redis:6379/0
       - LDAP_SERVER=ldaps://ad.enercal.local:636
       - LDAP_BASE_DN=OU=Users,DC=enercal,DC=local
@@ -71,18 +67,20 @@ volumes:
   app_static:
 ```
 
+**Note** : Nginx est intégré au conteneur `app` (pas de service séparé). Le port 80 expose Nginx qui sert les statics et reverse-proxy vers Uvicorn.
+
 ## Variables d'environnement
 
 | Variable | Obligatoire | Description |
 |----------|-------------|-------------|
-| `DATABASE_URL` | Oui | URL PostgreSQL |
+| `DATABASE_URL` | Oui | URL PostgreSQL (générée automatiquement dans compose) |
+| `DB_PASSWORD` | Oui | Mot de passe PostgreSQL |
 | `REDIS_URL` | Oui | URL Redis |
 | `LDAP_SERVER` | Oui | Serveur LDAPS |
 | `LDAP_BASE_DN` | Oui | Base DN recherche users |
 | `LDAP_BIND_DN` | Oui | Compte service bind |
 | `LDAP_BIND_PASSWORD` | Oui | Mot de passe bind |
 | `SECRET_KEY` | Oui | Clé secrète JWT |
-| `DB_PASSWORD` | Oui | Mot de passe PostgreSQL |
 | `ENV` | Non | `dev` / `test` / `production` |
 | `EMAIL_TRANSPORTEUR` | Non | Emails transporteur (séparés virgule) |
 | `EMAIL_INTERNE` | Non | Emails copie interne |
@@ -91,9 +89,17 @@ volumes:
 ## Fichier .env
 
 ```bash
-# Copier .env.example en .env et renseigner
 cp .env.example .env
 nano .env
+```
+
+Exemple `.env` :
+```
+DB_PASSWORD=secure_password_here
+LDAP_BIND_PASSWORD=ldap_secure_password
+SECRET_KEY=jwt_secret_key_here
+EMAIL_TRANSPORTEUR=transporteur@example.com
+EMAIL_INTERNE=admin@enercal.local
 ```
 
 ## Commandes
@@ -131,20 +137,20 @@ docker compose exec app python -m app.cli create-admin --matricule ADMIN --passw
 ### Backup
 
 ```bash
-# Dump DB
+# Dump SQL
 docker compose exec db pg_dump -U planning planning_pe > backup_$(date +%Y%m%d).sql
 
-# Export JSON (via API)
+# Export JSON (via API, admin uniquement)
 curl -H "Authorization: Bearer <token>" https://<host>/api/v1/export/json > backup_$(date +%Y%m%d).json
 ```
 
 ### Restauration
 
 ```bash
-# Restauration SQL
+# SQL
 docker compose exec -T db psql -U planning planning_pe < backup_20261221.sql
 
-# Import JSON (via API)
+# JSON (via API, admin uniquement)
 curl -X POST -H "Authorization: Bearer <token>" -H "Content-Type: application/json" -d @backup_20261221.json https://<host>/api/v1/export/json/import
 ```
 
@@ -157,7 +163,7 @@ docker compose up -d
 docker compose exec app alembic upgrade head
 ```
 
-## Reverse proxy Nginx (externe)
+## Reverse proxy externe (optionnel)
 
 Si déploiement derrière un reverse proxy existant :
 
@@ -196,7 +202,7 @@ Response :
 
 - Application : `docker compose logs app`
 - DB : `docker compose logs db`
-- Nginx (si intégré) : `docker compose logs nginx`
+- Redis : `docker compose logs redis`
 
 ## Sauvegarde recommandée
 
