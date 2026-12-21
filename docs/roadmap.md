@@ -486,7 +486,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 2 | 2.2 Équipes/Postes | Validé | 2026-12-21 | 2026-12-21 | 4036a9c |
 | 2 | 2.3 Agents | Validé | 2026-12-21 | 2026-12-21 | 6b2fb71 |
 | 2 | 2.4 Types/Plans J | Validé | 2026-12-21 | 2026-12-21 | 67ab104 |
-| 2 | 2.5 Plans R | Validé | 2026-12-21 | 2026-12-21 | — |
+| 2 | 2.5 Plans R | Validé | 2026-12-21 | 2026-12-21 | 30b143c |
 | 3 | 3.1 Affectations | À faire | — | — | — |
 | 3 | 3.2 Génération | À faire | — | — | — |
 | 3 | 3.3 Régénération | À faire | — | — | — |
