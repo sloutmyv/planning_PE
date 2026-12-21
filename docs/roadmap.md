@@ -120,9 +120,9 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Objectif** : Endpoints CRUD + UI admin.
 
 **Livrables** :
-- [ ] Endpoints CRUD /admin/sites
-- [ ] Endpoints CRUD /admin/departements
-- [ ] Page admin liste + formulaire (dans interface admin)
+- [x] Endpoints CRUD /admin/sites
+- [x] Endpoints CRUD /admin/departements
+- [x] Page admin liste + formulaire (dans interface admin)
 
 **Critères d'acceptation** :
 - Création/lecture/modification/suppression fonctionne
@@ -482,7 +482,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 1 | 1.1 Modèles DB | Validé | 2026-12-21 | 2026-12-21 | 1c6cc88 |
 | 1 | 1.2 Auth | Validé | 2026-12-21 | 2026-12-21 | 5945493 |
 | 1 | 1.3 Interface admin | Validé | 2026-12-21 | 2026-12-21 | a3d782e |
-| 2 | 2.1 Sites/Dept | À faire | — | — | — |
+| 2 | 2.1 Sites/Dept | Validé | 2026-12-21 | 2026-12-21 | — |
 | 2 | 2.2 Équipes/Postes | À faire | — | — | — |
 | 2 | 2.3 Agents | À faire | — | — | — |
 | 2 | 2.4 Types/Plans J | À faire | — | — | — |

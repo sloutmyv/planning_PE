@@ -11,6 +11,8 @@ import { Loader2 } from "lucide-react";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import AdminLayout from "./components/AdminLayout";
 import AdminDashboardPage from "./pages/admin/AdminDashboardPage";
+import DepartementsPage from "./pages/admin/DepartementsPage";
+import SitesPage from "./pages/admin/SitesPage";
 import ForbiddenPage from "./pages/ForbiddenPage";
 import LoginPage from "./pages/LoginPage";
 import PlanningPlaceholderPage from "./pages/PlanningPlaceholderPage";
@@ -108,6 +110,8 @@ export function AppRoutes() {
         }
       >
         <Route index element={<AdminDashboardPage />} />
+        <Route path="sites" element={<SitesPage />} />
+        <Route path="departements" element={<DepartementsPage />} />
         <Route path="*" element={<Navigate to="/admin" replace />} />
       </Route>
       <Route path="*" element={<NotFoundPage />} />

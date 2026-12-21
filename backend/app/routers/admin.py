@@ -13,10 +13,14 @@ from app.models.shift_type import ShiftType
 from app.models.site import Site
 from app.models.team import Team
 from app.models.user import User
+from app.routers.admin_departements import router as admin_departements_router
+from app.routers.admin_sites import router as admin_sites_router
 from app.schemas.admin import AdminDashboardCounts, AdminDashboardOut
 from app.schemas.auth import UserAuthOut
 
 router = APIRouter(tags=["admin"], dependencies=[Depends(require_admin)])
+router.include_router(admin_sites_router)
+router.include_router(admin_departements_router)
 
 _DASHBOARD_MODELS: tuple[tuple[str, type[Any]], ...] = (
     ("sites", Site),

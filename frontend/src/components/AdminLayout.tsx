@@ -30,8 +30,8 @@ interface NavItem {
 
 const ADMIN_NAV_ITEMS: NavItem[] = [
   { label: "Tableau de bord", to: "/admin", icon: LayoutDashboard },
-  { label: "Sites", icon: Building2, disabled: true },
-  { label: "Départements", icon: Layers, disabled: true },
+  { label: "Sites", to: "/admin/sites", icon: Building2 },
+  { label: "Départements", to: "/admin/departements", icon: Layers },
   { label: "Équipes", icon: Users, disabled: true },
   { label: "Postes", icon: ClipboardList, disabled: true },
   { label: "Agents", icon: UserCheck, disabled: true },
