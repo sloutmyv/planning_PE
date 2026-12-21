@@ -58,20 +58,7 @@ Un site = une entité géographique avec fuseau horaire.
 | Fuseau horaire | IANA tz | Oui |
 | Adresse | text | Non |
 
-### 3.2 Équipes
-
-Une équipe appartient à un site, a un manager. Une équipe peut être rattachée à un service (groupe d'équipes).
-
-| Attribut | Type | Obligatoire |
-|----------|------|-------------|
-| Code | string(20) | Oui |
-| Nom | string(100) | Oui |
-| Site | FK | Oui |
-| Manager | FK User | Oui |
-| Rotation active | FK Rotation | Non |
-| Effectif cible | int | Non |
-
-### 3.3 Services (nouveau)
+### 3.2 Services
 
 Un service regroupe plusieurs équipes. Permet la vue planning multi-équipes.
 
@@ -82,7 +69,21 @@ Un service regroupe plusieurs équipes. Permet la vue planning multi-équipes.
 | Site | FK | Oui |
 | Responsable | FK User | Oui |
 
-### 3.4 Types d'horaire (nouveau)
+### 3.3 Équipes
+
+Une équipe appartient à un site et un service, a un manager.
+
+| Attribut | Type | Obligatoire |
+|----------|------|-------------|
+| Code | string(20) | Oui |
+| Nom | string(100) | Oui |
+| Site | FK | Oui |
+| Service | FK | Oui |
+| Manager | FK User | Oui |
+| Rotation active | FK Rotation | Non |
+| Effectif cible | int | Non |
+
+### 3.4 Types d'horaire
 
 Regroupement visuel des shifts. C'est le type d'horaire qui s'affiche sur le planning (couleur).
 
@@ -93,18 +94,20 @@ Regroupement visuel des shifts. C'est le type d'horaire qui s'affiche sur le pla
 | Couleur | hex | Oui |
 | Site | FK | Oui |
 
+Exemples : `JOUR`, `NUIT`, `ASTREINTE`, `REPOS`, `CONGE`, `FORMATION`
+
 ### 3.5 Shifts (types de poste)
 
 Un shift = un créneau horaire type, rattaché à un type d'horaire.
 
 | Attribut | Type | Exemple |
 |----------|------|---------|
-| Code | string(10) | `MAT`, `SOI`, `NUI` |
-| Nom | string(50) | `Matin`, `Soir`, `Nuit` |
+| Code | string(10) | `MAT`, `SOI`, `NUI`, `AST` |
+| Nom | string(50) | `Matin`, `Soir`, `Nuit`, `Astreinte` |
 | Heure début | time | `06:00` |
 | Heure fin | time | `14:00` |
 | Durée effective | int (minutes) | `480` (pause déduite) |
-| Type horaire | FK | `JOUR`, `NUIT` |
+| Type horaire | FK | `JOUR`, `NUIT`, `ASTREINTE` |
 | Site | FK | Peut varier par site |
 
 ## 4. Rotations (roulements)
@@ -136,23 +139,53 @@ Jour 9-10 : MAT (cycle recommence)
 
 | Contrainte | Type | Exemple |
 |------------|------|---------|
-| Repos min entre shifts | int (heures) | `11h` entre fin NUI et début MAT |
+| Repos min entre shifts | int (heures) | `10h` entre fin shift et début suivant |
 | Max shifts consécutifs | int | `6` jours max sans repos |
-| Week-ends travaillés max/mois | int | `2` week-ends max |
-| Nuits consécutives max | int | `4` nuits max |
-| Heures max/semaine | int | `48h` |
+| Heures max/jour | int | `12h` (dérogation possible) |
+| Heures max/semaine | int | `48h` (dérogation 60h possible) |
+| Repos hebdo obligatoire | int (heures) | `24h` consécutives |
 
-### 4.4 Application d'une rotation
+## 5. Règles métier et déviations
 
-1. Admin/Manager sélectionne : équipe, rotation, date de début, période (ex: 3 mois)
-2. Système génère les affectations pour chaque membre selon son **décalage individuel**
-3. Décalage = position dans le cycle (user A commence jour 1, user B jour 3, etc.)
-4. Génération = création d'`Assignment` avec statut `planifie`
-5. Vérification des contraintes : si violation, alerte et blocage (ou override admin)
+### 5.1 Règles légales / conventionnelles
 
-## 5. Affectations (Assignments)
+| Règle | Valeur | Dérogation | Validateur |
+|-------|--------|------------|------------|
+| Durée max/jour | 12h | Oui, jusqu'à 12h+ | TOP 5 (validation écrite, messagerie OK) |
+| Repos journalier | 10h min dont 8h consécutives | Non | — |
+| Durée max/semaine | 48h | Oui, jusqu'à 60h | Chef de Centrale (ou délégataire) |
+| Jours consécutifs max | 6 jours | Non | — |
+| Repos hebdomadaire | 24h consécutives | Non | — |
 
-### 5.1 Cycle de vie
+### 5.2 Gestion des heures supplémentaires (HS)
+
+- HS jusqu'à 12h/jour : sur décision du Cadre d'Astreinte
+- Dépassement 48h/sem jusqu'à 60h/sem : validation Chef de Centrale, agents sur liste Inspection du Travail
+- Dépassement 12h/jour : validation écrite TOP 5
+
+### 5.3 Exemple de calcul complexe
+
+```
+Agent appelé à 2h du matin (astreinte).
+Travail : 2h → 4h (2h)
+Repos : 4h → 12h (8h, respecte les 8h consécutives)
+Reprise : 12h → 18h15 (6h15)
+Total journée : 8h15 (2h + 6h15)
+Il manque des heures dans le PHI (Plan Horaire Individualisé).
+À poser en RC (Repos Compensateur) mais à recréditer auprès des RH.
+```
+
+### 5.4 Détection de déviations
+
+Le système détecte et affiche les écarts :
+- Icône warning sur le planning (shift ou journée)
+- Détail de la règle violée
+- Export du rapport de non-conformité
+- Blocage ou simple alerte selon configuration (paramètre admin)
+
+## 6. Affectations (Assignments)
+
+### 6.1 Cycle de vie
 
 ```
 [planifie] → [confirme] → [realise]
@@ -168,7 +201,7 @@ Jour 9-10 : MAT (cycle recommence)
 | `annule` | Annulé avant réalisation | Manager/Admin |
 | `absent` | Absence déclarée | Manager |
 
-### 5.2 Règles de gestion
+### 6.2 Règles de gestion
 
 **Conflit double affectation**
 - Un user ne peut avoir qu'un shift par date
@@ -183,30 +216,30 @@ Jour 9-10 : MAT (cycle recommence)
 - Passé ce délai : demande d'échange obligatoire
 - Toute modification notifie le user concerné (email + in-app)
 
-## 6. Échanges de shifts
+## 7. Échanges de shifts
 
-### 6.1 Workflow
+### 7.1 Workflow
 
 ```
 User A demande échange → User B accepte → Manager valide → Effectif
 ```
 
-### 6.2 Règles
+### 7.2 Règles
 
 - Échange possible entre users de même équipe et même qualification (si définie)
 - User B doit être disponible (pas déjà affecté, pas en repos imposé)
 - Manager peut refuser sans justification (ou avec commentaire optionnel)
 - Échange annulable tant que pas validé par manager
 
-### 6.3 Demandes d'absence / congés
+### 7.3 Demandes d'absence / congés
 
 - User déclare absence (congé, maladie, formation)
 - Manager valide → statut `absent` sur les shifts concernés
 - Système propose remplaçants (users dispo, même équipe, pas en repos)
 
-## 7. Vues calendrier
+## 8. Vues calendrier
 
-### 7.1 Vue service (accueil — nouveau)
+### 8.1 Vue service (accueil)
 
 - **Page d'accueil** : planning du service avec toutes les équipes, au jour J sur 1 mois
 - Grille : jours en colonnes, users en lignes, regroupés par équipe
@@ -214,40 +247,42 @@ User A demande échange → User B accepte → Manager valide → Effectif
 - Filtres : équipe, shift, statut, type d'horaire
 - Options : période affichée (1 semaine, 2 semaines, 1 mois, 3 mois, 1 an)
 
-### 7.2 Vue hebdomadaire
+### 8.2 Vue hebdomadaire
 
 - Grille : jours en colonnes, users en lignes
 - Cellule = shift affecté (couleur + code)
 - Drag & drop pour réaffecter (manager uniquement)
 - Filtres : équipe, shift, statut
 
-### 7.3 Vue mensuelle
+### 8.3 Vue mensuelle
 
 - Vue condensée : une ligne par user, pastilles colorées par jour
 - Click sur jour → détail + édition
 - Indicateurs : couverture (effectif présent / cible)
 
-### 7.4 Vue équipe (coverage)
+### 8.4 Vue équipe (coverage)
 
 - Vue par shift : combien de users affectés par shift par jour
 - Alertes visuelles : sous-effectif (rouge), sureffectif (orange)
 
-## 8. Suivi d'activité (nouveau)
+## 9. Suivi d'activité
 
-### 8.1 Compteurs
+### 9.1 Compteurs
 
 - Heures travaillées (par période, par user, par équipe)
+- Heures supplémentaires (HS) avec distinction des paliers de dérogation
 - Jours de congés (consommés / restants)
 - Jours de formation
 - Jours d'absence (maladie, autre)
+- Repos compensateurs (RC) acquis et consommés
 
-### 8.2 Alertes et déviations
+### 9.2 Alertes et déviations
 
-- Détection automatique des écarts aux règles métier (repos min, heures max, etc.)
+- Détection automatique des écarts aux règles métier
 - Affichage des déviations sur le planning (icône warning)
-- Rapport de non-conformité exportable
+- Rapport de non-conformité exportable (PDF + JSON)
 
-## 9. Notifications
+## 10. Notifications (Phase 2+)
 
 | Événement | Canal | Destinataire |
 |-----------|-------|--------------|
@@ -257,49 +292,62 @@ User A demande échange → User B accepte → Manager valide → Effectif
 | Absence déclarée | Email | Manager |
 | Rappel shift J-1 | Email | User (optionnel) |
 
-## 10. Exports
+## 11. Exports
 
 | Format | Contenu | Destinataire |
 |--------|---------|--------------|
-| PDF | Planning hebdo/mensuel par équipe | Manager |
+| PDF | Planning hebdo/mensuel par équipe + suivi heures | Manager |
 | Excel | Données brutes + synthèse heures | Manager/Admin |
 | ICS | Calendrier personnel | User |
 | CSV | Export comptable (heures, primes) | Admin |
+| JSON | Données planning + suivi heures (API) | Admin/Intégration |
 
-## 11. Règles métier spécifiques
+## 12. Règles métier spécifiques
 
-### 11.1 Calcul des heures
+### 12.1 Calcul des heures
 
 - Heures travaillées = somme durée effective des shifts `realise`
 - Heures supplémentaires = au-delà du contrat (défini par user ou équipe)
 - Nuit = shift dont >50% de la durée tombe entre 21h et 6h (configurable)
+- Journée comptée de minuit à minuit (pour règle 12h/jour)
+- Semaine comptée du lundi au dimanche (pour règle 48h/60h)
 
-### 11.2 Jours fériés
+### 12.2 Jours fériés
 
 - Calendrier par site (import manuel ou API publique)
 - Majoration automatique si shift tombe un férié (taux configurable)
 
-### 11.3 Temps partiel
+### 12.3 Temps partiel
 
 - User avec quotité < 100% : affectation proportionnelle
 - Vérification : heures planifiées ≤ quotité × heures max
 
-## 12. Audit et historique
+### 12.4 Astreintes
+
+- Type d'horaire spécifique `ASTREINTE`
+- Gestion des périodes d'astreinte (début/fin)
+- Calcul des heures d'intervention pendant astreinte
+- Lien avec les règles de repos et HS
+
+## 13. Audit et historique
 
 - Toute modification d'affectation : log avec `user_id`, `timestamp`, `old_value`, `new_value`, `reason`
 - Historique consultable par manager (son équipe) et admin (tout)
 - Rétention : 2 ans (configurable)
 
-## 13. Configuration système
+## 14. Configuration système
 
 | Paramètre | Défaut | Modifiable par |
 |-----------|--------|----------------|
 | Délai modification planning | J-1 | Admin |
-| Repos minimum entre shifts | 11h | Admin |
+| Repos minimum entre shifts | 10h | Admin |
+| Heures max/jour | 12h | Admin |
 | Heures max/semaine | 48h | Admin |
+| Jours consécutifs max | 6 | Admin |
+| Repos hebdo min | 24h | Admin |
 | LDAP server | — | Admin |
 | LDAP base DN | — | Admin |
-| Email notifications | activé | Admin |
+| Email notifications | désactivé | Admin |
 | Langue | fr | User |
 
 ---

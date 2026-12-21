@@ -13,6 +13,7 @@ Application web de planning d'équipes pour entreprises industrielles et tertiai
 | Concurrence | < 500 utilisateurs simultanés |
 | DB concurrente | Transactions ACID, pas de corruption sous charge |
 | UI | Moderne, responsive, accessible (WCAG AA) |
+| Environnement | Test + Prod (validation avant push prod) |
 
 ## 3. Stack technique retenue
 
@@ -34,7 +35,7 @@ Application web de planning d'équipes pour entreprises industrielles et tertiai
 - **Container** : Docker multi-stage (Python + Node build, runtime slim)
 - **Reverse proxy** : Nginx intégré au container
 - **WSGI** : Uvicorn workers + Gunicorn
-- **Auth** : LDAP/AD via `ldap3` + fallback local (matricule + mot de passe Windows)
+- **Auth** : LDAP/AD via `ldap3` (matricule + mot de passe Windows)
 
 ### Pourquoi ces choix
 - **FastAPI async** : 500 users parallèles = I/O bound, async gère mieux que sync
@@ -67,8 +68,10 @@ Application web de planning d'équipes pour entreprises industrielles et tertiai
 | Entité | Description |
 |--------|-------------|
 | `User` | Matricule, nom, prénom, email, rôle (admin/manager/user), site |
-| `Team` | Équipe, site, manager |
-| `Shift` | Type de poste (jour/nuit/week-end), heure début/fin, couleur |
+| `Service` | Service regroupant plusieurs équipes |
+| `Team` | Équipe, site, service, manager |
+| `ShiftType` | Type d'horaire (JOUR, NUIT, ASTREINTE, REPOS, CONGE, FORMATION) |
+| `Shift` | Type de poste (jour/nuit/week-end), heure début/fin, couleur, type horaire |
 | `Rotation` | Cycle de roulement (ex: 3x8, 2x12), séquence de shifts |
 | `Assignment` | Affectation user/shift/date, statut (planifié/confirmé/absent) |
 | `Site` | Site géographique, fuseau horaire |
@@ -76,30 +79,33 @@ Application web de planning d'équipes pour entreprises industrielles et tertiai
 
 ### Relations clés
 - User → Team (N:1)
+- Team → Service (N:1)
 - Team → Rotation (N:1)
+- Shift → ShiftType (N:1)
 - Assignment → User + Shift + Date (N:1:1)
 - Rotation → Shift sequence (1:N ordered)
 
 ## 6. Fonctionnalités prioritaires
 
 ### Phase 1 — MVP (Semaines 1-4)
-- [ ] Auth LDAP + fallback local (matricule + mdp Windows)
-- [ ] CRUD Users, Teams, Shifts, Sites
-- [ ] Calendrier hebdomadaire (vue équipe)
+- [ ] Auth LDAP (matricule + mdp Windows)
+- [ ] CRUD Users, Services, Teams, ShiftTypes, Shifts, Sites
+- [ ] Calendrier service (vue multi-équipes, 1 mois par défaut)
 - [ ] Affectation manuelle shift/user/date (drag & drop)
 - [ ] Gestion des conflits (double affectation, repos minimum)
+- [ ] Suivi heures travaillées, congés, formation
 
 ### Phase 2 — Roulements (Semaines 5-8)
 - [ ] Définition cycles de rotation (templates)
 - [ ] Application auto roulement sur période
-- [ ] Vue mensuelle / trimestrielle
-- [ ] Export PDF/Excel/ICS
-- [ ] Notifications email (rappel shift)
+- [ ] Vue mensuelle / trimestrielle / annuelle
+- [ ] Export PDF/Excel/ICS/JSON
+- [ ] Détection déviations règles métier
 
 ### Phase 3 — Avancé (Semaines 9-12)
 - [ ] Demandes d'échange de shift
 - [ ] Validation manager workflow
-- [ ] Statistiques (heures travaillées, couverture)
+- [ ] Statistiques avancées (heures, couverture)
 - [ ] API publique (REST + webhooks)
 - [ ] Multi-sites, multi-fuseaux
 
@@ -125,6 +131,10 @@ Application web de planning d'équipes pour entreprises industrielles et tertiai
 - **Audit** : log toutes modifications planning (qui, quand, quoi)
 
 ## 9. Déploiement
+
+### Environnements
+- **Test** : validation avant push prod
+- **Prod** : serveur ENERCAL, accessible web avec/sans VPN interne
 
 ### Docker Compose (single node)
 ```yaml
