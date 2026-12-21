@@ -185,9 +185,9 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Objectif** : Composition cycles.
 
 **Livrables** :
-- [ ] Endpoints CRUD /admin/plans-roulement
-- [ ] Éditeur séquence (semaines × jours)
-- [ ] Aperçu calendrier type
+- [x] Endpoints CRUD /admin/plans-roulement
+- [x] Éditeur séquence (semaines × jours)
+- [x] Aperçu calendrier type
 
 **Critères d'acceptation** :
 - Séquence définie par semaine et jour
@@ -486,7 +486,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 2 | 2.2 Équipes/Postes | Validé | 2026-12-21 | 2026-12-21 | 4036a9c |
 | 2 | 2.3 Agents | Validé | 2026-12-21 | 2026-12-21 | 6b2fb71 |
 | 2 | 2.4 Types/Plans J | Validé | 2026-12-21 | 2026-12-21 | 67ab104 |
-| 2 | 2.5 Plans R | À faire | — | — | — |
+| 2 | 2.5 Plans R | Validé | 2026-12-21 | 2026-12-21 | — |
 | 3 | 3.1 Affectations | À faire | — | — | — |
 | 3 | 3.2 Génération | À faire | — | — | — |
 | 3 | 3.3 Régénération | À faire | — | — | — |

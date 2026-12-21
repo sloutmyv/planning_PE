@@ -22,6 +22,14 @@ from app.schemas.plan_journalier import (
     PlanJournalierOut,
     PlanJournalierUpdate,
 )
+from app.schemas.plan_roulement import (
+    PlanRoulementCreate,
+    PlanRoulementOut,
+    PlanRoulementUpdate,
+    SequenceJour,
+    SequenceSemaine,
+    validate_sequence_against_duration,
+)
 from app.schemas.poste import PosteBase, PosteCreate, PosteOut, PosteUpdate
 from app.schemas.shift_type import (
     ShiftTypeBase,
@@ -57,10 +65,15 @@ __all__ = [
     "PlanJournalierCreate",
     "PlanJournalierOut",
     "PlanJournalierUpdate",
+    "PlanRoulementCreate",
+    "PlanRoulementOut",
+    "PlanRoulementUpdate",
     "PosteBase",
     "PosteCreate",
     "PosteOut",
     "PosteUpdate",
+    "SequenceJour",
+    "SequenceSemaine",
     "ShiftTypeBase",
     "ShiftTypeCreate",
     "ShiftTypeOut",
@@ -79,4 +92,5 @@ __all__ = [
     "normalize_optional_str",
     "validate_optional_hex_color",
     "validate_required_hex_color",
+    "validate_sequence_against_duration",
 ]

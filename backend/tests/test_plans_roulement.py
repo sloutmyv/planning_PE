@@ -1,0 +1,544 @@
+"""Tests CRUD, validations métier, protection suppression et RBAC pour Plans de roulement (Bloc 2.5)."""
+import httpx
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.security import create_access_token
+from app.models.user import User, UserRole
+
+
+async def _user_headers(db_session: AsyncSession, matricule: str) -> dict[str, str]:
+    user = User(matricule=matricule, nom="Agent", prenom="Simple", role=UserRole.user)
+    db_session.add(user)
+    await db_session.commit()
+    await db_session.refresh(user)
+    token, _, _ = create_access_token(user.id, user.matricule, user.role.value)
+    return {"Authorization": f"Bearer {token}"}
+
+
+async def _seed_refs(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+) -> dict[str, dict]:
+    site1 = (
+        await api_client.post(
+            "/api/v1/admin/sites",
+            headers=admin_auth_headers,
+            json={"code": "DON", "nom": "Doniambo"},
+        )
+    ).json()
+    site2 = (
+        await api_client.post(
+            "/api/v1/admin/sites",
+            headers=admin_auth_headers,
+            json={"code": "PRO", "nom": "Prony"},
+        )
+    ).json()
+    t_jour = (
+        await api_client.post(
+            "/api/v1/admin/types-horaire",
+            headers=admin_auth_headers,
+            json={
+                "code": "JTC",
+                "nom": "Jour travaillé conduite",
+                "couleur": "#2563EB",
+                "utilisable_dans_roulement": True,
+            },
+        )
+    ).json()
+    t_cp = (
+        await api_client.post(
+            "/api/v1/admin/types-horaire",
+            headers=admin_auth_headers,
+            json={
+                "code": "CP",
+                "nom": "Congés payés",
+                "couleur": "#10B981",
+                "utilisable_dans_roulement": False,
+            },
+        )
+    ).json()
+    pj_s1_jour = (
+        await api_client.post(
+            "/api/v1/admin/plans-journalier",
+            headers=admin_auth_headers,
+            json={
+                "nom": "Jour 07-19",
+                "type_horaire_id": t_jour["id"],
+                "site_id": site1["id"],
+                "heure_debut": "07:00:00",
+                "heure_fin": "19:00:00",
+            },
+        )
+    ).json()
+    pj_s1_nuit = (
+        await api_client.post(
+            "/api/v1/admin/plans-journalier",
+            headers=admin_auth_headers,
+            json={
+                "nom": "Nuit 19-07",
+                "type_horaire_id": t_jour["id"],
+                "site_id": site1["id"],
+                "heure_debut": "19:00:00",
+                "heure_fin": "07:00:00",
+            },
+        )
+    ).json()
+    pj_s1_cp = (
+        await api_client.post(
+            "/api/v1/admin/plans-journalier",
+            headers=admin_auth_headers,
+            json={
+                "nom": "CP site 1",
+                "type_horaire_id": t_cp["id"],
+                "site_id": site1["id"],
+            },
+        )
+    ).json()
+    pj_s2_jour = (
+        await api_client.post(
+            "/api/v1/admin/plans-journalier",
+            headers=admin_auth_headers,
+            json={
+                "nom": "Jour Prony",
+                "type_horaire_id": t_jour["id"],
+                "site_id": site2["id"],
+            },
+        )
+    ).json()
+
+    return {
+        "site1": site1,
+        "site2": site2,
+        "pj_s1_jour": pj_s1_jour,
+        "pj_s1_nuit": pj_s1_nuit,
+        "pj_s1_cp": pj_s1_cp,
+        "pj_s2_jour": pj_s2_jour,
+    }
+
+
+async def test_plans_roulement_crud_cycles_and_52_weeks(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+) -> None:
+    refs = await _seed_refs(api_client, admin_auth_headers)
+    s1 = refs["site1"]
+    s2 = refs["site2"]
+    pj_jour = refs["pj_s1_jour"]
+    pj_nuit = refs["pj_s1_nuit"]
+
+    # Cycle 1 semaine (type journee)
+    c1 = await api_client.post(
+        "/api/v1/admin/plans-roulement",
+        headers=admin_auth_headers,
+        json={
+            "nom": " Semaine standard ",
+            "description": "",
+            "type": "journee",
+            "temps_pause": 45,
+            "duree_semaines": 1,
+            "site_id": s1["id"],
+            "sequence": [
+                {
+                    "semaine": 1,
+                    "jours": [
+                        {"jour": 1, "plan_journalier_id": pj_jour["id"]},
+                        {"jour": 2, "plan_journalier_id": pj_jour["id"]},
+                        {"jour": 6, "plan_journalier_id": None},
+                    ],
+                }
+            ],
+        },
+    )
+    assert c1.status_code == 201
+    p1 = c1.json()
+    assert p1["nom"] == "Semaine standard"
+    assert p1["description"] is None
+    assert p1["type"] == "journee"
+    assert p1["temps_pause"] == 45
+    assert p1["duree_semaines"] == 1
+    assert p1["site_nom"] == "Doniambo"
+    assert len(p1["sequence"]) == 1
+    assert p1["sequence"][0]["jours"][2]["plan_journalier_id"] is None
+
+    # Cycle 4 semaines (type quart)
+    c4 = await api_client.post(
+        "/api/v1/admin/plans-roulement",
+        headers=admin_auth_headers,
+        json={
+            "nom": "Quart 4x8",
+            "description": "Roulement continu 4 semaines",
+            "type": "quart",
+            "temps_pause": 30,
+            "duree_semaines": 4,
+            "site_id": s1["id"],
+            "sequence": [
+                {
+                    "semaine": 1,
+                    "jours": [{"jour": 1, "plan_journalier_id": pj_jour["id"]}],
+                },
+                {
+                    "semaine": 4,
+                    "jours": [{"jour": 7, "plan_journalier_id": pj_nuit["id"]}],
+                },
+            ],
+        },
+    )
+    assert c4.status_code == 201
+    p4 = c4.json()
+    assert p4["duree_semaines"] == 4
+    assert p4["type"] == "quart"
+
+    # Cycle 52 semaines accepté
+    c52 = await api_client.post(
+        "/api/v1/admin/plans-roulement",
+        headers=admin_auth_headers,
+        json={
+            "nom": "Annuel 52",
+            "type": "journee",
+            "temps_pause": 0,
+            "duree_semaines": 52,
+            "site_id": s1["id"],
+            "sequence": [
+                {
+                    "semaine": 52,
+                    "jours": [{"jour": 5, "plan_journalier_id": pj_jour["id"]}],
+                }
+            ],
+        },
+    )
+    assert c52.status_code == 201
+    assert c52.json()["duree_semaines"] == 52
+
+    # GET detail
+    get_resp = await api_client.get(
+        f"/api/v1/admin/plans-roulement/{p4['id']}",
+        headers=admin_auth_headers,
+    )
+    assert get_resp.status_code == 200
+    assert get_resp.json()["nom"] == "Quart 4x8"
+
+    get_404 = await api_client.get(
+        "/api/v1/admin/plans-roulement/999999",
+        headers=admin_auth_headers,
+    )
+    assert get_404.status_code == 404
+
+    # PUT update valide + rejet null explicite
+    upd = await api_client.put(
+        f"/api/v1/admin/plans-roulement/{p1['id']}",
+        headers=admin_auth_headers,
+        json={"nom": "Semaine standard v2", "temps_pause": 60},
+    )
+    assert upd.status_code == 200
+    assert upd.json()["nom"] == "Semaine standard v2"
+    assert upd.json()["temps_pause"] == 60
+
+    null_upd = await api_client.put(
+        f"/api/v1/admin/plans-roulement/{p1['id']}",
+        headers=admin_auth_headers,
+        json={"duree_semaines": None},
+    )
+    assert null_upd.status_code == 422
+
+    # Même nom autorisé sur 2 sites différents -> 201
+    other_site = await api_client.post(
+        "/api/v1/admin/plans-roulement",
+        headers=admin_auth_headers,
+        json={
+            "nom": "Quart 4x8",
+            "type": "quart",
+            "duree_semaines": 4,
+            "site_id": s2["id"],
+            "sequence": [],
+        },
+    )
+    assert other_site.status_code == 201
+
+    # Doublon (site_id, nom) -> 409 CONFLICT_DUPLICATE
+    dup = await api_client.post(
+        "/api/v1/admin/plans-roulement",
+        headers=admin_auth_headers,
+        json={
+            "nom": "Quart 4x8",
+            "type": "quart",
+            "duree_semaines": 4,
+            "site_id": s1["id"],
+            "sequence": [],
+        },
+    )
+    assert dup.status_code == 409
+    assert dup.json()["code"] == "CONFLICT_DUPLICATE"
+
+    # Filtres, search et pagination
+    list_all = await api_client.get(
+        "/api/v1/admin/plans-roulement?page=1&page_size=2",
+        headers=admin_auth_headers,
+    )
+    assert list_all.status_code == 200
+    body = list_all.json()
+    assert body["total"] == 4
+    assert body["pages"] == 2
+    assert len(body["items"]) == 2
+
+    by_site = await api_client.get(
+        f"/api/v1/admin/plans-roulement?site_id={s2['id']}",
+        headers=admin_auth_headers,
+    )
+    assert by_site.status_code == 200
+    assert by_site.json()["total"] == 1
+    assert by_site.json()["items"][0]["site_nom"] == "Prony"
+
+    by_type = await api_client.get(
+        "/api/v1/admin/plans-roulement?type=quart",
+        headers=admin_auth_headers,
+    )
+    assert by_type.status_code == 200
+    assert by_type.json()["total"] == 2
+
+    by_search = await api_client.get(
+        "/api/v1/admin/plans-roulement?search=annuel",
+        headers=admin_auth_headers,
+    )
+    assert by_search.status_code == 200
+    assert by_search.json()["total"] == 1
+    assert by_search.json()["items"][0]["nom"] == "Annuel 52"
+
+    # Delete
+    del_ok = await api_client.delete(
+        f"/api/v1/admin/plans-roulement/{c52.json()['id']}",
+        headers=admin_auth_headers,
+    )
+    assert del_ok.status_code == 204
+
+    del_404 = await api_client.delete(
+        "/api/v1/admin/plans-roulement/999999",
+        headers=admin_auth_headers,
+    )
+    assert del_404.status_code == 404
+
+
+async def test_plans_roulement_validation_errors(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+) -> None:
+    refs = await _seed_refs(api_client, admin_auth_headers)
+    s1 = refs["site1"]
+    s2 = refs["site2"]
+    pj_s1_jour = refs["pj_s1_jour"]
+    pj_s1_cp = refs["pj_s1_cp"]
+    pj_s2_jour = refs["pj_s2_jour"]
+
+    # duree_semaines = 0 ou 53 -> 422 ; temps_pause = -1 -> 422
+    for invalid_payload in (
+        {"nom": "Bad 0", "duree_semaines": 0, "site_id": s1["id"]},
+        {"nom": "Bad 53", "duree_semaines": 53, "site_id": s1["id"]},
+        {"nom": "Bad pause", "temps_pause": -1, "site_id": s1["id"]},
+    ):
+        resp = await api_client.post(
+            "/api/v1/admin/plans-roulement",
+            headers=admin_auth_headers,
+            json=invalid_payload,
+        )
+        assert resp.status_code == 422
+
+    # semaine > duree_semaines sur POST -> 422
+    over_duration = await api_client.post(
+        "/api/v1/admin/plans-roulement",
+        headers=admin_auth_headers,
+        json={
+            "nom": "Semaine trop grande",
+            "duree_semaines": 2,
+            "site_id": s1["id"],
+            "sequence": [{"semaine": 3, "jours": []}],
+        },
+    )
+    assert over_duration.status_code == 422
+
+    # Doublon de semaine -> 422
+    dup_week = await api_client.post(
+        "/api/v1/admin/plans-roulement",
+        headers=admin_auth_headers,
+        json={
+            "nom": "Doublon semaine",
+            "duree_semaines": 2,
+            "site_id": s1["id"],
+            "sequence": [
+                {"semaine": 1, "jours": []},
+                {"semaine": 1, "jours": []},
+            ],
+        },
+    )
+    assert dup_week.status_code == 422
+
+    # Doublon de jour dans une même semaine -> 422
+    dup_day = await api_client.post(
+        "/api/v1/admin/plans-roulement",
+        headers=admin_auth_headers,
+        json={
+            "nom": "Doublon jour",
+            "duree_semaines": 1,
+            "site_id": s1["id"],
+            "sequence": [
+                {
+                    "semaine": 1,
+                    "jours": [
+                        {"jour": 1, "plan_journalier_id": pj_s1_jour["id"]},
+                        {"jour": 1, "plan_journalier_id": None},
+                    ],
+                }
+            ],
+        },
+    )
+    assert dup_day.status_code == 422
+
+    # plan_journalier_id inexistant -> 404 PLAN_JOURNALIER_NOT_FOUND
+    missing_pj = await api_client.post(
+        "/api/v1/admin/plans-roulement",
+        headers=admin_auth_headers,
+        json={
+            "nom": "PJ inconnu",
+            "duree_semaines": 1,
+            "site_id": s1["id"],
+            "sequence": [
+                {
+                    "semaine": 1,
+                    "jours": [{"jour": 1, "plan_journalier_id": 999999}],
+                }
+            ],
+        },
+    )
+    assert missing_pj.status_code == 404
+    assert missing_pj.json()["code"] == "PLAN_JOURNALIER_NOT_FOUND"
+
+    # plan_journalier_id d'un type horaire utilisable_dans_roulement=False -> 422 SHIFT_TYPE_NOT_ROTATION_ELIGIBLE
+    ineligible_pj = await api_client.post(
+        "/api/v1/admin/plans-roulement",
+        headers=admin_auth_headers,
+        json={
+            "nom": "PJ CP",
+            "duree_semaines": 1,
+            "site_id": s1["id"],
+            "sequence": [
+                {
+                    "semaine": 1,
+                    "jours": [{"jour": 1, "plan_journalier_id": pj_s1_cp["id"]}],
+                }
+            ],
+        },
+    )
+    assert ineligible_pj.status_code == 422
+    assert ineligible_pj.json()["code"] == "SHIFT_TYPE_NOT_ROTATION_ELIGIBLE"
+
+    # plan_journalier_id d'un autre site sur POST -> 422 PLAN_JOURNALIER_SITE_MISMATCH
+    mismatch_post = await api_client.post(
+        "/api/v1/admin/plans-roulement",
+        headers=admin_auth_headers,
+        json={
+            "nom": "PJ autre site",
+            "duree_semaines": 1,
+            "site_id": s1["id"],
+            "sequence": [
+                {
+                    "semaine": 1,
+                    "jours": [{"jour": 1, "plan_journalier_id": pj_s2_jour["id"]}],
+                }
+            ],
+        },
+    )
+    assert mismatch_post.status_code == 422
+    assert mismatch_post.json()["code"] == "PLAN_JOURNALIER_SITE_MISMATCH"
+
+    # Créer un plan valide sur 3 semaines avec semaine 3 renseignée pour tester PUT
+    created = (
+        await api_client.post(
+            "/api/v1/admin/plans-roulement",
+            headers=admin_auth_headers,
+            json={
+                "nom": "Plan PUT tests",
+                "duree_semaines": 3,
+                "site_id": s1["id"],
+                "sequence": [
+                    {
+                        "semaine": 3,
+                        "jours": [{"jour": 1, "plan_journalier_id": pj_s1_jour["id"]}],
+                    }
+                ],
+            },
+        )
+    ).json()
+
+    # Réduction de duree_semaines sur PUT rendant semaine 3 invalide -> 422 INVALID_SEQUENCE
+    reduce_dur = await api_client.put(
+        f"/api/v1/admin/plans-roulement/{created['id']}",
+        headers=admin_auth_headers,
+        json={"duree_semaines": 2},
+    )
+    assert reduce_dur.status_code == 422
+    assert reduce_dur.json()["code"] == "INVALID_SEQUENCE"
+
+    # Changement de site_id sur PUT avec séquence référençant site1 -> 422 PLAN_JOURNALIER_SITE_MISMATCH
+    change_site = await api_client.put(
+        f"/api/v1/admin/plans-roulement/{created['id']}",
+        headers=admin_auth_headers,
+        json={"site_id": s2["id"]},
+    )
+    assert change_site.status_code == 422
+    assert change_site.json()["code"] == "PLAN_JOURNALIER_SITE_MISMATCH"
+
+
+async def test_delete_plan_journalier_protected_by_plan_roulement(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+) -> None:
+    refs = await _seed_refs(api_client, admin_auth_headers)
+    s1 = refs["site1"]
+    pj_jour = refs["pj_s1_jour"]
+
+    roulement = (
+        await api_client.post(
+            "/api/v1/admin/plans-roulement",
+            headers=admin_auth_headers,
+            json={
+                "nom": "Roulement protect",
+                "duree_semaines": 1,
+                "site_id": s1["id"],
+                "sequence": [
+                    {
+                        "semaine": 1,
+                        "jours": [{"jour": 1, "plan_journalier_id": pj_jour["id"]}],
+                    }
+                ],
+            },
+        )
+    ).json()
+
+    # Suppression du plan journalier référencé -> 409 CONFLICT_IN_USE
+    del_blocked = await api_client.delete(
+        f"/api/v1/admin/plans-journalier/{pj_jour['id']}",
+        headers=admin_auth_headers,
+    )
+    assert del_blocked.status_code == 409
+    assert del_blocked.json()["code"] == "CONFLICT_IN_USE"
+
+    # Suppression du plan de roulement, puis suppression du plan journalier -> 204
+    del_r = await api_client.delete(
+        f"/api/v1/admin/plans-roulement/{roulement['id']}",
+        headers=admin_auth_headers,
+    )
+    assert del_r.status_code == 204
+
+    del_pj_ok = await api_client.delete(
+        f"/api/v1/admin/plans-journalier/{pj_jour['id']}",
+        headers=admin_auth_headers,
+    )
+    assert del_pj_ok.status_code == 204
+
+
+async def test_plans_roulement_rbac_non_admin_403(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    headers = await _user_headers(db_session, "U_RBAC_25")
+    resp = await api_client.get("/api/v1/admin/plans-roulement", headers=headers)
+    assert resp.status_code == 403
+    assert resp.json()["code"] == "ADMIN_REQUIRED"

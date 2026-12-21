@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.deps import require_admin
 from app.core.exceptions import AppError
+from app.models.plan_roulement import PlanRoulement
 from app.models.plan_roulement_journalier import PlanRoulementJournalier
 from app.models.shift_type import ShiftType
 from app.models.site import Site
@@ -238,6 +239,20 @@ async def delete_plan_journalier(
 ) -> Response:
     """Supprime un plan journalier s'il n'est référencé par aucun enregistrement."""
     plan = await _get_plan_or_404(db, plan_id)
+    roulements = (
+        await db.execute(select(PlanRoulement.id, PlanRoulement.sequence))
+    ).all()
+    for _roulement_id, sequence in roulements:
+        for semaine in sequence or []:
+            for jour in semaine.get("jours", []):
+                if jour.get("plan_journalier_id") == plan_id:
+                    raise AppError(
+                        409,
+                        "Impossible de supprimer ce plan journalier car il est utilisé dans un plan de roulement",
+                        "CONFLICT_IN_USE",
+                        field="plan_journalier_id",
+                    )
+
     await db.delete(plan)
     try:
         await db.commit()
