@@ -67,15 +67,16 @@ Application web de planning d'équipes pour entreprises industrielles et tertiai
 
 | Entité | Description |
 |--------|-------------|
-| `User` | Matricule, nom, prénom, email, rôle (admin/manager/user), site |
+| `User` | Matricule, nom, prénom, email, rôle (admin/manager/cadre/user), site, flag cadre |
 | `Service` | Service regroupant plusieurs équipes |
 | `Team` | Équipe, site, service, manager |
-| `ShiftType` | Type d'horaire (JOUR, NUIT, ASTREINTE, REPOS, CONGE, FORMATION) |
+| `ShiftType` | Type d'horaire (JOUR, NUIT, ASTREINTE, REPOS, CONGE, FORMATION, RC) |
 | `Shift` | Type de poste (jour/nuit/week-end), heure début/fin, couleur, type horaire |
 | `Rotation` | Cycle de roulement (ex: 3x8, 2x12), séquence de shifts |
 | `Assignment` | Affectation user/shift/date, statut (planifié/confirmé/absent) |
 | `Site` | Site géographique, fuseau horaire |
 | `CalendarEvent` | Événement exceptionnel (formation, congé, réunion) |
+| `RCCounter` | Compteur RC par user (heures accumulées, jours transformés, solde CP) |
 
 ### Relations clés
 - User → Team (N:1)
@@ -94,6 +95,7 @@ Application web de planning d'équipes pour entreprises industrielles et tertiai
 - [ ] Affectation manuelle shift/user/date (drag & drop)
 - [ ] Gestion des conflits (double affectation, repos minimum)
 - [ ] Suivi heures travaillées, congés, formation
+- [ ] Gestion RC (compteur, transformation CP)
 
 ### Phase 2 — Roulements (Semaines 5-8)
 - [ ] Définition cycles de rotation (templates)
@@ -125,7 +127,7 @@ Application web de planning d'équipes pour entreprises industrielles et tertiai
 ## 8. Sécurité
 
 - **Auth** : LDAPS (TLS) obligatoire pour LDAP, session JWT courte durée (15min) + refresh
-- **Autorisation** : RBAC (admin > manager > user), scopes par site
+- **Autorisation** : RBAC (admin > manager > cadre > user), scopes par site
 - **CORS** : restreint au domaine de déploiement
 - **Rate limiting** : 100 req/min par IP sur /api
 - **Audit** : log toutes modifications planning (qui, quand, quoi)
@@ -153,7 +155,7 @@ services:
     volumes: [pgdata:/var/lib/postgresql/data]
   
   redis:
-    image: redis:7-alpine
+7-alpine
 ```
 
 ### Volumes

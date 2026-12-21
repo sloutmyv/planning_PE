@@ -8,12 +8,14 @@
 |------|-----------|--------|
 | `admin` | Tous sites | Tout : config, users, rotations, validation |
 | `manager` | Son équipe / service | Planning équipe, validation échanges, exports |
+| `cadre` | Variable (peut manager une équipe ou non) | Droits étendus selon affectation |
 | `user` | Soi-même | Consultation planning, demande congé, demande échange |
 
 ### 1.2 Règles d'accès
 
 - Un `user` voit le planning de son service (toutes équipes) en lecture seule
 - Un `manager` peut modifier les affectations de son périmètre (équipe ou service)
+- Un `cadre` peut avoir des droits en écriture sur le planning même sans manager une équipe (configurable par admin)
 - Un `admin` peut tout modifier, y compris les rotations et la config LDAP
 - Les modifications sont auditées : qui, quand, ancienne valeur, nouvelle valeur
 
@@ -42,6 +44,7 @@
 | Équipe | App | Manager/Admin |
 | Site | App | Admin |
 | Rôle | App | Admin |
+| Cadre | App | Admin (flag booléen) |
 | Photo | App | User |
 | Téléphone | App | User |
 
@@ -94,7 +97,7 @@ Regroupement visuel des shifts. C'est le type d'horaire qui s'affiche sur le pla
 | Couleur | hex | Oui |
 | Site | FK | Oui |
 
-Exemples : `JOUR`, `NUIT`, `ASTREINTE`, `REPOS`, `CONGE`, `FORMATION`
+Exemples : `JOUR`, `NUIT`, `ASTREINTE`, `REPOS`, `CONGE`, `FORMATION`, `RC` (Repos Compensateur)
 
 ### 3.5 Shifts (types de poste)
 
@@ -102,19 +105,19 @@ Un shift = un créneau horaire type, rattaché à un type d'horaire.
 
 | Attribut | Type | Exemple |
 |----------|------|---------|
-| Code | string(10) | `MAT`, `SOI`, `NUI`, `AST` |
-| Nom | string(50) | `Matin`, `Soir`, `Nuit`, `Astreinte` |
+| Code | string(10) | `MAT`, `SOI`, `NUI`, `AST`, `RC` |
+| Nom | string(50) | `Matin`, `Soir`, `Nuit`, `Astreinte`, `Repos Compensateur` |
 | Heure début | time | `06:00` |
 | Heure fin | time | `14:00` |
 | Durée effective | int (minutes) | `480` (pause déduite) |
-| Type horaire | FK | `JOUR`, `NUIT`, `ASTREINTE` |
+| Type horaire | FK | `JOUR`, `NUIT`, `ASTREINTE`, `RC` |
 | Site | FK | Peut varier par site |
 
 ## 4. Rotations (roulements)
 
 ### 4.1 Concept
 
-Une rotation = une séquence cyclique de shifts et de repos sur N jours.
+Une rotation = une séquence cyclique de shifts et de repos sur N jours. Chaque équipe a un plan de roulement qui projette son planning complet sur plusieurs mois.
 
 Exemple 3x8 classique :
 ```
@@ -183,9 +186,39 @@ Le système détecte et affiche les écarts :
 - Export du rapport de non-conformité
 - Blocage ou simple alerte selon configuration (paramètre admin)
 
-## 6. Affectations (Assignments)
+### 5.5 Dérogation 60h
 
-### 6.1 Cycle de vie
+- Case à cocher en cas de dépassement 48h/sem pour valider l'écart
+- Validation par la hiérarchie (Chef de Centrale ou délégataire)
+- Liste des agents éligibles gérée par admin (flag sur user)
+
+## 6. Repos Compensateur (RC)
+
+### 6.1 Concept
+
+- Type d'horaire spécifique `RC`
+- Comptabilisé en heures
+- Quand le compteur atteint l'équivalent d'un jour travaillé : transformation en CP (Congé Payé)
+- Un CP est retiré du solde annuel de congés
+
+### 6.2 Demande de RC
+
+- L'agent demande un RC pour finir plus tôt (ex : après astreinte)
+- Validation par le manager
+- Le RC est déduit du temps de travail planifié
+
+### 6.3 Compteur RC
+
+| Champ | Type | Description |
+|-------|------|-------------|
+| user_id | FK | Agent |
+| heures_accumulees | int (minutes) | Total RC en heures |
+| jours_transformes | int | Nombre de jours transformés en CP |
+| solde_cp_annuel | int | CP restants (synchronisé ou saisi) |
+
+## 7. Affectations (Assignments)
+
+### 7.1 Cycle de vie
 
 ```
 [planifie] → [confirme] → [realise]
@@ -201,7 +234,7 @@ Le système détecte et affiche les écarts :
 | `annule` | Annulé avant réalisation | Manager/Admin |
 | `absent` | Absence déclarée | Manager |
 
-### 6.2 Règles de gestion
+### 7.2 Règles de gestion
 
 **Conflit double affectation**
 - Un user ne peut avoir qu'un shift par date
@@ -216,30 +249,30 @@ Le système détecte et affiche les écarts :
 - Passé ce délai : demande d'échange obligatoire
 - Toute modification notifie le user concerné (email + in-app)
 
-## 7. Échanges de shifts
+## 8. Échanges de shifts
 
-### 7.1 Workflow
+### 8.1 Workflow
 
 ```
 User A demande échange → User B accepte → Manager valide → Effectif
 ```
 
-### 7.2 Règles
+### 8.2 Règles
 
 - Échange possible entre users de même équipe et même qualification (si définie)
 - User B doit être disponible (pas déjà affecté, pas en repos imposé)
 - Manager peut refuser sans justification (ou avec commentaire optionnel)
 - Échange annulable tant que pas validé par manager
 
-### 7.3 Demandes d'absence / congés
+### 8.3 Demandes d'absence / congés
 
 - User déclare absence (congé, maladie, formation)
 - Manager valide → statut `absent` sur les shifts concernés
 - Système propose remplaçants (users dispo, même équipe, pas en repos)
 
-## 8. Vues calendrier
+## 9. Vues calendrier
 
-### 8.1 Vue service (accueil)
+### 9.1 Vue service (accueil)
 
 - **Page d'accueil** : planning du service avec toutes les équipes, au jour J sur 1 mois
 - Grille : jours en colonnes, users en lignes, regroupés par équipe
@@ -247,27 +280,27 @@ User A demande échange → User B accepte → Manager valide → Effectif
 - Filtres : équipe, shift, statut, type d'horaire
 - Options : période affichée (1 semaine, 2 semaines, 1 mois, 3 mois, 1 an)
 
-### 8.2 Vue hebdomadaire
+### 9.2 Vue hebdomadaire
 
 - Grille : jours en colonnes, users en lignes
 - Cellule = shift affecté (couleur + code)
 - Drag & drop pour réaffecter (manager uniquement)
 - Filtres : équipe, shift, statut
 
-### 8.3 Vue mensuelle
+### 9.3 Vue mensuelle
 
 - Vue condensée : une ligne par user, pastilles colorées par jour
 - Click sur jour → détail + édition
 - Indicateurs : couverture (effectif présent / cible)
 
-### 8.4 Vue équipe (coverage)
+### 9.4 Vue équipe (coverage)
 
 - Vue par shift : combien de users affectés par shift par jour
 - Alertes visuelles : sous-effectif (rouge), sureffectif (orange)
 
-## 9. Suivi d'activité
+## 10. Suivi d'activité
 
-### 9.1 Compteurs
+### 10.1 Compteurs
 
 - Heures travaillées (par période, par user, par équipe)
 - Heures supplémentaires (HS) avec distinction des paliers de dérogation
@@ -275,14 +308,15 @@ User A demande échange → User B accepte → Manager valide → Effectif
 - Jours de formation
 - Jours d'absence (maladie, autre)
 - Repos compensateurs (RC) acquis et consommés
+- Compteur RC → CP (transformation automatique quand seuil atteint)
 
-### 9.2 Alertes et déviations
+### 10.2 Alertes et déviations
 
 - Détection automatique des écarts aux règles métier
 - Affichage des déviations sur le planning (icône warning)
 - Rapport de non-conformité exportable (PDF + JSON)
 
-## 10. Notifications (Phase 2+)
+## 11. Notifications (Phase 2+)
 
 | Événement | Canal | Destinataire |
 |-----------|-------|--------------|
@@ -292,7 +326,7 @@ User A demande échange → User B accepte → Manager valide → Effectif
 | Absence déclarée | Email | Manager |
 | Rappel shift J-1 | Email | User (optionnel) |
 
-## 11. Exports
+## 12. Exports
 
 | Format | Contenu | Destinataire |
 |--------|---------|--------------|
@@ -302,9 +336,9 @@ User A demande échange → User B accepte → Manager valide → Effectif
 | CSV | Export comptable (heures, primes) | Admin |
 | JSON | Données planning + suivi heures (API) | Admin/Intégration |
 
-## 12. Règles métier spécifiques
+## 13. Règles métier spécifiques
 
-### 12.1 Calcul des heures
+### 13.1 Calcul des heures
 
 - Heures travaillées = somme durée effective des shifts `realise`
 - Heures supplémentaires = au-delà du contrat (défini par user ou équipe)
@@ -312,30 +346,31 @@ User A demande échange → User B accepte → Manager valide → Effectif
 - Journée comptée de minuit à minuit (pour règle 12h/jour)
 - Semaine comptée du lundi au dimanche (pour règle 48h/60h)
 
-### 12.2 Jours fériés
+### 13.2 Jours fériés
 
 - Calendrier par site (import manuel ou API publique)
 - Majoration automatique si shift tombe un férié (taux configurable)
 
-### 12.3 Temps partiel
+### 13.3 Temps partiel
 
 - User avec quotité < 100% : affectation proportionnelle
 - Vérification : heures planifiées ≤ quotité × heures max
 
-### 12.4 Astreintes
+### 13.4 Astreintes
 
 - Type d'horaire spécifique `ASTREINTE`
 - Gestion des périodes d'astreinte (début/fin)
 - Calcul des heures d'intervention pendant astreinte
 - Lien avec les règles de repos et HS
+- Planifiées en avance dans le roulement
 
-## 13. Audit et historique
+## 14. Audit et historique
 
 - Toute modification d'affectation : log avec `user_id`, `timestamp`, `old_value`, `new_value`, `reason`
 - Historique consultable par manager (son équipe) et admin (tout)
 - Rétention : 2 ans (configurable)
 
-## 14. Configuration système
+## 15. Configuration système
 
 | Paramètre | Défaut | Modifiable par |
 |-----------|--------|----------------|
@@ -345,6 +380,7 @@ User A demande échange → User B accepte → Manager valide → Effectif
 | Heures max/semaine | 48h | Admin |
 | Jours consécutifs max | 6 | Admin |
 | Repos hebdo min | 24h | Admin |
+| Seuil RC → CP (heures) | 8h | Admin |
 | LDAP server | — | Admin |
 | LDAP base DN | — | Admin |
 | Email notifications | désactivé | Admin |
