@@ -18,25 +18,25 @@ import {
   type TypeJourFerie,
 } from "../../lib/adminApi";
 import { ApiError } from "../../lib/api";
+import { formatJourFerieDate, MAX_DAYS_BY_MONTH, MOIS_FR } from "../../lib/holidays";
 
 const PAGE_SIZE = 20;
 
-const TYPE_LABELS: Record<TypeJourFerie, string> = {
-  date_annuel: "Annuel (date fixe)",
-  chome_specifique: "Chômé spécifique",
-};
-
 interface JourFerieFormState {
   nom: string;
-  date: string;
   type: TypeJourFerie;
+  jour: string;
+  mois: string;
+  date: string;
   service_id: string;
 }
 
 const INITIAL_FORM_STATE: JourFerieFormState = {
   nom: "",
-  date: "",
   type: "date_annuel",
+  jour: "1",
+  mois: "1",
+  date: "",
   service_id: "",
 };
 
@@ -48,25 +48,36 @@ function getErrorMessage(err: unknown, fallback: string): string {
 }
 
 export default function JoursFeriesPage() {
-  const [joursFeries, setJoursFeries] = useState<JourFerie[]>([]);
   const [services, setServices] = useState<Service[]>([]);
-  const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(1);
-  const [pages, setPages] = useState(1);
 
+  // Section 1 : Fixes annuels (date_annuel)
+  const [annuels, setAnnuels] = useState<JourFerie[]>([]);
+  const [totalAnnuel, setTotalAnnuel] = useState(0);
+  const [pageAnnuel, setPageAnnuel] = useState(1);
+  const [pagesAnnuel, setPagesAnnuel] = useState(1);
+  const [loadingAnnuel, setLoadingAnnuel] = useState(true);
+  const [errorAnnuel, setErrorAnnuel] = useState<string | null>(null);
+
+  // Section 2 : Spécifiques datés (chome_specifique)
+  const [specifiques, setSpecifiques] = useState<JourFerie[]>([]);
+  const [totalSpecifique, setTotalSpecifique] = useState(0);
+  const [pageSpecifique, setPageSpecifique] = useState(1);
+  const [pagesSpecifique, setPagesSpecifique] = useState(1);
+  const [loadingSpecifique, setLoadingSpecifique] = useState(true);
+  const [errorSpecifique, setErrorSpecifique] = useState<string | null>(null);
+
+  // Filtres communs
   const [search, setSearch] = useState("");
   const [serviceFilter, setServiceFilter] = useState<string>("");
-  const [typeFilter, setTypeFilter] = useState<string>("");
 
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
+  // Modale création / édition
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<JourFerie | null>(null);
   const [form, setForm] = useState<JourFerieFormState>(INITIAL_FORM_STATE);
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  // Dialog de suppression
   const [deletingItem, setDeletingItem] = useState<JourFerie | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [blockedContext, setBlockedContext] = useState<DeletionBlockContext | null>(null);
@@ -93,55 +104,79 @@ export default function JoursFeriesPage() {
     };
   }, []);
 
-  const fetchJoursFeries = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+  const fetchAnnuels = useCallback(async () => {
+    setLoadingAnnuel(true);
+    setErrorAnnuel(null);
     try {
       const parsedServiceId = serviceFilter ? Number(serviceFilter) : undefined;
-      const parsedType: TypeJourFerie | undefined =
-        typeFilter === "date_annuel" || typeFilter === "chome_specifique"
-          ? typeFilter
-          : undefined;
       const response = await listJoursFeries({
-        page,
+        page: pageAnnuel,
         page_size: PAGE_SIZE,
         search: search.trim() || undefined,
         service_id: parsedServiceId,
-        type: parsedType,
+        type: "date_annuel",
       });
-      setJoursFeries(response.items);
-      setTotal(response.total);
-      setPages(Math.max(response.pages, 1));
+      setAnnuels(response.items);
+      setTotalAnnuel(response.total);
+      setPagesAnnuel(Math.max(response.pages, 1));
     } catch (err) {
-      setError(getErrorMessage(err, "Impossible de charger la liste des jours fériés."));
+      setErrorAnnuel(
+        getErrorMessage(err, "Impossible de charger les jours fériés fixes annuels."),
+      );
     } finally {
-      setLoading(false);
+      setLoadingAnnuel(false);
     }
-  }, [page, search, serviceFilter, typeFilter]);
+  }, [pageAnnuel, search, serviceFilter]);
+
+  const fetchSpecifiques = useCallback(async () => {
+    setLoadingSpecifique(true);
+    setErrorSpecifique(null);
+    try {
+      const parsedServiceId = serviceFilter ? Number(serviceFilter) : undefined;
+      const response = await listJoursFeries({
+        page: pageSpecifique,
+        page_size: PAGE_SIZE,
+        search: search.trim() || undefined,
+        service_id: parsedServiceId,
+        type: "chome_specifique",
+      });
+      setSpecifiques(response.items);
+      setTotalSpecifique(response.total);
+      setPagesSpecifique(Math.max(response.pages, 1));
+    } catch (err) {
+      setErrorSpecifique(
+        getErrorMessage(err, "Impossible de charger les jours fériés spécifiques."),
+      );
+    } finally {
+      setLoadingSpecifique(false);
+    }
+  }, [pageSpecifique, search, serviceFilter]);
 
   useEffect(() => {
-    void fetchJoursFeries();
-  }, [fetchJoursFeries]);
+    void fetchAnnuels();
+  }, [fetchAnnuels]);
+
+  useEffect(() => {
+    void fetchSpecifiques();
+  }, [fetchSpecifiques]);
 
   const handleSearchChange = (value: string) => {
     setSearch(value);
-    setPage(1);
+    setPageAnnuel(1);
+    setPageSpecifique(1);
   };
 
   const handleServiceFilterChange = (value: string) => {
     setServiceFilter(value);
-    setPage(1);
+    setPageAnnuel(1);
+    setPageSpecifique(1);
   };
 
-  const handleTypeFilterChange = (value: string) => {
-    setTypeFilter(value);
-    setPage(1);
-  };
-
-  const openCreateModal = () => {
+  const openCreateModal = (type: TypeJourFerie) => {
     setEditingItem(null);
     setForm({
       ...INITIAL_FORM_STATE,
+      type,
       service_id: serviceFilter || "",
     });
     setFormError(null);
@@ -152,8 +187,10 @@ export default function JoursFeriesPage() {
     setEditingItem(item);
     setForm({
       nom: item.nom,
-      date: item.date,
       type: item.type,
+      jour: item.jour !== null ? String(item.jour) : "1",
+      mois: item.mois !== null ? String(item.mois) : "1",
+      date: item.date ?? "",
       service_id: item.service_id !== null ? String(item.service_id) : "",
     });
     setFormError(null);
@@ -169,15 +206,32 @@ export default function JoursFeriesPage() {
     setFormError(null);
   };
 
+  const handleMoisChange = (newMoisValue: string) => {
+    const moisNum = Number(newMoisValue);
+    const maxDay = MAX_DAYS_BY_MONTH[moisNum - 1] ?? 31;
+    setForm((prev) => {
+      const currentJour = Number(prev.jour);
+      const nextJour =
+        Number.isNaN(currentJour) || currentJour < 1
+          ? 1
+          : currentJour > maxDay
+            ? maxDay
+            : currentJour;
+      return {
+        ...prev,
+        mois: newMoisValue,
+        jour: String(nextJour),
+      };
+    });
+  };
+
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setFormError(null);
 
     const trimmedNom = form.nom.trim();
-    const trimmedDate = form.date.trim();
-
-    if (!trimmedNom || !trimmedDate) {
-      setFormError("Veuillez renseigner le nom et la date.");
+    if (!trimmedNom) {
+      setFormError("Veuillez renseigner le nom.");
       return;
     }
 
@@ -191,12 +245,45 @@ export default function JoursFeriesPage() {
       serviceId = parsed;
     }
 
-    const payload: JourFeriePayload = {
-      nom: trimmedNom,
-      date: trimmedDate,
-      type: form.type,
-      service_id: serviceId,
-    };
+    let payload: JourFeriePayload;
+    if (form.type === "date_annuel") {
+      const jourNum = Number(form.jour);
+      const moisNum = Number(form.mois);
+      const maxDay = MAX_DAYS_BY_MONTH[moisNum - 1] ?? 31;
+      if (
+        !Number.isInteger(moisNum) ||
+        moisNum < 1 ||
+        moisNum > 12 ||
+        !Number.isInteger(jourNum) ||
+        jourNum < 1 ||
+        jourNum > maxDay
+      ) {
+        setFormError("Veuillez sélectionner un jour et un mois valides.");
+        return;
+      }
+      payload = {
+        nom: trimmedNom,
+        type: "date_annuel",
+        jour: jourNum,
+        mois: moisNum,
+        date: null,
+        service_id: serviceId,
+      };
+    } else {
+      const trimmedDate = form.date.trim();
+      if (!trimmedDate) {
+        setFormError("Veuillez renseigner la date.");
+        return;
+      }
+      payload = {
+        nom: trimmedNom,
+        type: "chome_specifique",
+        date: trimmedDate,
+        jour: null,
+        mois: null,
+        service_id: serviceId,
+      };
+    }
 
     setIsSubmitting(true);
     try {
@@ -207,7 +294,7 @@ export default function JoursFeriesPage() {
       }
       setIsModalOpen(false);
       setEditingItem(null);
-      await fetchJoursFeries();
+      await Promise.all([fetchAnnuels(), fetchSpecifiques()]);
     } catch (err) {
       setFormError(getErrorMessage(err, "Une erreur est survenue lors de l'enregistrement."));
     } finally {
@@ -230,14 +317,22 @@ export default function JoursFeriesPage() {
     setBlockedContext(null);
   };
 
-  const handleAfterDelete = async () => {
+  const handleAfterDelete = async (deletedType: TypeJourFerie) => {
     setDeletingItem(null);
     setBlockedContext(null);
     setDeleteError(null);
-    if (joursFeries.length === 1 && page > 1) {
-      setPage(page - 1);
+    if (deletedType === "date_annuel") {
+      if (annuels.length === 1 && pageAnnuel > 1) {
+        setPageAnnuel(pageAnnuel - 1);
+      } else {
+        await fetchAnnuels();
+      }
     } else {
-      await fetchJoursFeries();
+      if (specifiques.length === 1 && pageSpecifique > 1) {
+        setPageSpecifique(pageSpecifique - 1);
+      } else {
+        await fetchSpecifiques();
+      }
     }
   };
 
@@ -250,7 +345,7 @@ export default function JoursFeriesPage() {
     setBlockedContext(null);
     try {
       await deleteJourFerie(deletingItem.id);
-      await handleAfterDelete();
+      await handleAfterDelete(deletingItem.type);
     } catch (err) {
       const ctx = extractDeletionBlockContext(err);
       if (ctx) {
@@ -271,7 +366,7 @@ export default function JoursFeriesPage() {
     try {
       await detachJourFerieLinks(deletingItem.id);
       await deleteJourFerie(deletingItem.id);
-      await handleAfterDelete();
+      await handleAfterDelete(deletingItem.type);
     } catch (err) {
       const ctx = extractDeletionBlockContext(err);
       if (ctx) {
@@ -285,26 +380,21 @@ export default function JoursFeriesPage() {
     }
   };
 
+  const selectedMoisNum = Number(form.mois);
+  const maxDayForSelectedMois = MAX_DAYS_BY_MONTH[selectedMoisNum - 1] ?? 31;
+  const dayOptions = Array.from({ length: maxDayForSelectedMois }, (_, idx) => idx + 1);
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Jours fériés</h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Référentiel des jours fériés annuels et chômés spécifiques, globaux ou par service.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={openCreateModal}
-          className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:ring-offset-2 transition-colors"
-        >
-          <Plus className="h-4 w-4" aria-hidden="true" />
-          <span>Nouveau jour férié</span>
-        </button>
+      <div>
+        <h1 className="text-2xl font-bold tracking-tight text-slate-900">Jours fériés</h1>
+        <p className="mt-1 text-sm text-slate-600">
+          Référentiel des jours fériés fixes annuels (récurrents) et des jours fériés spécifiques
+          (datés), globaux ou par service.
+        </p>
       </div>
 
-      {/* Barre de filtres */}
+      {/* Barre de filtres commune */}
       <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
         <div className="flex flex-col md:flex-row md:items-center gap-3">
           <div className="relative flex-1 max-w-md">
@@ -335,148 +425,274 @@ export default function JoursFeriesPage() {
               </option>
             ))}
           </select>
-
-          <select
-            value={typeFilter}
-            onChange={(event) => handleTypeFilterChange(event.target.value)}
-            aria-label="Filtrer par type"
-            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-          >
-            <option value="">Tous les types</option>
-            <option value="date_annuel">Annuel (date fixe)</option>
-            <option value="chome_specifique">Chômé spécifique</option>
-          </select>
         </div>
       </div>
 
-      {error && (
-        <div
-          role="alert"
-          className="flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
-        >
-          <AlertCircle className="h-4 w-4 mt-0.5 shrink-0 text-red-600" aria-hidden="true" />
-          <span>{error}</span>
+      {/* Section 1 : Jours fériés fixes annuels */}
+      <section className="space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-semibold text-slate-900">
+              Jours fériés fixes annuels (récurrents)
+            </h2>
+            <p className="text-sm text-slate-600">
+              Revenant chaque année à la même date (jour et mois, sans année).
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => openCreateModal("date_annuel")}
+            className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:ring-offset-2 transition-colors whitespace-nowrap"
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            <span>Nouveau jour fixe</span>
+          </button>
         </div>
-      )}
 
-      {/* Tableau */}
-      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-        <div className="overflow-x-auto">
-          <table className="min-w-full divide-y divide-slate-200 text-sm">
-            <thead className="bg-slate-50">
-              <tr>
-                <th
-                  scope="col"
-                  className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
-                >
-                  Date
-                </th>
-                <th
-                  scope="col"
-                  className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
-                >
-                  Nom
-                </th>
-                <th
-                  scope="col"
-                  className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
-                >
-                  Type
-                </th>
-                <th
-                  scope="col"
-                  className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
-                >
-                  Portée
-                </th>
-                <th
-                  scope="col"
-                  className="px-4 py-3 text-right font-semibold text-slate-700 whitespace-nowrap"
-                >
-                  Actions
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200 bg-white">
-              {loading ? (
+        {errorAnnuel && (
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+          >
+            <AlertCircle className="h-4 w-4 mt-0.5 shrink-0 text-red-600" aria-hidden="true" />
+            <span>{errorAnnuel}</span>
+          </div>
+        )}
+
+        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+          <div className="overflow-x-auto">
+            <table className="min-w-full divide-y divide-slate-200 text-sm">
+              <thead className="bg-slate-50">
                 <tr>
-                  <td colSpan={5} className="px-4 py-10 text-center text-slate-500">
-                    <span className="inline-flex items-center gap-2">
-                      <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                      <span>Chargement des jours fériés...</span>
-                    </span>
-                  </td>
+                  <th
+                    scope="col"
+                    className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
+                  >
+                    Jour / Mois
+                  </th>
+                  <th
+                    scope="col"
+                    className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
+                  >
+                    Nom
+                  </th>
+                  <th
+                    scope="col"
+                    className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
+                  >
+                    Portée
+                  </th>
+                  <th
+                    scope="col"
+                    className="px-4 py-3 text-right font-semibold text-slate-700 whitespace-nowrap"
+                  >
+                    Actions
+                  </th>
                 </tr>
-              ) : joursFeries.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="px-4 py-10 text-center text-slate-500">
-                    Aucun jour férié trouvé.
-                  </td>
-                </tr>
-              ) : (
-                joursFeries.map((item) => (
-                  <tr key={item.id} className="hover:bg-slate-50/80 transition-colors">
-                    <td className="px-4 py-3 font-mono text-xs text-slate-700 whitespace-nowrap">
-                      {item.date}
-                    </td>
-                    <td className="px-4 py-3 font-medium text-slate-900 whitespace-nowrap">
-                      {item.nom}
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap">
-                      <span
-                        className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset ${
-                          item.type === "date_annuel"
-                            ? "bg-blue-50 text-blue-700 ring-blue-600/20"
-                            : "bg-amber-50 text-amber-800 ring-amber-600/20"
-                        }`}
-                      >
-                        {TYPE_LABELS[item.type]}
+              </thead>
+              <tbody className="divide-y divide-slate-200 bg-white">
+                {loadingAnnuel ? (
+                  <tr>
+                    <td colSpan={4} className="px-4 py-8 text-center text-slate-500">
+                      <span className="inline-flex items-center gap-2">
+                        <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                        <span>Chargement des jours fixes annuels...</span>
                       </span>
                     </td>
-                    <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
-                      {item.service_id === null ? (
-                        <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700">
-                          Global
-                        </span>
-                      ) : (
-                        (item.service_nom ?? `Service #${item.service_id}`)
-                      )}
-                    </td>
-                    <td className="px-4 py-3 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(item)}
-                          className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                        >
-                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Modifier</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openDeleteDialog(item)}
-                          className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-red-600"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Supprimer</span>
-                        </button>
-                      </div>
+                  </tr>
+                ) : annuels.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="px-4 py-8 text-center text-slate-500">
+                      Aucun jour férié fixe annuel trouvé.
                     </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                ) : (
+                  annuels.map((item) => (
+                    <tr key={item.id} className="hover:bg-slate-50/80 transition-colors">
+                      <td className="px-4 py-3 text-slate-700 whitespace-nowrap">
+                        {formatJourFerieDate(item)}
+                      </td>
+                      <td className="px-4 py-3 font-medium text-slate-900 whitespace-nowrap">
+                        {item.nom}
+                      </td>
+                      <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
+                        {item.service_id === null ? (
+                          <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700">
+                            Global
+                          </span>
+                        ) : (
+                          (item.service_nom ?? `Service #${item.service_id}`)
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(item)}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                          >
+                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Modifier</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openDeleteDialog(item)}
+                            className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-red-600"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Supprimer</span>
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <Pagination
+            page={pageAnnuel}
+            pages={pagesAnnuel}
+            total={totalAnnuel}
+            pageSize={PAGE_SIZE}
+            onPageChange={setPageAnnuel}
+          />
+        </div>
+      </section>
+
+      {/* Section 2 : Jours fériés spécifiques (datés) */}
+      <section className="space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-semibold text-slate-900">
+              Jours fériés spécifiques (datés)
+            </h2>
+            <p className="text-sm text-slate-600">
+              Jours fériés mobiles, ponts ou fermetures exceptionnelles à une date précise.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => openCreateModal("chome_specifique")}
+            className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:ring-offset-2 transition-colors whitespace-nowrap"
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            <span>Nouveau jour spécifique</span>
+          </button>
         </div>
 
-        <Pagination
-          page={page}
-          pages={pages}
-          total={total}
-          pageSize={PAGE_SIZE}
-          onPageChange={setPage}
-        />
-      </div>
+        {errorSpecifique && (
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+          >
+            <AlertCircle className="h-4 w-4 mt-0.5 shrink-0 text-red-600" aria-hidden="true" />
+            <span>{errorSpecifique}</span>
+          </div>
+        )}
+
+        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+          <div className="overflow-x-auto">
+            <table className="min-w-full divide-y divide-slate-200 text-sm">
+              <thead className="bg-slate-50">
+                <tr>
+                  <th
+                    scope="col"
+                    className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
+                  >
+                    Date
+                  </th>
+                  <th
+                    scope="col"
+                    className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
+                  >
+                    Nom
+                  </th>
+                  <th
+                    scope="col"
+                    className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
+                  >
+                    Portée
+                  </th>
+                  <th
+                    scope="col"
+                    className="px-4 py-3 text-right font-semibold text-slate-700 whitespace-nowrap"
+                  >
+                    Actions
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 bg-white">
+                {loadingSpecifique ? (
+                  <tr>
+                    <td colSpan={4} className="px-4 py-8 text-center text-slate-500">
+                      <span className="inline-flex items-center gap-2">
+                        <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                        <span>Chargement des jours fériés spécifiques...</span>
+                      </span>
+                    </td>
+                  </tr>
+                ) : specifiques.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="px-4 py-8 text-center text-slate-500">
+                      Aucun jour férié spécifique trouvé.
+                    </td>
+                  </tr>
+                ) : (
+                  specifiques.map((item) => (
+                    <tr key={item.id} className="hover:bg-slate-50/80 transition-colors">
+                      <td className="px-4 py-3 font-mono text-xs text-slate-700 whitespace-nowrap">
+                        {formatJourFerieDate(item)}
+                      </td>
+                      <td className="px-4 py-3 font-medium text-slate-900 whitespace-nowrap">
+                        {item.nom}
+                      </td>
+                      <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
+                        {item.service_id === null ? (
+                          <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700">
+                            Global
+                          </span>
+                        ) : (
+                          (item.service_nom ?? `Service #${item.service_id}`)
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(item)}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                          >
+                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Modifier</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openDeleteDialog(item)}
+                            className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-red-600"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Supprimer</span>
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <Pagination
+            page={pageSpecifique}
+            pages={pagesSpecifique}
+            total={totalSpecifique}
+            pageSize={PAGE_SIZE}
+            onPageChange={setPageSpecifique}
+          />
+        </div>
+      </section>
 
       {/* Modal création / édition */}
       <Modal
@@ -507,28 +723,16 @@ export default function JoursFeriesPage() {
               maxLength={100}
               value={form.nom}
               onChange={(event) => setForm((prev) => ({ ...prev, nom: event.target.value }))}
-              placeholder="Ex. Jour de l'An"
+              placeholder={
+                form.type === "date_annuel" ? "Ex. Fête nationale" : "Ex. Lundi de Pâques 2026"
+              }
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
             />
           </div>
 
           <div className="space-y-1.5">
-            <label htmlFor="jf-date" className="block text-sm font-medium text-slate-700">
-              Date <span className="text-red-600">*</span>
-            </label>
-            <input
-              id="jf-date"
-              type="date"
-              required
-              value={form.date}
-              onChange={(event) => setForm((prev) => ({ ...prev, date: event.target.value }))}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-            />
-          </div>
-
-          <div className="space-y-1.5">
             <label htmlFor="jf-type" className="block text-sm font-medium text-slate-700">
-              Type <span className="text-red-600">*</span>
+              Catégorie <span className="text-red-600">*</span>
             </label>
             <select
               id="jf-type"
@@ -545,10 +749,66 @@ export default function JoursFeriesPage() {
               }
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
             >
-              <option value="date_annuel">Annuel (date fixe)</option>
-              <option value="chome_specifique">Chômé spécifique</option>
+              <option value="date_annuel">Fixe annuel (récurrent)</option>
+              <option value="chome_specifique">Spécifique (date précise)</option>
             </select>
           </div>
+
+          {form.type === "date_annuel" ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <label htmlFor="jf-jour" className="block text-sm font-medium text-slate-700">
+                  Jour <span className="text-red-600">*</span>
+                </label>
+                <select
+                  id="jf-jour"
+                  required
+                  value={form.jour}
+                  onChange={(event) => setForm((prev) => ({ ...prev, jour: event.target.value }))}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                >
+                  {dayOptions.map((d) => (
+                    <option key={d} value={d}>
+                      {d}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <label htmlFor="jf-mois" className="block text-sm font-medium text-slate-700">
+                  Mois <span className="text-red-600">*</span>
+                </label>
+                <select
+                  id="jf-mois"
+                  required
+                  value={form.mois}
+                  onChange={(event) => handleMoisChange(event.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                >
+                  {MOIS_FR.map((label, idx) => (
+                    <option key={label} value={idx + 1}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              <label htmlFor="jf-date" className="block text-sm font-medium text-slate-700">
+                Date <span className="text-red-600">*</span>
+              </label>
+              <input
+                id="jf-date"
+                type="date"
+                required
+                value={form.date}
+                onChange={(event) => setForm((prev) => ({ ...prev, date: event.target.value }))}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+              />
+            </div>
+          )}
 
           <div className="space-y-1.5">
             <label htmlFor="jf-service" className="block text-sm font-medium text-slate-700">
@@ -596,7 +856,7 @@ export default function JoursFeriesPage() {
         title="Supprimer le jour férié"
         message={
           deletingItem
-            ? `Voulez-vous vraiment supprimer le jour férié « ${deletingItem.nom} » (${deletingItem.date}) ?`
+            ? `Voulez-vous vraiment supprimer le jour férié « ${deletingItem.nom} » (${formatJourFerieDate(deletingItem)}) ?`
             : ""
         }
         confirmLabel="Supprimer"

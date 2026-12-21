@@ -10,6 +10,7 @@ import {
   Plus,
   Search,
   Trash2,
+  X,
 } from "lucide-react";
 import ConfirmDialog from "../../components/admin/ConfirmDialog";
 import Modal from "../../components/admin/Modal";
@@ -29,7 +30,6 @@ import {
   type PlanRoulementPayload,
   type SequenceSemaine,
   type Service,
-  type TypePlanRoulement,
 } from "../../lib/adminApi";
 import { ApiError } from "../../lib/api";
 
@@ -47,15 +47,9 @@ const JOURS_SEMAINE: ReadonlyArray<{ jour: number; label: string; short: string 
   { jour: 7, label: "Dimanche", short: "Dim" },
 ];
 
-const TYPE_LABELS: Record<TypePlanRoulement, string> = {
-  journee: "Journée",
-  quart: "Quart",
-};
-
 interface PlanRoulementFormState {
   nom: string;
   service_id: string;
-  type: TypePlanRoulement;
   temps_pause: string;
   duree_semaines: string;
   description: string;
@@ -64,15 +58,37 @@ interface PlanRoulementFormState {
 function createEmptyWeek(semaine: number): SequenceSemaine {
   return {
     semaine,
-    jours: JOURS_SEMAINE.map(({ jour }) => ({ jour, plan_journalier_id: null })),
+    jours: JOURS_SEMAINE.map(({ jour }) => ({ jour, plan_journalier_ids: [] })),
   };
 }
 
 function renumberWeeks(weeks: SequenceSemaine[]): SequenceSemaine[] {
   return weeks.map((week, idx) => ({
     semaine: idx + 1,
-    jours: week.jours.map((day) => ({ ...day })),
+    jours: week.jours.map((day) => ({
+      jour: day.jour,
+      plan_journalier_ids: [...day.plan_journalier_ids],
+    })),
   }));
+}
+
+function extractUniquePlanIds(day: unknown): number[] {
+  if (!day || typeof day !== "object") {
+    return [];
+  }
+  const rawIds = (day as { plan_journalier_ids?: unknown }).plan_journalier_ids;
+  if (!Array.isArray(rawIds)) {
+    return [];
+  }
+  const seen = new Set<number>();
+  const result: number[] = [];
+  for (const rawId of rawIds) {
+    if (typeof rawId === "number" && Number.isInteger(rawId) && !seen.has(rawId)) {
+      seen.add(rawId);
+      result.push(rawId);
+    }
+  }
+  return result;
 }
 
 function normalizeSequence(
@@ -80,12 +96,12 @@ function normalizeSequence(
   targetWeeks: number,
 ): SequenceSemaine[] {
   const safeWeeks = Math.min(Math.max(targetWeeks, MIN_SEMAINES), MAX_SEMAINES);
-  const weekMap = new Map<number, Map<number, number | null>>();
+  const weekMap = new Map<number, Map<number, number[]>>();
 
   for (const w of existing) {
-    const dayMap = new Map<number, number | null>();
+    const dayMap = new Map<number, number[]>();
     for (const d of w.jours) {
-      dayMap.set(d.jour, d.plan_journalier_id);
+      dayMap.set(d.jour, extractUniquePlanIds(d));
     }
     weekMap.set(w.semaine, dayMap);
   }
@@ -97,7 +113,7 @@ function normalizeSequence(
       semaine: s,
       jours: JOURS_SEMAINE.map(({ jour }) => ({
         jour,
-        plan_journalier_id: existingDays?.get(jour) ?? null,
+        plan_journalier_ids: existingDays?.get(jour) ? [...existingDays.get(jour)!] : [],
       })),
     });
   }
@@ -141,7 +157,6 @@ function getContrastTextColor(hexColor: string | null): string {
 const INITIAL_FORM_STATE: PlanRoulementFormState = {
   nom: "",
   service_id: "",
-  type: "journee",
   temps_pause: "0",
   duree_semaines: "1",
   description: "",
@@ -158,7 +173,6 @@ export default function PlansRoulementPage() {
 
   const [search, setSearch] = useState("");
   const [serviceFilter, setServiceFilter] = useState<string>("");
-  const [typeFilter, setTypeFilter] = useState<string>("");
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -219,8 +233,6 @@ export default function PlansRoulementPage() {
         page_size: PAGE_SIZE,
         search: search.trim() || undefined,
         service_id: serviceFilter ? Number(serviceFilter) : undefined,
-        type:
-          typeFilter === "journee" || typeFilter === "quart" ? typeFilter : undefined,
       });
       setPlans(response.items);
       setTotal(response.total);
@@ -230,7 +242,7 @@ export default function PlansRoulementPage() {
     } finally {
       setLoading(false);
     }
-  }, [page, search, serviceFilter, typeFilter]);
+  }, [page, search, serviceFilter]);
 
   useEffect(() => {
     void fetchPlans();
@@ -270,10 +282,7 @@ export default function PlansRoulementPage() {
             ...week,
             jours: week.jours.map((day) => ({
               ...day,
-              plan_journalier_id:
-                day.plan_journalier_id !== null && validIds.has(day.plan_journalier_id)
-                  ? day.plan_journalier_id
-                  : null,
+              plan_journalier_ids: day.plan_journalier_ids.filter((id) => validIds.has(id)),
             })),
           })),
         );
@@ -317,11 +326,6 @@ export default function PlansRoulementPage() {
     setPage(1);
   };
 
-  const handleTypeFilterChange = (value: string) => {
-    setTypeFilter(value);
-    setPage(1);
-  };
-
   const handleDureeChange = (value: string) => {
     setForm((prev) => ({ ...prev, duree_semaines: value }));
     const parsed = Number.parseInt(value, 10);
@@ -352,7 +356,10 @@ export default function PlansRoulementPage() {
       }
       const copy: SequenceSemaine = {
         semaine: prev.length + 1,
-        jours: source.jours.map((day) => ({ ...day })),
+        jours: source.jours.map((day) => ({
+          jour: day.jour,
+          plan_journalier_ids: [...day.plan_journalier_ids],
+        })),
       };
       const next = [...prev, copy];
       setForm((f) => ({ ...f, duree_semaines: String(next.length) }));
@@ -371,12 +378,31 @@ export default function PlansRoulementPage() {
     });
   };
 
-  const handleSequenceCellChange = (
-    semaine: number,
-    jour: number,
-    rawValue: string,
-  ) => {
-    const planId = rawValue === "" ? null : Number(rawValue);
+  const handleAddPlanToDay = (semaine: number, jour: number, rawValue: string) => {
+    if (rawValue === "") {
+      return;
+    }
+    const planId = Number(rawValue);
+    if (Number.isNaN(planId)) {
+      return;
+    }
+    setSequence((prev) =>
+      prev.map((week) =>
+        week.semaine === semaine
+          ? {
+              ...week,
+              jours: week.jours.map((d) =>
+                d.jour === jour && !d.plan_journalier_ids.includes(planId)
+                  ? { ...d, plan_journalier_ids: [...d.plan_journalier_ids, planId] }
+                  : d,
+              ),
+            }
+          : week,
+      ),
+    );
+  };
+
+  const handleRemovePlanFromDay = (semaine: number, jour: number, planId: number) => {
     setSequence((prev) =>
       prev.map((week) =>
         week.semaine === semaine
@@ -384,7 +410,10 @@ export default function PlansRoulementPage() {
               ...week,
               jours: week.jours.map((d) =>
                 d.jour === jour
-                  ? { ...d, plan_journalier_id: Number.isNaN(planId) ? null : planId }
+                  ? {
+                      ...d,
+                      plan_journalier_ids: d.plan_journalier_ids.filter((id) => id !== planId),
+                    }
                   : d,
               ),
             }
@@ -413,7 +442,6 @@ export default function PlansRoulementPage() {
     setForm({
       nom: plan.nom,
       service_id: String(plan.service_id),
-      type: plan.type,
       temps_pause: String(plan.temps_pause),
       duree_semaines: String(plan.duree_semaines),
       description: plan.description ?? "",
@@ -467,7 +495,6 @@ export default function PlansRoulementPage() {
     const payload: PlanRoulementPayload = {
       nom: trimmedNom,
       description: form.description.trim() === "" ? null : form.description.trim(),
-      type: form.type,
       temps_pause: tempsPause,
       duree_semaines: dureeSemaines,
       sequence: finalSequence,
@@ -571,7 +598,7 @@ export default function PlansRoulementPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">Plans roulement</h1>
           <p className="mt-1 text-sm text-slate-600">
-            Modèles de cycles hebdomadaires combinant les plans journaliers éligibles par service.
+            Modèles de cycles hebdomadaires combinant les roulements journaliers éligibles par service.
           </p>
         </div>
         <button
@@ -597,10 +624,10 @@ export default function PlansRoulementPage() {
             />
             <span>
               {missingServices && missingEligiblePlans
-                ? "Aucun service ni plan journalier éligible en roulement n'est configuré."
+                ? "Aucun service ni roulement journalier utilisable en roulement n'est configuré."
                 : missingServices
                   ? "Aucun service n'est encore configuré. Créez d'abord un service."
-                  : "Aucun plan journalier utilisable en roulement n'est disponible. Créez-en un d'abord."}
+                  : "Aucun roulement journalier utilisable en roulement n'est disponible. Créez-en un d'abord."}
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-3 shrink-0">
@@ -617,7 +644,7 @@ export default function PlansRoulementPage() {
                 to="/admin/plans-journalier"
                 className="font-semibold text-amber-950 underline hover:text-amber-700"
               >
-                Créer un plan journalier
+                Créer un roulement journalier
               </Link>
             )}
           </div>
@@ -655,17 +682,6 @@ export default function PlansRoulementPage() {
               </option>
             ))}
           </select>
-
-          <select
-            value={typeFilter}
-            onChange={(event) => handleTypeFilterChange(event.target.value)}
-            aria-label="Filtrer par type"
-            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-          >
-            <option value="">Tous</option>
-            <option value="journee">Journée</option>
-            <option value="quart">Quart</option>
-          </select>
         </div>
       </div>
 
@@ -701,12 +717,6 @@ export default function PlansRoulementPage() {
                   scope="col"
                   className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
                 >
-                  Type
-                </th>
-                <th
-                  scope="col"
-                  className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
-                >
                   Durée
                 </th>
                 <th
@@ -726,7 +736,7 @@ export default function PlansRoulementPage() {
             <tbody className="divide-y divide-slate-200 bg-white">
               {loading ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
+                  <td colSpan={5} className="px-4 py-10 text-center text-slate-500">
                     <span className="inline-flex items-center gap-2">
                       <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                       <span>Chargement des plans roulement...</span>
@@ -735,7 +745,7 @@ export default function PlansRoulementPage() {
                 </tr>
               ) : plans.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
+                  <td colSpan={5} className="px-4 py-10 text-center text-slate-500">
                     Aucun plan roulement trouvé.
                   </td>
                 </tr>
@@ -747,17 +757,6 @@ export default function PlansRoulementPage() {
                     </td>
                     <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
                       {plan.service_nom ?? `Service #${plan.service_id}`}
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap">
-                      <span
-                        className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset ${
-                          plan.type === "quart"
-                            ? "bg-indigo-50 text-indigo-700 ring-indigo-600/20"
-                            : "bg-sky-50 text-sky-700 ring-sky-600/20"
-                        }`}
-                      >
-                        {TYPE_LABELS[plan.type]}
-                      </span>
                     </td>
                     <td className="px-4 py-3 text-slate-700 whitespace-nowrap">
                       {plan.duree_semaines} sem.
@@ -806,7 +805,7 @@ export default function PlansRoulementPage() {
         isOpen={isModalOpen}
         onClose={closeModal}
         title={editingPlan ? "Modifier le plan roulement" : "Nouveau plan roulement"}
-        size="lg"
+        size="xl"
       >
         <form onSubmit={handleSubmit} className="space-y-5">
           {formError && (
@@ -862,28 +861,7 @@ export default function PlansRoulementPage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="space-y-1.5">
-              <label htmlFor="roulement-type" className="block text-sm font-medium text-slate-700">
-                Type <span className="text-red-600">*</span>
-              </label>
-              <select
-                id="roulement-type"
-                required
-                value={form.type}
-                onChange={(event) =>
-                  setForm((prev) => ({
-                    ...prev,
-                    type: event.target.value === "quart" ? "quart" : "journee",
-                  }))
-                }
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-              >
-                <option value="journee">Journée</option>
-                <option value="quart">Quart</option>
-              </select>
-            </div>
-
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-1.5">
               <label htmlFor="roulement-pause" className="block text-sm font-medium text-slate-700">
                 Temps de pause (min) <span className="text-red-600">*</span>
@@ -971,8 +949,9 @@ export default function PlansRoulementPage() {
             <p className="flex items-start gap-1.5 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
               <Info className="h-3.5 w-3.5 mt-0.5 shrink-0 text-slate-500" aria-hidden="true" />
               <span>
-                Seuls les plans journaliers associés à un type d&apos;horaire utilisable en
-                roulement sont proposés.
+                Seuls les roulements journaliers associés à un type d&apos;horaire utilisable en
+                roulement sont proposés. Vous pouvez cumuler plusieurs créneaux sur un même jour
+                (ex. poste 24h/24).
               </span>
             </p>
 
@@ -1016,27 +995,73 @@ export default function PlansRoulementPage() {
                         </td>
                         {JOURS_SEMAINE.map(({ jour, label }) => {
                           const dayEntry = week.jours.find((d) => d.jour === jour);
-                          const value =
-                            dayEntry && dayEntry.plan_journalier_id !== null
-                              ? String(dayEntry.plan_journalier_id)
-                              : "";
-  return (
-                            <td key={jour} className="px-1 py-1.5 min-w-[115px]">
-                              <select
-                                aria-label={`Semaine ${week.semaine} - ${label}`}
-                                value={value}
-                                onChange={(event) =>
-                                  handleSequenceCellChange(week.semaine, jour, event.target.value)
-                                }
-                                className="w-full rounded border border-slate-300 bg-white px-1.5 py-1 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
-                              >
-                                <option value="">— Repos / aucun —</option>
-                                {eligiblePlans.map((plan) => (
-                                  <option key={plan.id} value={plan.id}>
-                                    {getPlanOptionLabel(plan)}
+                          const selectedIds = dayEntry?.plan_journalier_ids ?? [];
+                          const availableForDay = eligiblePlans.filter(
+                            (plan) => !selectedIds.includes(plan.id),
+                          );
+                          return (
+                            <td key={jour} className="px-1 py-1.5 align-top min-w-[130px]">
+                              <div className="flex flex-col gap-1">
+                                {selectedIds.map((planId) => {
+                                  const plan = eligiblePlansById.get(planId);
+                                  if (!plan) {
+                                    return null;
+                                  }
+                                  const start = formatTime(plan.heure_debut);
+                                  const end = formatTime(plan.heure_fin);
+                                  return (
+                                    <span
+                                      key={plan.id}
+                                      className="inline-flex items-center justify-between gap-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] text-slate-800"
+                                    >
+                                      <span className="inline-flex items-center gap-1 min-w-0">
+                                        <span
+                                          className="inline-block h-2.5 w-2.5 shrink-0 rounded-full border border-slate-300"
+                                          style={{
+                                            backgroundColor:
+                                              plan.type_horaire_couleur ?? "#cbd5e1",
+                                          }}
+                                          aria-hidden="true"
+                                        />
+                                        <span className="font-semibold shrink-0">
+                                          {plan.type_horaire_code ?? "PLAN"}
+                                        </span>
+                                        <span className="font-mono text-[10px] text-slate-500 truncate">
+                                          {start}–{end}
+                                        </span>
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleRemovePlanFromDay(week.semaine, jour, plan.id)
+                                        }
+                                        aria-label={`Retirer ${plan.nom} — Semaine ${week.semaine} - ${label}`}
+                                        className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700 shrink-0"
+                                      >
+                                        <X className="h-3 w-3" aria-hidden="true" />
+                                      </button>
+                                    </span>
+                                  );
+                                })}
+                                <select
+                                  aria-label={`Ajouter un roulement journalier — Semaine ${week.semaine} - ${label}`}
+                                  value=""
+                                  disabled={availableForDay.length === 0}
+                                  onChange={(event) =>
+                                    handleAddPlanToDay(week.semaine, jour, event.target.value)
+                                  }
+                                  className="h-8 w-full rounded border border-slate-300 bg-white px-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600 disabled:bg-slate-50 disabled:text-slate-400"
+                                >
+                                  <option value="">
+                                    {selectedIds.length === 0 ? "— Repos —" : "+ Ajouter…"}
                                   </option>
-                                ))}
-                              </select>
+                                  {availableForDay.map((plan) => (
+                                    <option key={plan.id} value={plan.id}>
+                                      {getPlanOptionLabel(plan)}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
                             </td>
                           );
                         })}
@@ -1106,14 +1131,13 @@ export default function PlansRoulementPage() {
                       </td>
                       {JOURS_SEMAINE.map(({ jour }) => {
                         const dayEntry = week.jours.find((d) => d.jour === jour);
-                        const selectedPlan =
-                          dayEntry && dayEntry.plan_journalier_id !== null
-                            ? eligiblePlansById.get(dayEntry.plan_journalier_id)
-                            : undefined;
+                        const selectedPlans = (dayEntry?.plan_journalier_ids ?? [])
+                          .map((id) => eligiblePlansById.get(id))
+                          .filter((p): p is PlanJournalier => Boolean(p));
 
-                        if (!selectedPlan) {
-  return (
-                            <td key={jour} className="px-1 py-1.5 text-center">
+                        if (selectedPlans.length === 0) {
+                          return (
+                            <td key={jour} className="px-1 py-1.5 text-center align-top">
                               <span className="inline-flex w-full flex-col items-center justify-center rounded border border-slate-200 bg-slate-50 px-1.5 py-1 text-[11px] text-slate-400">
                                 Repos
                               </span>
@@ -1121,25 +1145,33 @@ export default function PlansRoulementPage() {
                           );
                         }
 
-                        const bgColor = selectedPlan.type_horaire_couleur ?? "#e2e8f0";
-                        const textColor = getContrastTextColor(selectedPlan.type_horaire_couleur);
-                        const start = formatTime(selectedPlan.heure_debut);
-                        const end = formatTime(selectedPlan.heure_fin);
-
-  return (
-                          <td key={jour} className="px-1 py-1.5 text-center">
-                            <span
-                              className="inline-flex w-full flex-col items-center justify-center rounded px-1.5 py-1 text-[11px] leading-tight shadow-sm"
-                              style={{ backgroundColor: bgColor, color: textColor }}
-                              title={`${selectedPlan.nom} (${start}–${end})`}
-                            >
-                              <span className="font-bold">
-                                {selectedPlan.type_horaire_code ?? "PLAN"}
-                              </span>
-                              <span className="font-mono text-[10px] opacity-95">
-                                {start}–{end}
-                              </span>
-                            </span>
+                        return (
+                          <td key={jour} className="px-1 py-1.5 text-center align-top">
+                            <div className="flex flex-col gap-1">
+                              {selectedPlans.map((selectedPlan) => {
+                                const bgColor = selectedPlan.type_horaire_couleur ?? "#e2e8f0";
+                                const textColor = getContrastTextColor(
+                                  selectedPlan.type_horaire_couleur,
+                                );
+                                const start = formatTime(selectedPlan.heure_debut);
+                                const end = formatTime(selectedPlan.heure_fin);
+                                return (
+                                  <span
+                                    key={selectedPlan.id}
+                                    className="inline-flex w-full flex-col items-center justify-center rounded px-1.5 py-1 text-[11px] leading-tight shadow-sm"
+                                    style={{ backgroundColor: bgColor, color: textColor }}
+                                    title={`${selectedPlan.nom} (${start}–${end})`}
+                                  >
+                                    <span className="font-bold">
+                                      {selectedPlan.type_horaire_code ?? "PLAN"}
+                                    </span>
+                                    <span className="font-mono text-[10px] opacity-95">
+                                      {start}–{end}
+                                    </span>
+                                  </span>
+                                );
+                              })}
+                            </div>
                           </td>
                         );
                       })}

@@ -9,7 +9,7 @@ from app.core.database import get_db
 from app.core.deps import require_admin
 from app.core.exceptions import AppError
 from app.models.affectation_plan_poste import AffectationPlanPoste
-from app.models.plan_roulement import PlanRoulement, TypePlanRoulement
+from app.models.plan_roulement import PlanRoulement
 from app.models.plan_roulement_journalier import PlanRoulementJournalier
 from app.models.poste import Poste
 from app.models.service import Service
@@ -36,7 +36,6 @@ def _to_out(plan: PlanRoulement, service_nom: str | None) -> PlanRoulementOut:
         id=plan.id,
         nom=plan.nom,
         description=plan.description,
-        type=plan.type,
         temps_pause=plan.temps_pause,
         duree_semaines=plan.duree_semaines,
         sequence=[SequenceSemaine.model_validate(s) for s in plan.sequence],
@@ -72,14 +71,14 @@ async def _validate_sequence_plans(
     sequence: list[SequenceSemaine],
     service_id: int,
 ) -> Service:
-    """Vérifie l'existence du service et la validité métier des plans journaliers référencés."""
+    """Vérifie l'existence du service et la validité métier des roulements journaliers référencés."""
     service = await _get_service_or_404(db, service_id)
 
     plan_ids = {
-        jour.plan_journalier_id
+        pid
         for semaine in sequence
         for jour in semaine.jours
-        if jour.plan_journalier_id is not None
+        for pid in jour.plan_journalier_ids
     }
     if not plan_ids:
         return service
@@ -97,7 +96,7 @@ async def _validate_sequence_plans(
     if missing_ids:
         raise AppError(
             404,
-            f"Plan journalier introuvable : {missing_ids}",
+            f"Roulement journalier introuvable : {missing_ids}",
             "PLAN_JOURNALIER_NOT_FOUND",
             field="sequence",
         )
@@ -107,14 +106,14 @@ async def _validate_sequence_plans(
         if plan.service_id != service_id:
             raise AppError(
                 422,
-                f"Le plan journalier '{plan.nom}' (id={plan.id}) n'appartient pas au service sélectionné",
+                f"Le roulement journalier '{plan.nom}' (id={plan.id}) n'appartient pas au service sélectionné",
                 "PLAN_JOURNALIER_SERVICE_MISMATCH",
                 field="sequence",
             )
         if not plan.type_horaire.utilisable_dans_roulement:
             raise AppError(
                 422,
-                f"Le type d'horaire '{plan.type_horaire.code}' du plan journalier '{plan.nom}' n'est pas utilisable dans un roulement",
+                f"Le type d'horaire '{plan.type_horaire.code}' du roulement journalier '{plan.nom}' n'est pas utilisable dans un roulement",
                 "SHIFT_TYPE_NOT_ROTATION_ELIGIBLE",
                 field="sequence",
             )
@@ -128,7 +127,6 @@ async def list_plans_roulement(
     page_size: int = Query(20, ge=1, le=200),
     search: str | None = Query(None),
     service_id: int | None = Query(None),
-    type: TypePlanRoulement | None = Query(None),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[PlanRoulementOut]:
     """Liste paginée des plans de roulement avec filtres et jointure service."""
@@ -143,8 +141,6 @@ async def list_plans_roulement(
         )
     if service_id is not None:
         filters.append(PlanRoulement.service_id == service_id)
-    if type is not None:
-        filters.append(PlanRoulement.type == type)
 
     count_stmt = select(func.count(PlanRoulement.id))
     items_stmt = select(PlanRoulement, Service.nom).join(

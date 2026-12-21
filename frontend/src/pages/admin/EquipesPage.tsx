@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import {
   AlertCircle,
   AlertTriangle,
+  ChevronDown,
+  ChevronRight,
   Loader2,
   Pencil,
   Plus,
@@ -53,6 +55,7 @@ import {
   type TeamPayload,
 } from "../../lib/adminApi";
 import { ApiError } from "../../lib/api";
+import { formatJourFerieDate } from "../../lib/holidays";
 
 const PAGE_SIZE = 20;
 
@@ -81,18 +84,59 @@ const INITIAL_FORM_STATE: TeamFormState = {
 };
 
 function getTodayIso(): string {
-  return new Date().toISOString().slice(0, 10);
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
 }
 
-function getYesterdayIso(): string {
-  const d = new Date();
-  d.setDate(d.getDate() - 1);
-  return d.toISOString().slice(0, 10);
+interface AssignmentStatusBadge {
+  label: string;
+  className: string;
 }
 
-function getCloseDate(dateDebut: string): string {
-  const yesterday = getYesterdayIso();
-  return dateDebut > yesterday ? dateDebut : yesterday;
+function getAssignmentStatusBadge(
+  item: { active: boolean; date_debut: string; date_fin: string | null },
+  today: string,
+): AssignmentStatusBadge | null {
+  if (item.active && !item.date_fin) {
+    return {
+      label: "En cours",
+      className: "bg-emerald-50 text-emerald-700 ring-emerald-600/20",
+    };
+  }
+  if (item.active && item.date_fin === today) {
+    return {
+      label: "Se termine aujourd'hui",
+      className: "bg-amber-50 text-amber-800 ring-amber-600/20",
+    };
+  }
+  if (item.active && item.date_fin && item.date_fin > today) {
+    return {
+      label: `Jusqu'au ${item.date_fin}`,
+      className: "bg-slate-100 text-slate-700 ring-slate-500/20",
+    };
+  }
+  if (!item.active && item.date_debut > today) {
+    return {
+      label: "À venir",
+      className: "bg-blue-50 text-blue-700 ring-blue-600/20",
+    };
+  }
+  return null;
+}
+
+interface InlineEditAssignmentState {
+  affectation_id: number;
+  date_debut: string;
+  date_fin: string;
+}
+
+interface TeamDetailCacheEntry {
+  loading: boolean;
+  error: string | null;
+  data: TeamComposition | null;
 }
 
 function getNextOrdre(items: ReadonlyArray<{ ordre: number }>): number {
@@ -166,6 +210,16 @@ export default function EquipesPage() {
   const [assignForms, setAssignForms] = useState<Record<number, AssignFormState>>({});
   const [planForms, setPlanForms] = useState<Record<number, PlanAssignFormState>>({});
   const [selectedJourFerieByPoste, setSelectedJourFerieByPoste] = useState<Record<number, string>>(
+    {},
+  );
+  const [editingAgentAssignment, setEditingAgentAssignment] =
+    useState<InlineEditAssignmentState | null>(null);
+  const [editingPlanAssignment, setEditingPlanAssignment] =
+    useState<InlineEditAssignmentState | null>(null);
+
+  // Expanded rows cache
+  const [expandedTeamIds, setExpandedTeamIds] = useState<Set<number>>(() => new Set());
+  const [teamDetailsCache, setTeamDetailsCache] = useState<Record<number, TeamDetailCacheEntry>>(
     {},
   );
 
@@ -301,12 +355,61 @@ export default function EquipesPage() {
     [departements, syncPosteOrderState],
   );
 
+  const toggleTeamExpand = useCallback(
+    async (teamId: number) => {
+      const willExpand = !expandedTeamIds.has(teamId);
+      setExpandedTeamIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(teamId)) {
+          next.delete(teamId);
+        } else {
+          next.add(teamId);
+        }
+        return next;
+      });
+
+      if (!willExpand) {
+        return;
+      }
+
+      const existing = teamDetailsCache[teamId];
+      if (existing && (existing.data || existing.loading)) {
+        return;
+      }
+
+      setTeamDetailsCache((prev) => ({
+        ...prev,
+        [teamId]: { loading: true, error: null, data: null },
+      }));
+      try {
+        const data = await getTeamComposition(teamId);
+        setTeamDetailsCache((prev) => ({
+          ...prev,
+          [teamId]: { loading: false, error: null, data },
+        }));
+      } catch (err) {
+        setTeamDetailsCache((prev) => ({
+          ...prev,
+          [teamId]: {
+            loading: false,
+            error: getErrorMessage(err, "Impossible de charger le détail de l'équipe."),
+            data: null,
+          },
+        }));
+      }
+    },
+    [expandedTeamIds, teamDetailsCache],
+  );
+
   const refreshComposition = useCallback(
     async (teamId: number) => {
       try {
         const comp = await getTeamComposition(teamId);
         setComposition(comp);
         syncPosteOrderState(comp);
+        setTeamDetailsCache((prev) =>
+          prev[teamId] ? { ...prev, [teamId]: { loading: false, error: null, data: comp } } : prev,
+        );
         await fetchEquipes();
       } catch (err) {
         setCompositionError(
@@ -326,6 +429,8 @@ export default function EquipesPage() {
     setAssignForms({});
     setPlanForms({});
     setSelectedJourFerieByPoste({});
+    setEditingAgentAssignment(null);
+    setEditingPlanAssignment(null);
     void loadCompositionData(team);
   };
 
@@ -342,6 +447,8 @@ export default function EquipesPage() {
     setAssignForms({});
     setPlanForms({});
     setSelectedJourFerieByPoste({});
+    setEditingAgentAssignment(null);
+    setEditingPlanAssignment(null);
   };
 
   const handleAttachPoste = async () => {
@@ -465,19 +572,29 @@ export default function EquipesPage() {
     }
   };
 
-  const handleCloseAgentAssignment = async (affectationId: number, dateDebut: string) => {
-    if (!compositionTeam) {
+  const handleSaveAgentAssignment = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!compositionTeam || !editingAgentAssignment) {
+      return;
+    }
+    if (!editingAgentAssignment.date_debut) {
+      setCompositionError("Veuillez renseigner une date de début.");
       return;
     }
     setCompositionBusy(true);
     setCompositionError(null);
     try {
-      await updateAgentAssignment(compositionTeam.id, affectationId, {
-        date_fin: getCloseDate(dateDebut),
+      await updateAgentAssignment(compositionTeam.id, editingAgentAssignment.affectation_id, {
+        date_debut: editingAgentAssignment.date_debut,
+        date_fin:
+          editingAgentAssignment.date_fin.trim() === ""
+            ? null
+            : editingAgentAssignment.date_fin.trim(),
       });
+      setEditingAgentAssignment(null);
       await refreshComposition(compositionTeam.id);
     } catch (err) {
-      setCompositionError(getErrorMessage(err, "Impossible de clôturer cette affectation."));
+      setCompositionError(getErrorMessage(err, "Impossible de modifier cette affectation."));
     } finally {
       setCompositionBusy(false);
     }
@@ -555,20 +672,30 @@ export default function EquipesPage() {
     }
   };
 
-  const handleClosePlanAssignment = async (affectationId: number, dateDebut: string) => {
-    if (!compositionTeam) {
+  const handleSavePlanAssignment = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!compositionTeam || !editingPlanAssignment) {
+      return;
+    }
+    if (!editingPlanAssignment.date_debut) {
+      setCompositionError("Veuillez renseigner une date de début.");
       return;
     }
     setCompositionBusy(true);
     setCompositionError(null);
     try {
-      await updatePlanAssignment(compositionTeam.id, affectationId, {
-        date_fin: getCloseDate(dateDebut),
+      await updatePlanAssignment(compositionTeam.id, editingPlanAssignment.affectation_id, {
+        date_debut: editingPlanAssignment.date_debut,
+        date_fin:
+          editingPlanAssignment.date_fin.trim() === ""
+            ? null
+            : editingPlanAssignment.date_fin.trim(),
       });
+      setEditingPlanAssignment(null);
       await refreshComposition(compositionTeam.id);
     } catch (err) {
       setCompositionError(
-        getErrorMessage(err, "Impossible de clôturer ce plan de roulement."),
+        getErrorMessage(err, "Impossible de modifier ce plan de roulement."),
       );
     } finally {
       setCompositionBusy(false);
@@ -956,6 +1083,9 @@ export default function EquipesPage() {
           <table className="min-w-full divide-y divide-slate-200 text-sm">
             <thead className="bg-slate-50">
               <tr>
+                <th scope="col" className="w-10 px-2 py-3">
+                  <span className="sr-only">Détail</span>
+                </th>
                 <th
                   scope="col"
                   className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
@@ -996,12 +1126,6 @@ export default function EquipesPage() {
                   scope="col"
                   className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
                 >
-                  Postes / Agents
-                </th>
-                <th
-                  scope="col"
-                  className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
-                >
                   Effectif cible
                 </th>
                 <th
@@ -1035,85 +1159,220 @@ export default function EquipesPage() {
                   </td>
                 </tr>
               ) : (
-                equipes.map((team) => (
-                  <tr key={team.id} className="hover:bg-slate-50/80 transition-colors">
-                    <td className="px-4 py-3 font-medium text-slate-900 whitespace-nowrap">
-                      <span className="inline-flex items-center gap-2">
-                        {team.couleur && (
-                          <span
-                            className="inline-block h-3 w-3 rounded-full border border-slate-300 shrink-0"
-                            style={{ backgroundColor: team.couleur }}
-                            aria-hidden="true"
-                          />
-                        )}
-                        <span>{team.code}</span>
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-slate-900 whitespace-nowrap">{team.nom}</td>
-                    <td className="px-4 py-3 text-slate-700 whitespace-nowrap">
-                      <span className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 font-mono text-xs font-medium text-slate-700">
-                        {team.ordre}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap">
-                      {team.couleur ? (
-                        <span className="inline-flex items-center gap-2 text-slate-700">
-                          <span
-                            className="inline-block h-4 w-4 rounded-full border border-slate-300 shrink-0"
-                            style={{ backgroundColor: team.couleur }}
-                            aria-hidden="true"
-                          />
-                          <span className="font-mono text-xs">{team.couleur}</span>
-                        </span>
-                      ) : (
-                        <span className="text-slate-400">—</span>
+                equipes.map((team) => {
+                  const isExpanded = expandedTeamIds.has(team.id);
+                  const detailEntry = teamDetailsCache[team.id];
+                  const detailPostes = detailEntry?.data
+                    ? [...detailEntry.data.postes].sort((a, b) => a.ordre - b.ordre)
+                    : [];
+
+                  return (
+                    <Fragment key={team.id}>
+                      <tr className="hover:bg-slate-50/80 transition-colors">
+                        <td className="w-10 px-2 py-3 text-center">
+                          <button
+                            type="button"
+                            onClick={() => void toggleTeamExpand(team.id)}
+                            aria-expanded={isExpanded}
+                            aria-label={`Afficher le détail de l'équipe ${team.nom}`}
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                          >
+                            {isExpanded ? (
+                              <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                            ) : (
+                              <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                            )}
+                          </button>
+                        </td>
+                        <td className="px-4 py-3 font-medium text-slate-900 whitespace-nowrap">
+                          <span className="inline-flex items-center gap-2">
+                            {team.couleur && (
+                              <span
+                                className="inline-block h-3 w-3 rounded-full border border-slate-300 shrink-0"
+                                style={{ backgroundColor: team.couleur }}
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span>{team.code}</span>
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-slate-900 whitespace-nowrap">{team.nom}</td>
+                        <td className="px-4 py-3 text-slate-700 whitespace-nowrap">
+                          <span className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 font-mono text-xs font-medium text-slate-700">
+                            {team.ordre}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          {team.couleur ? (
+                            <span className="inline-flex items-center gap-2 text-slate-700">
+                              <span
+                                className="inline-block h-4 w-4 rounded-full border border-slate-300 shrink-0"
+                                style={{ backgroundColor: team.couleur }}
+                                aria-hidden="true"
+                              />
+                              <span className="font-mono text-xs">{team.couleur}</span>
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
+                          {team.departement_nom ?? `Département #${team.departement_id}`}
+                        </td>
+                        <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
+                          {team.manager_nom ?? "—"}
+                        </td>
+                        <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
+                          {team.effectif_cible !== null ? team.effectif_cible : "—"}
+                        </td>
+                        <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
+                          {team.date_cloture ?? "—"}
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openCompositionModal(team)}
+                              className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                            >
+                              <Users className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Composition</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(team)}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                            >
+                              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Modifier</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openDeleteDialog(team)}
+                              className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-red-600"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Supprimer</span>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+
+                      {isExpanded && (
+                        <tr className="bg-slate-50/70">
+                          <td colSpan={10} className="px-6 py-3">
+                            {!detailEntry || detailEntry.loading ? (
+                              <span className="inline-flex items-center gap-2 text-xs text-slate-500">
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                                <span>Chargement du détail de l&apos;équipe...</span>
+                              </span>
+                            ) : detailEntry.error ? (
+                              <p className="text-xs text-red-700">{detailEntry.error}</p>
+                            ) : detailPostes.length === 0 ? (
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                                <span>Aucun poste rattaché à cette équipe.</span>
+                                <button
+                                  type="button"
+                                  onClick={() => openCompositionModal(team)}
+                                  className="font-semibold text-blue-700 underline hover:text-blue-800"
+                                >
+                                  Ouvrir la composition
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+                                <table className="min-w-full divide-y divide-slate-200 text-xs">
+                                  <thead className="bg-slate-50">
+                                    <tr>
+                                      <th
+                                        scope="col"
+                                        className="px-3 py-2 text-left font-semibold text-slate-700 whitespace-nowrap"
+                                      >
+                                        Poste
+                                      </th>
+                                      <th
+                                        scope="col"
+                                        className="px-3 py-2 text-left font-semibold text-slate-700 whitespace-nowrap"
+                                      >
+                                        Agents en cours
+                                      </th>
+                                      <th
+                                        scope="col"
+                                        className="px-3 py-2 text-left font-semibold text-slate-700 whitespace-nowrap"
+                                      >
+                                        Plan de roulement en cours
+                                      </th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-slate-100">
+                                    {detailPostes.map((poste) => {
+                                      const activeAgents = poste.agents.filter((a) => a.active);
+                                      const activePlans = poste.plans_roulement.filter(
+                                        (p) => p.active,
+                                      );
+                                      return (
+                                        <tr key={poste.poste_id}>
+                                          <td className="px-3 py-2 align-top whitespace-nowrap">
+                                            <span className="inline-flex items-center gap-2">
+                                              <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
+                                                {poste.ordre}
+                                              </span>
+                                              <span className="font-medium text-slate-900">
+                                                {poste.code} — {poste.nom}
+                                              </span>
+                                            </span>
+                                          </td>
+                                          <td className="px-3 py-2 align-top text-slate-700">
+                                            {activeAgents.length === 0 ? (
+                                              <span className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500">
+                                                Vacant
+                                              </span>
+                                            ) : (
+                                              <ul className="space-y-0.5">
+                                                {activeAgents.map((ag) => (
+                                                  <li key={ag.affectation_id}>
+                                                    <span className="font-medium text-slate-900">
+                                                      {ag.prenom} {ag.nom}
+                                                    </span>{" "}
+                                                    <span className="font-mono text-[11px] text-slate-500">
+                                                      ({ag.matricule})
+                                                    </span>
+                                                  </li>
+                                                ))}
+                                              </ul>
+                                            )}
+                                          </td>
+                                          <td className="px-3 py-2 align-top text-slate-700">
+                                            {activePlans.length === 0 ? (
+                                              <span className="text-slate-400">—</span>
+                                            ) : (
+                                              <ul className="space-y-0.5">
+                                                {activePlans.map((pl) => (
+                                                  <li key={pl.affectation_id}>
+                                                    <span className="font-medium text-slate-900">
+                                                      {pl.nom}
+                                                    </span>{" "}
+                                                    <span className="text-slate-500">
+                                                      ({pl.duree_semaines} sem.)
+                                                    </span>
+                                                  </li>
+                                                ))}
+                                              </ul>
+                                            )}
+                                          </td>
+                                        </tr>
+                                      );
+                                    })}
+                                  </tbody>
+                                </table>
+                              </div>
+                            )}
+                          </td>
+                        </tr>
                       )}
-                    </td>
-                    <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
-                      {team.departement_nom ?? `Département #${team.departement_id}`}
-                    </td>
-                    <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
-                      {team.manager_nom ?? "—"}
-                    </td>
-                    <td className="px-4 py-3 text-slate-700 whitespace-nowrap">
-                      {team.postes_count} poste(s) · {team.agents_count} agent(s)
-                    </td>
-                    <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
-                      {team.effectif_cible !== null ? team.effectif_cible : "—"}
-                    </td>
-                    <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
-                      {team.date_cloture ?? "—"}
-                    </td>
-                    <td className="px-4 py-3 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => openCompositionModal(team)}
-                          className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                        >
-                          <Users className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Composition</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(team)}
-                          className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                        >
-                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Modifier</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openDeleteDialog(team)}
-                          className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-red-600"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Supprimer</span>
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))
+                    </Fragment>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -1335,7 +1594,7 @@ export default function EquipesPage() {
             ? `Composition de l'équipe — ${compositionTeam.nom}`
             : "Composition de l'équipe"
         }
-        size="lg"
+        size="xl"
       >
         <div className="space-y-5">
           {compositionError && (
@@ -1439,6 +1698,13 @@ export default function EquipesPage() {
                         const availableJfs = allJoursFeries.filter(
                           (jf) => !attachedJfIds.has(jf.id),
                         );
+                        const availableAnnualJfs = availableJfs.filter(
+                          (jf) => jf.type === "date_annuel",
+                        );
+                        const availableSpecificJfs = availableJfs.filter(
+                          (jf) => jf.type === "chome_specifique",
+                        );
+                        const today = getTodayIso();
                         const orderInputValue =
                           posteOrdreInputs[poste.poste_id] ?? String(poste.ordre);
 
@@ -1467,13 +1733,13 @@ export default function EquipesPage() {
                                     }
                                     disabled={compositionBusy}
                                     aria-label={`Modifier l'ordre du poste ${poste.code}`}
-                                    className="w-16 rounded border border-slate-300 px-1.5 py-0.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                                    className="h-8 w-16 rounded border border-slate-300 px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
                                   />
                                   <button
                                     type="button"
                                     onClick={() => void handleUpdatePosteOrder(poste.poste_id)}
                                     disabled={compositionBusy}
-                                    className="rounded border border-slate-300 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
+                                    className="h-8 rounded border border-slate-300 bg-slate-50 px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
                                   >
                                     OK
                                   </button>
@@ -1507,50 +1773,137 @@ export default function EquipesPage() {
                                 </p>
                               ) : (
                                 <ul className="divide-y divide-slate-100 rounded-md border border-slate-100">
-                                  {poste.agents.map((ag) => (
-                                    <li
-                                      key={ag.affectation_id}
-                                      className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-3 py-2 text-xs"
-                                    >
-                                      <div className="min-w-0">
-                                        <span className="font-mono text-slate-500">
-                                          {ag.matricule}
-                                        </span>{" "}
-                                        <span className="font-medium text-slate-900">
-                                          {ag.prenom} {ag.nom}
-                                        </span>{" "}
-                                        <span className="text-slate-500">({ag.role})</span>
-                                        <div className="text-[11px] text-slate-500">
-                                          {ag.date_debut} → {ag.date_fin ?? "en cours"}
+                                  {poste.agents.map((ag) => {
+                                    const badge = getAssignmentStatusBadge(ag, today);
+                                    const isEditingThis =
+                                      editingAgentAssignment?.affectation_id === ag.affectation_id;
+                                    return (
+                                      <li
+                                        key={ag.affectation_id}
+                                        className="px-3 py-2 text-xs space-y-2"
+                                      >
+                                        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                                          <div className="min-w-0">
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                              <span className="font-mono text-slate-500">
+                                                {ag.matricule}
+                                              </span>
+                                              <span className="font-medium text-slate-900">
+                                                {ag.prenom} {ag.nom}
+                                              </span>
+                                              <span className="text-slate-500">({ag.role})</span>
+                                              {badge && (
+                                                <span
+                                                  className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium ring-1 ring-inset ${badge.className}`}
+                                                >
+                                                  {badge.label}
+                                                </span>
+                                              )}
+                                            </div>
+                                            <div className="text-[11px] text-slate-500">
+                                              {ag.date_debut} → {ag.date_fin ?? "en cours"}
+                                            </div>
+                                          </div>
+                                          <div className="flex items-center gap-1.5 self-start sm:self-center">
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setEditingAgentAssignment({
+                                                  affectation_id: ag.affectation_id,
+                                                  date_debut: ag.date_debut,
+                                                  date_fin: ag.date_fin ?? "",
+                                                })
+                                              }
+                                              disabled={compositionBusy}
+                                              className="h-8 rounded border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                                            >
+                                              Modifier
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                void handleRemoveAssignment(ag.affectation_id)
+                                              }
+                                              disabled={compositionBusy}
+                                              className="h-8 rounded border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                                            >
+                                              Détacher
+                                            </button>
+                                          </div>
                                         </div>
-                                      </div>
-                                      <div className="flex items-center gap-1.5 self-start sm:self-center">
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            void handleCloseAgentAssignment(
-                                              ag.affectation_id,
-                                              ag.date_debut,
-                                            )
-                                          }
-                                          disabled={compositionBusy}
-                                          className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-800 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
-                                        >
-                                          Clôturer
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            void handleRemoveAssignment(ag.affectation_id)
-                                          }
-                                          disabled={compositionBusy}
-                                          className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-                                        >
-                                          Détacher
-                                        </button>
-                                      </div>
-                                    </li>
-                                  ))}
+
+                                        {isEditingThis && editingAgentAssignment && (
+                                          <form
+                                            onSubmit={(event) =>
+                                              void handleSaveAgentAssignment(event)
+                                            }
+                                            className="flex flex-wrap items-end gap-2 rounded border border-slate-200 bg-slate-50 p-2"
+                                          >
+                                            <div>
+                                              <label
+                                                htmlFor={`edit-agent-debut-${ag.affectation_id}`}
+                                                className="block text-[10px] font-medium text-slate-600 mb-0.5"
+                                              >
+                                                Début
+                                              </label>
+                                              <input
+                                                id={`edit-agent-debut-${ag.affectation_id}`}
+                                                type="date"
+                                                required
+                                                value={editingAgentAssignment.date_debut}
+                                                onChange={(event) =>
+                                                  setEditingAgentAssignment((prev) =>
+                                                    prev
+                                                      ? { ...prev, date_debut: event.target.value }
+                                                      : null,
+                                                  )
+                                                }
+                                                disabled={compositionBusy}
+                                                className="h-8 rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                                              />
+                                            </div>
+                                            <div>
+                                              <label
+                                                htmlFor={`edit-agent-fin-${ag.affectation_id}`}
+                                                className="block text-[10px] font-medium text-slate-600 mb-0.5"
+                                              >
+                                                Fin (opt.)
+                                              </label>
+                                              <input
+                                                id={`edit-agent-fin-${ag.affectation_id}`}
+                                                type="date"
+                                                value={editingAgentAssignment.date_fin}
+                                                onChange={(event) =>
+                                                  setEditingAgentAssignment((prev) =>
+                                                    prev
+                                                      ? { ...prev, date_fin: event.target.value }
+                                                      : null,
+                                                  )
+                                                }
+                                                disabled={compositionBusy}
+                                                className="h-8 rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                                              />
+                                            </div>
+                                            <button
+                                              type="submit"
+                                              disabled={compositionBusy}
+                                              className="h-8 rounded bg-blue-600 px-3 text-[11px] font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                                            >
+                                              Enregistrer
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => setEditingAgentAssignment(null)}
+                                              disabled={compositionBusy}
+                                              className="h-8 rounded border border-slate-300 bg-white px-3 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                                            >
+                                              Annuler
+                                            </button>
+                                          </form>
+                                        )}
+                                      </li>
+                                    );
+                                  })}
                                 </ul>
                               )}
 
@@ -1575,7 +1928,7 @@ export default function EquipesPage() {
                                       })
                                     }
                                     disabled={compositionBusy}
-                                    className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                                    className="h-8 w-full rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
                                   >
                                     <option value="">Choisir un agent...</option>
                                     {allAgents.map((agent) => (
@@ -1604,7 +1957,7 @@ export default function EquipesPage() {
                                       })
                                     }
                                     disabled={compositionBusy}
-                                    className="rounded border border-slate-300 px-2 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                                    className="h-8 rounded border border-slate-300 px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
                                   />
                                 </div>
 
@@ -1625,14 +1978,14 @@ export default function EquipesPage() {
                                       })
                                     }
                                     disabled={compositionBusy}
-                                    className="rounded border border-slate-300 px-2 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                                    className="h-8 rounded border border-slate-300 px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
                                   />
                                 </div>
 
                                 <button
                                   type="submit"
                                   disabled={compositionBusy || !assignState.user_id}
-                                  className="inline-flex items-center justify-center gap-1 rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
+                                  className="h-8 inline-flex items-center justify-center gap-1 rounded bg-slate-900 px-3 text-xs font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
                                 >
                                   <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
                                   <span>Affecter</span>
@@ -1646,30 +1999,123 @@ export default function EquipesPage() {
                                     Historique ({poste.agents_historique.length})
                                   </p>
                                   <ul className="divide-y divide-slate-200/70">
-                                    {poste.agents_historique.map((ag) => (
-                                      <li
-                                        key={ag.affectation_id}
-                                        className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 py-1.5 text-[11px] text-slate-500"
-                                      >
-                                        <span>
-                                          <span className="font-mono">{ag.matricule}</span>{" "}
-                                          <span className="font-medium text-slate-600">
-                                            {ag.prenom} {ag.nom}
-                                          </span>{" "}
-                                          — du {ag.date_debut} au {ag.date_fin ?? "—"}
-                                        </span>
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            void handleRemoveAssignment(ag.affectation_id)
-                                          }
-                                          disabled={compositionBusy}
-                                          className="self-start sm:self-center rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-500 hover:bg-red-50 hover:text-red-700 hover:border-red-200 disabled:cursor-not-allowed disabled:opacity-50"
+                                    {poste.agents_historique.map((ag) => {
+                                      const isEditingThis =
+                                        editingAgentAssignment?.affectation_id ===
+                                        ag.affectation_id;
+                                      return (
+                                        <li
+                                          key={ag.affectation_id}
+                                          className="py-1.5 text-[11px] text-slate-500 space-y-2"
                                         >
-                                          Supprimer
-                                        </button>
-                                      </li>
-                                    ))}
+                                          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
+                                            <span>
+                                              <span className="font-mono">{ag.matricule}</span>{" "}
+                                              <span className="font-medium text-slate-600">
+                                                {ag.prenom} {ag.nom}
+                                              </span>{" "}
+                                              — du {ag.date_debut} au {ag.date_fin ?? "—"}
+                                            </span>
+                                            <div className="flex items-center gap-1.5 self-start sm:self-center">
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  setEditingAgentAssignment({
+                                                    affectation_id: ag.affectation_id,
+                                                    date_debut: ag.date_debut,
+                                                    date_fin: ag.date_fin ?? "",
+                                                  })
+                                                }
+                                                disabled={compositionBusy}
+                                                className="h-8 rounded border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                                              >
+                                                Modifier
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  void handleRemoveAssignment(ag.affectation_id)
+                                                }
+                                                disabled={compositionBusy}
+                                                className="h-8 rounded border border-slate-200 bg-white px-2.5 text-[11px] font-medium text-slate-500 hover:bg-red-50 hover:text-red-700 hover:border-red-200 disabled:cursor-not-allowed disabled:opacity-50"
+                                              >
+                                                Supprimer
+                                              </button>
+                                            </div>
+                                          </div>
+
+                                          {isEditingThis && editingAgentAssignment && (
+                                            <form
+                                              onSubmit={(event) =>
+                                                void handleSaveAgentAssignment(event)
+                                              }
+                                              className="flex flex-wrap items-end gap-2 rounded border border-slate-200 bg-white p-2"
+                                            >
+                                              <div>
+                                                <label
+                                                  htmlFor={`edit-agent-debut-${ag.affectation_id}`}
+                                                  className="block text-[10px] font-medium text-slate-600 mb-0.5"
+                                                >
+                                                  Début
+                                                </label>
+                                                <input
+                                                  id={`edit-agent-debut-${ag.affectation_id}`}
+                                                  type="date"
+                                                  required
+                                                  value={editingAgentAssignment.date_debut}
+                                                  onChange={(event) =>
+                                                    setEditingAgentAssignment((prev) =>
+                                                      prev
+                                                        ? { ...prev, date_debut: event.target.value }
+                                                        : null,
+                                                    )
+                                                  }
+                                                  disabled={compositionBusy}
+                                                  className="h-8 rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                                                />
+                                              </div>
+                                              <div>
+                                                <label
+                                                  htmlFor={`edit-agent-fin-${ag.affectation_id}`}
+                                                  className="block text-[10px] font-medium text-slate-600 mb-0.5"
+                                                >
+                                                  Fin (opt.)
+                                                </label>
+                                                <input
+                                                  id={`edit-agent-fin-${ag.affectation_id}`}
+                                                  type="date"
+                                                  value={editingAgentAssignment.date_fin}
+                                                  onChange={(event) =>
+                                                    setEditingAgentAssignment((prev) =>
+                                                      prev
+                                                        ? { ...prev, date_fin: event.target.value }
+                                                        : null,
+                                                    )
+                                                  }
+                                                  disabled={compositionBusy}
+                                                  className="h-8 rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                                                />
+                                              </div>
+                                              <button
+                                                type="submit"
+                                                disabled={compositionBusy}
+                                                className="h-8 rounded bg-blue-600 px-3 text-[11px] font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                                              >
+                                                Enregistrer
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => setEditingAgentAssignment(null)}
+                                                disabled={compositionBusy}
+                                                className="h-8 rounded border border-slate-300 bg-white px-3 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                                              >
+                                                Annuler
+                                              </button>
+                                            </form>
+                                          )}
+                                        </li>
+                                      );
+                                    })}
                                   </ul>
                                 </div>
                               )}
@@ -1687,50 +2133,137 @@ export default function EquipesPage() {
                                 </p>
                               ) : (
                                 <ul className="divide-y divide-slate-100 rounded-md border border-slate-100">
-                                  {poste.plans_roulement.map((plan) => (
-                                    <li
-                                      key={plan.affectation_id}
-                                      className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-3 py-2 text-xs"
-                                    >
-                                      <div className="min-w-0">
-                                        <span className="font-medium text-slate-900">
-                                          {plan.nom}
-                                        </span>{" "}
-                                        <span className="text-slate-500">
-                                          ({plan.type === "quart" ? "Quart" : "Journée"} ·{" "}
-                                          {plan.duree_semaines} sem.)
-                                        </span>
-                                        <div className="text-[11px] text-slate-500">
-                                          {plan.date_debut} → {plan.date_fin ?? "en cours"}
+                                  {poste.plans_roulement.map((plan) => {
+                                    const badge = getAssignmentStatusBadge(plan, today);
+                                    const isEditingThis =
+                                      editingPlanAssignment?.affectation_id ===
+                                      plan.affectation_id;
+                                    return (
+                                      <li
+                                        key={plan.affectation_id}
+                                        className="px-3 py-2 text-xs space-y-2"
+                                      >
+                                        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                                          <div className="min-w-0">
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                              <span className="font-medium text-slate-900">
+                                                {plan.nom}
+                                              </span>
+                                              <span className="text-slate-500">
+                                                ({plan.duree_semaines} sem.)
+                                              </span>
+                                              {badge && (
+                                                <span
+                                                  className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium ring-1 ring-inset ${badge.className}`}
+                                                >
+                                                  {badge.label}
+                                                </span>
+                                              )}
+                                            </div>
+                                            <div className="text-[11px] text-slate-500">
+                                              {plan.date_debut} → {plan.date_fin ?? "en cours"}
+                                            </div>
+                                          </div>
+                                          <div className="flex items-center gap-1.5 self-start sm:self-center">
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setEditingPlanAssignment({
+                                                  affectation_id: plan.affectation_id,
+                                                  date_debut: plan.date_debut,
+                                                  date_fin: plan.date_fin ?? "",
+                                                })
+                                              }
+                                              disabled={compositionBusy}
+                                              className="h-8 rounded border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                                            >
+                                              Modifier
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                void handleRemovePlanAssignment(plan.affectation_id)
+                                              }
+                                              disabled={compositionBusy}
+                                              className="h-8 rounded border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                                            >
+                                              Retirer
+                                            </button>
+                                          </div>
                                         </div>
-                                      </div>
-                                      <div className="flex items-center gap-1.5 self-start sm:self-center">
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            void handleClosePlanAssignment(
-                                              plan.affectation_id,
-                                              plan.date_debut,
-                                            )
-                                          }
-                                          disabled={compositionBusy}
-                                          className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-800 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
-                                        >
-                                          Clôturer
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            void handleRemovePlanAssignment(plan.affectation_id)
-                                          }
-                                          disabled={compositionBusy}
-                                          className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-                                        >
-                                          Retirer
-                                        </button>
-                                      </div>
-                                    </li>
-                                  ))}
+
+                                        {isEditingThis && editingPlanAssignment && (
+                                          <form
+                                            onSubmit={(event) =>
+                                              void handleSavePlanAssignment(event)
+                                            }
+                                            className="flex flex-wrap items-end gap-2 rounded border border-slate-200 bg-slate-50 p-2"
+                                          >
+                                            <div>
+                                              <label
+                                                htmlFor={`edit-plan-debut-${plan.affectation_id}`}
+                                                className="block text-[10px] font-medium text-slate-600 mb-0.5"
+                                              >
+                                                Début
+                                              </label>
+                                              <input
+                                                id={`edit-plan-debut-${plan.affectation_id}`}
+                                                type="date"
+                                                required
+                                                value={editingPlanAssignment.date_debut}
+                                                onChange={(event) =>
+                                                  setEditingPlanAssignment((prev) =>
+                                                    prev
+                                                      ? { ...prev, date_debut: event.target.value }
+                                                      : null,
+                                                  )
+                                                }
+                                                disabled={compositionBusy}
+                                                className="h-8 rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                                              />
+                                            </div>
+                                            <div>
+                                              <label
+                                                htmlFor={`edit-plan-fin-${plan.affectation_id}`}
+                                                className="block text-[10px] font-medium text-slate-600 mb-0.5"
+                                              >
+                                                Fin (opt.)
+                                              </label>
+                                              <input
+                                                id={`edit-plan-fin-${plan.affectation_id}`}
+                                                type="date"
+                                                value={editingPlanAssignment.date_fin}
+                                                onChange={(event) =>
+                                                  setEditingPlanAssignment((prev) =>
+                                                    prev
+                                                      ? { ...prev, date_fin: event.target.value }
+                                                      : null,
+                                                  )
+                                                }
+                                                disabled={compositionBusy}
+                                                className="h-8 rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                                              />
+                                            </div>
+                                            <button
+                                              type="submit"
+                                              disabled={compositionBusy}
+                                              className="h-8 rounded bg-blue-600 px-3 text-[11px] font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                                            >
+                                              Enregistrer
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => setEditingPlanAssignment(null)}
+                                              disabled={compositionBusy}
+                                              className="h-8 rounded border border-slate-300 bg-white px-3 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                                            >
+                                              Annuler
+                                            </button>
+                                          </form>
+                                        )}
+                                      </li>
+                                    );
+                                  })}
                                 </ul>
                               )}
 
@@ -1754,7 +2287,7 @@ export default function EquipesPage() {
                                       })
                                     }
                                     disabled={compositionBusy}
-                                    className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                                    className="h-8 w-full rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
                                   >
                                     <option value="">Choisir un plan...</option>
                                     {allPlans.map((plan) => (
@@ -1783,7 +2316,7 @@ export default function EquipesPage() {
                                       })
                                     }
                                     disabled={compositionBusy}
-                                    className="rounded border border-slate-300 px-2 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                                    className="h-8 rounded border border-slate-300 px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
                                   />
                                 </div>
 
@@ -1804,14 +2337,14 @@ export default function EquipesPage() {
                                       })
                                     }
                                     disabled={compositionBusy}
-                                    className="rounded border border-slate-300 px-2 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                                    className="h-8 rounded border border-slate-300 px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
                                   />
                                 </div>
 
                                 <button
                                   type="submit"
                                   disabled={compositionBusy || !planState.plan_roulement_id}
-                                  className="inline-flex items-center justify-center gap-1 rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
+                                  className="h-8 inline-flex items-center justify-center gap-1 rounded bg-slate-900 px-3 text-xs font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
                                 >
                                   <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                                   <span>Associer</span>
@@ -1824,29 +2357,124 @@ export default function EquipesPage() {
                                     Historique ({poste.plans_roulement_historique.length})
                                   </p>
                                   <ul className="divide-y divide-slate-200/70">
-                                    {poste.plans_roulement_historique.map((plan) => (
-                                      <li
-                                        key={plan.affectation_id}
-                                        className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 py-1.5 text-[11px] text-slate-500"
-                                      >
-                                        <span>
-                                          <span className="font-medium text-slate-600">
-                                            {plan.nom}
-                                          </span>{" "}
-                                          — du {plan.date_debut} au {plan.date_fin ?? "—"}
-                                        </span>
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            void handleRemovePlanAssignment(plan.affectation_id)
-                                          }
-                                          disabled={compositionBusy}
-                                          className="self-start sm:self-center rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-500 hover:bg-red-50 hover:text-red-700 hover:border-red-200 disabled:cursor-not-allowed disabled:opacity-50"
+                                    {poste.plans_roulement_historique.map((plan) => {
+                                      const isEditingThis =
+                                        editingPlanAssignment?.affectation_id ===
+                                        plan.affectation_id;
+                                      return (
+                                        <li
+                                          key={plan.affectation_id}
+                                          className="py-1.5 text-[11px] text-slate-500 space-y-2"
                                         >
-                                          Supprimer
-                                        </button>
-                                      </li>
-                                    ))}
+                                          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
+                                            <span>
+                                              <span className="font-medium text-slate-600">
+                                                {plan.nom}
+                                              </span>{" "}
+                                              — du {plan.date_debut} au {plan.date_fin ?? "—"}
+                                            </span>
+                                            <div className="flex items-center gap-1.5 self-start sm:self-center">
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  setEditingPlanAssignment({
+                                                    affectation_id: plan.affectation_id,
+                                                    date_debut: plan.date_debut,
+                                                    date_fin: plan.date_fin ?? "",
+                                                  })
+                                                }
+                                                disabled={compositionBusy}
+                                                className="h-8 rounded border border-slate-300 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                                              >
+                                                Modifier
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  void handleRemovePlanAssignment(
+                                                    plan.affectation_id,
+                                                  )
+                                                }
+                                                disabled={compositionBusy}
+                                                className="h-8 rounded border border-slate-200 bg-white px-2.5 text-[11px] font-medium text-slate-500 hover:bg-red-50 hover:text-red-700 hover:border-red-200 disabled:cursor-not-allowed disabled:opacity-50"
+                                              >
+                                                Supprimer
+                                              </button>
+                                            </div>
+                                          </div>
+
+                                          {isEditingThis && editingPlanAssignment && (
+                                            <form
+                                              onSubmit={(event) =>
+                                                void handleSavePlanAssignment(event)
+                                              }
+                                              className="flex flex-wrap items-end gap-2 rounded border border-slate-200 bg-white p-2"
+                                            >
+                                              <div>
+                                                <label
+                                                  htmlFor={`edit-plan-debut-${plan.affectation_id}`}
+                                                  className="block text-[10px] font-medium text-slate-600 mb-0.5"
+                                                >
+                                                  Début
+                                                </label>
+                                                <input
+                                                  id={`edit-plan-debut-${plan.affectation_id}`}
+                                                  type="date"
+                                                  required
+                                                  value={editingPlanAssignment.date_debut}
+                                                  onChange={(event) =>
+                                                    setEditingPlanAssignment((prev) =>
+                                                      prev
+                                                        ? { ...prev, date_debut: event.target.value }
+                                                        : null,
+                                                    )
+                                                  }
+                                                  disabled={compositionBusy}
+                                                  className="h-8 rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                                                />
+                                              </div>
+                                              <div>
+                                                <label
+                                                  htmlFor={`edit-plan-fin-${plan.affectation_id}`}
+                                                  className="block text-[10px] font-medium text-slate-600 mb-0.5"
+                                                >
+                                                  Fin (opt.)
+                                                </label>
+                                                <input
+                                                  id={`edit-plan-fin-${plan.affectation_id}`}
+                                                  type="date"
+                                                  value={editingPlanAssignment.date_fin}
+                                                  onChange={(event) =>
+                                                    setEditingPlanAssignment((prev) =>
+                                                      prev
+                                                        ? { ...prev, date_fin: event.target.value }
+                                                        : null,
+                                                    )
+                                                  }
+                                                  disabled={compositionBusy}
+                                                  className="h-8 rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                                                />
+                                              </div>
+                                              <button
+                                                type="submit"
+                                                disabled={compositionBusy}
+                                                className="h-8 rounded bg-blue-600 px-3 text-[11px] font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                                              >
+                                                Enregistrer
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => setEditingPlanAssignment(null)}
+                                                disabled={compositionBusy}
+                                                className="h-8 rounded border border-slate-300 bg-white px-3 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                                              >
+                                                Annuler
+                                              </button>
+                                            </form>
+                                          )}
+                                        </li>
+                                      );
+                                    })}
                                   </ul>
                                 </div>
                               )}
@@ -1866,8 +2494,8 @@ export default function EquipesPage() {
                                       className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs text-slate-700"
                                     >
                                       <span className="font-medium">{jf.nom}</span>
-                                      <span className="font-mono text-[10px] text-slate-500">
-                                        {jf.date}
+                                      <span className="text-[10px] text-slate-500">
+                                        {formatJourFerieDate(jf)}
                                       </span>
                                       <button
                                         type="button"
@@ -1908,18 +2536,31 @@ export default function EquipesPage() {
                                     }
                                     disabled={compositionBusy || availableJfs.length === 0}
                                     aria-label={`Associer un jour férié au poste ${poste.code}`}
-                                    className="flex-1 rounded border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                                    className="h-8 flex-1 rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
                                   >
                                     <option value="">
                                       {availableJfs.length === 0
                                         ? "Tous les jours fériés sont déjà associés"
                                         : "+ Associer un jour férié..."}
                                     </option>
-                                    {availableJfs.map((jf) => (
-                                      <option key={jf.id} value={jf.id}>
-                                        {jf.nom} ({jf.date})
-                                      </option>
-                                    ))}
+                                    {availableAnnualJfs.length > 0 && (
+                                      <optgroup label="Jours fériés fixes annuels">
+                                        {availableAnnualJfs.map((jf) => (
+                                          <option key={jf.id} value={jf.id}>
+                                            {jf.nom} ({formatJourFerieDate(jf)})
+                                          </option>
+                                        ))}
+                                      </optgroup>
+                                    )}
+                                    {availableSpecificJfs.length > 0 && (
+                                      <optgroup label="Jours fériés spécifiques">
+                                        {availableSpecificJfs.map((jf) => (
+                                          <option key={jf.id} value={jf.id}>
+                                            {jf.nom} ({formatJourFerieDate(jf)})
+                                          </option>
+                                        ))}
+                                      </optgroup>
+                                    )}
                                   </select>
                                   <button
                                     type="button"
@@ -1927,7 +2568,7 @@ export default function EquipesPage() {
                                     disabled={
                                       compositionBusy || !selectedJourFerieByPoste[poste.poste_id]
                                     }
-                                    className="inline-flex items-center justify-center gap-1 rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
+                                    className="h-8 inline-flex items-center justify-center gap-1 rounded border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
                                   >
                                     <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                                     <span>Associer</span>

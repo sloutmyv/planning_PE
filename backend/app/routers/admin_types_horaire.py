@@ -171,7 +171,7 @@ async def delete_type_horaire(
         can_close=False,
         links=[
             build_link_group(
-                "plans_journalier", "Plans journaliers", pj_rows, pj_count
+                "plans_journalier", "Roulements journaliers", pj_rows, pj_count
             )
         ],
         detail="Impossible de supprimer ce type d'horaire car il est référencé par d'autres enregistrements",

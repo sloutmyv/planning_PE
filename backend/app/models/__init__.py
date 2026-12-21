@@ -5,7 +5,7 @@ from app.models.departement import Departement
 from app.models.equipe_poste import EquipePoste
 from app.models.equipe_poste_jour_ferie import EquipePosteJourFerie
 from app.models.jour_ferie import JourFerie, TypeJourFerie
-from app.models.plan_roulement import PlanRoulement, TypePlanRoulement
+from app.models.plan_roulement import PlanRoulement
 from app.models.plan_roulement_journalier import PlanRoulementJournalier
 from app.models.poste import Poste
 from app.models.service import Service
@@ -37,7 +37,6 @@ __all__ = [
     "Team",
     "TypeAgent",
     "TypeJourFerie",
-    "TypePlanRoulement",
     "User",
     "UserRole",
     "UserStatut",

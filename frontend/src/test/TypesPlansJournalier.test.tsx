@@ -148,7 +148,7 @@ describe("Planning PE — CRUD Types horaire et Plans journalier", () => {
     });
   });
 
-  it("ouvre la modal « Nouveau plan journalier » avec défauts 07:00/19:00, filtre les types roulement et accepte un quart de nuit 19:00 → 07:00", async () => {
+  it("ouvre la modal « Nouveau roulement journalier » avec défauts 07:00/19:00, filtre les types roulement et accepte un quart de nuit 19:00 → 07:00", async () => {
     const services: Service[] = [
       {
         id: 1,
@@ -254,16 +254,18 @@ describe("Planning PE — CRUD Types horaire et Plans journalier", () => {
     const user = userEvent.setup();
     renderWithRouter("/admin/plans-journalier");
 
-    expect(await screen.findByRole("heading", { name: "Plans journalier" })).toBeInTheDocument();
-    expect(await screen.findByText("Aucun plan journalier trouvé.")).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: "Roulements journaliers" }),
+    ).toBeInTheDocument();
+    expect(await screen.findByText("Aucun roulement journalier trouvé.")).toBeInTheDocument();
 
     await waitFor(() => {
       expect(screen.getByRole("option", { name: /Centrale Nouméa \(NOU\)/i })).toBeInTheDocument();
     });
 
-    await user.click(screen.getByRole("button", { name: /Nouveau plan journalier/i }));
+    await user.click(screen.getByRole("button", { name: /Nouveau roulement journalier/i }));
 
-    const dialog = await screen.findByRole("dialog", { name: /Nouveau plan journalier/i });
+    const dialog = await screen.findByRole("dialog", { name: /Nouveau roulement journalier/i });
 
     const debutInput = within(dialog).getByLabelText(/Heure début/i) as HTMLInputElement;
     const finInput = within(dialog).getByLabelText(/Heure fin/i) as HTMLInputElement;

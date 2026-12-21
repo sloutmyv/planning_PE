@@ -175,7 +175,7 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
     await user.click(within(dialog).getByRole("button", { name: "Créer" }));
 
     expect(await screen.findByText("Équipe Quart A")).toBeInTheDocument();
-    expect(screen.getByText("2 poste(s) · 4 agent(s)")).toBeInTheDocument();
+    expect(screen.queryByRole("columnheader", { name: "Postes / Agents" })).not.toBeInTheDocument();
     expect(screen.getByText("Jean Dupont")).toBeInTheDocument();
 
     await waitFor(() => {
@@ -201,7 +201,7 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
     });
   });
 
-  it("ouvre la modale Composition et affiche les postes, ordre, agents actifs, historique, plan de roulement et jour férié", async () => {
+  it("ouvre le dropdown d'équipe, la modale Composition et permet Modifier inline des affectations actives et historiques", async () => {
     const team: Team = {
       id: 21,
       code: "EQ-A",
@@ -261,7 +261,6 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
               affectation_id: 700,
               plan_roulement_id: 15,
               nom: "Cycle Quart 3x8",
-              type: "quart",
               duree_semaines: 3,
               date_debut: "2026-01-01",
               date_fin: null,
@@ -273,7 +272,9 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
             {
               id: 80,
               nom: "Jour de l'An",
-              date: "2026-01-01",
+              jour: 1,
+              mois: 1,
+              date: null,
               type: "date_annuel",
               service_id: null,
               service_nom: null,
@@ -341,7 +342,7 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
       },
     ];
 
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
       const method = init?.method ?? "GET";
 
@@ -377,6 +378,12 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
       }
       if (url.endsWith("/api/v1/admin/equipes/21/composition") && method === "GET") {
         return jsonResponse(composition, 200);
+      }
+      if (url.endsWith("/api/v1/admin/equipes/21/affectations/500") && method === "PUT") {
+        return jsonResponse({}, 200);
+      }
+      if (url.endsWith("/api/v1/admin/equipes/21/affectations/499") && method === "PUT") {
+        return jsonResponse({}, 200);
       }
       if (url.startsWith("/api/v1/admin/postes")) {
         return jsonResponse(
@@ -414,7 +421,17 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
     const user = userEvent.setup();
     renderWithRouter("/admin/equipes");
 
-    expect(await screen.findByText("1 poste(s) · 1 agent(s)")).toBeInTheDocument();
+    expect(await screen.findByText("Équipe Quart A")).toBeInTheDocument();
+    expect(screen.queryByRole("columnheader", { name: "Postes / Agents" })).not.toBeInTheDocument();
+
+    // Ouvrir le dropdown chevron
+    await user.click(
+      screen.getByRole("button", { name: /Afficher le détail de l'équipe Équipe Quart A/i }),
+    );
+    expect(await screen.findByText(/CDE — Chef de quart/i)).toBeInTheDocument();
+    expect(screen.getByText("Jean Dupont")).toBeInTheDocument();
+    expect(screen.getByText("Cycle Quart 3x8")).toBeInTheDocument();
+
     await user.click(screen.getByRole("button", { name: /Composition/i }));
 
     const dialog = await screen.findByRole("dialog", {
@@ -427,10 +444,48 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
     expect(within(dialog).getByText(/Claire Moreau/i)).toBeInTheDocument();
     expect(within(dialog).getByText("Cycle Quart 3x8")).toBeInTheDocument();
     expect(within(dialog).getByText("Jour de l'An")).toBeInTheDocument();
+    expect(within(dialog).getByText("1er janvier")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Clôturer" })).not.toBeInTheDocument();
     expect(
       within(dialog).getByText(/Agents rattachés à l'équipe sans poste affecté/i),
     ).toBeInTheDocument();
     expect(within(dialog).getByText(/Paul Leroy/i)).toBeInTheDocument();
+
+    // Bouton Modifier inline sur affectation active
+    const activeRow = within(dialog).getByText("Jean Dupont").closest("li") as HTMLElement;
+    await user.click(within(activeRow).getByRole("button", { name: "Modifier" }));
+    await user.click(within(activeRow).getByRole("button", { name: "Enregistrer" }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/v1/admin/equipes/21/affectations/500",
+        expect.objectContaining({
+          method: "PUT",
+          body: JSON.stringify({
+            date_debut: "2026-01-01",
+            date_fin: null,
+          }),
+        }),
+      );
+    });
+
+    // Bouton Modifier inline sur affectation historique
+    const historyRow = within(dialog).getByText(/Claire Moreau/i).closest("li") as HTMLElement;
+    await user.click(within(historyRow).getByRole("button", { name: "Modifier" }));
+    await user.click(within(historyRow).getByRole("button", { name: "Enregistrer" }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/v1/admin/equipes/21/affectations/499",
+        expect.objectContaining({
+          method: "PUT",
+          body: JSON.stringify({
+            date_debut: "2025-01-01",
+            date_fin: "2025-12-31",
+          }),
+        }),
+      );
+    });
   });
 
   it("affiche la fenêtre d'avertissement 409 CONFLICT_IN_USE avec les liaisons et boutons Clôturer / Détacher", async () => {

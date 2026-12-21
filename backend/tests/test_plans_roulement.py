@@ -128,14 +128,13 @@ async def test_plans_roulement_crud_cycles_and_52_weeks(
     pj_jour = refs["pj_s1_jour"]
     pj_nuit = refs["pj_s1_nuit"]
 
-    # Cycle 1 semaine (type journee)
+    # Cycle 1 semaine avec multi-créneaux sur un même jour et sans champ type
     c1 = await api_client.post(
         "/api/v1/admin/plans-roulement",
         headers=admin_auth_headers,
         json={
             "nom": " Semaine standard ",
             "description": "",
-            "type": "journee",
             "temps_pause": 45,
             "duree_semaines": 1,
             "service_id": s1["id"],
@@ -143,9 +142,12 @@ async def test_plans_roulement_crud_cycles_and_52_weeks(
                 {
                     "semaine": 1,
                     "jours": [
-                        {"jour": 1, "plan_journalier_id": pj_jour["id"]},
-                        {"jour": 2, "plan_journalier_id": pj_jour["id"]},
-                        {"jour": 6, "plan_journalier_id": None},
+                        {
+                            "jour": 1,
+                            "plan_journalier_ids": [pj_jour["id"], pj_nuit["id"]],
+                        },
+                        {"jour": 2, "plan_journalier_ids": [pj_jour["id"]]},
+                        {"jour": 6, "plan_journalier_ids": []},
                     ],
                 }
             ],
@@ -155,21 +157,24 @@ async def test_plans_roulement_crud_cycles_and_52_weeks(
     p1 = c1.json()
     assert p1["nom"] == "Semaine standard"
     assert p1["description"] is None
-    assert p1["type"] == "journee"
+    assert "type" not in p1
     assert p1["temps_pause"] == 45
     assert p1["duree_semaines"] == 1
     assert p1["service_nom"] == "Doniambo"
     assert len(p1["sequence"]) == 1
-    assert p1["sequence"][0]["jours"][2]["plan_journalier_id"] is None
+    assert p1["sequence"][0]["jours"][0]["plan_journalier_ids"] == [
+        pj_jour["id"],
+        pj_nuit["id"],
+    ]
+    assert p1["sequence"][0]["jours"][2]["plan_journalier_ids"] == []
 
-    # Cycle 4 semaines (type quart)
+    # Cycle 4 semaines + compatibilité legacy plan_journalier_id en entrée
     c4 = await api_client.post(
         "/api/v1/admin/plans-roulement",
         headers=admin_auth_headers,
         json={
             "nom": "Quart 4x8",
             "description": "Roulement continu 4 semaines",
-            "type": "quart",
             "temps_pause": 30,
             "duree_semaines": 4,
             "service_id": s1["id"],
@@ -180,7 +185,10 @@ async def test_plans_roulement_crud_cycles_and_52_weeks(
                 },
                 {
                     "semaine": 4,
-                    "jours": [{"jour": 7, "plan_journalier_id": pj_nuit["id"]}],
+                    "jours": [
+                        {"jour": 6, "plan_journalier_id": None},
+                        {"jour": 7, "plan_journalier_ids": [pj_nuit["id"]]},
+                    ],
                 },
             ],
         },
@@ -188,7 +196,9 @@ async def test_plans_roulement_crud_cycles_and_52_weeks(
     assert c4.status_code == 201
     p4 = c4.json()
     assert p4["duree_semaines"] == 4
-    assert p4["type"] == "quart"
+    assert "type" not in p4
+    assert p4["sequence"][0]["jours"][0]["plan_journalier_ids"] == [pj_jour["id"]]
+    assert p4["sequence"][1]["jours"][0]["plan_journalier_ids"] == []
 
     # Cycle 52 semaines accepté
     c52 = await api_client.post(
@@ -196,14 +206,13 @@ async def test_plans_roulement_crud_cycles_and_52_weeks(
         headers=admin_auth_headers,
         json={
             "nom": "Annuel 52",
-            "type": "journee",
             "temps_pause": 0,
             "duree_semaines": 52,
             "service_id": s1["id"],
             "sequence": [
                 {
                     "semaine": 52,
-                    "jours": [{"jour": 5, "plan_journalier_id": pj_jour["id"]}],
+                    "jours": [{"jour": 5, "plan_journalier_ids": [pj_jour["id"]]}],
                 }
             ],
         },
@@ -218,6 +227,7 @@ async def test_plans_roulement_crud_cycles_and_52_weeks(
     )
     assert get_resp.status_code == 200
     assert get_resp.json()["nom"] == "Quart 4x8"
+    assert "type" not in get_resp.json()
 
     get_404 = await api_client.get(
         "/api/v1/admin/plans-roulement/999999",
@@ -248,7 +258,6 @@ async def test_plans_roulement_crud_cycles_and_52_weeks(
         headers=admin_auth_headers,
         json={
             "nom": "Quart 4x8",
-            "type": "quart",
             "duree_semaines": 4,
             "service_id": s2["id"],
             "sequence": [],
@@ -262,7 +271,6 @@ async def test_plans_roulement_crud_cycles_and_52_weeks(
         headers=admin_auth_headers,
         json={
             "nom": "Quart 4x8",
-            "type": "quart",
             "duree_semaines": 4,
             "service_id": s1["id"],
             "sequence": [],
@@ -281,6 +289,7 @@ async def test_plans_roulement_crud_cycles_and_52_weeks(
     assert body["total"] == 4
     assert body["pages"] == 2
     assert len(body["items"]) == 2
+    assert "type" not in body["items"][0]
 
     by_service = await api_client.get(
         f"/api/v1/admin/plans-roulement?service_id={s2['id']}",
@@ -289,13 +298,6 @@ async def test_plans_roulement_crud_cycles_and_52_weeks(
     assert by_service.status_code == 200
     assert by_service.json()["total"] == 1
     assert by_service.json()["items"][0]["service_nom"] == "Prony"
-
-    by_type = await api_client.get(
-        "/api/v1/admin/plans-roulement?type=quart",
-        headers=admin_auth_headers,
-    )
-    assert by_type.status_code == 200
-    assert by_type.json()["total"] == 2
 
     by_search = await api_client.get(
         "/api/v1/admin/plans-roulement?search=annuel",
@@ -384,14 +386,40 @@ async def test_plans_roulement_validation_errors(
                 {
                     "semaine": 1,
                     "jours": [
-                        {"jour": 1, "plan_journalier_id": pj_s1_jour["id"]},
-                        {"jour": 1, "plan_journalier_id": None},
+                        {"jour": 1, "plan_journalier_ids": [pj_s1_jour["id"]]},
+                        {"jour": 1, "plan_journalier_ids": []},
                     ],
                 }
             ],
         },
     )
     assert dup_day.status_code == 422
+
+    # Doublon de roulement journalier sur le même jour -> 422
+    dup_pj_same_day = await api_client.post(
+        "/api/v1/admin/plans-roulement",
+        headers=admin_auth_headers,
+        json={
+            "nom": "Doublon PJ même jour",
+            "duree_semaines": 1,
+            "service_id": s1["id"],
+            "sequence": [
+                {
+                    "semaine": 1,
+                    "jours": [
+                        {
+                            "jour": 1,
+                            "plan_journalier_ids": [
+                                pj_s1_jour["id"],
+                                pj_s1_jour["id"],
+                            ],
+                        },
+                    ],
+                }
+            ],
+        },
+    )
+    assert dup_pj_same_day.status_code == 422
 
     # plan_journalier_id inexistant -> 404 PLAN_JOURNALIER_NOT_FOUND
     missing_pj = await api_client.post(
@@ -404,7 +432,7 @@ async def test_plans_roulement_validation_errors(
             "sequence": [
                 {
                     "semaine": 1,
-                    "jours": [{"jour": 1, "plan_journalier_id": 999999}],
+                    "jours": [{"jour": 1, "plan_journalier_ids": [999999]}],
                 }
             ],
         },
@@ -423,7 +451,7 @@ async def test_plans_roulement_validation_errors(
             "sequence": [
                 {
                     "semaine": 1,
-                    "jours": [{"jour": 1, "plan_journalier_id": pj_s1_cp["id"]}],
+                    "jours": [{"jour": 1, "plan_journalier_ids": [pj_s1_cp["id"]]}],
                 }
             ],
         },
@@ -442,7 +470,7 @@ async def test_plans_roulement_validation_errors(
             "sequence": [
                 {
                     "semaine": 1,
-                    "jours": [{"jour": 1, "plan_journalier_id": pj_s2_jour["id"]}],
+                    "jours": [{"jour": 1, "plan_journalier_ids": [pj_s2_jour["id"]]}],
                 }
             ],
         },
@@ -462,7 +490,9 @@ async def test_plans_roulement_validation_errors(
                 "sequence": [
                     {
                         "semaine": 3,
-                        "jours": [{"jour": 1, "plan_journalier_id": pj_s1_jour["id"]}],
+                        "jours": [
+                            {"jour": 1, "plan_journalier_ids": [pj_s1_jour["id"]]}
+                        ],
                     }
                 ],
             },
@@ -495,6 +525,7 @@ async def test_delete_plan_journalier_protected_by_plan_roulement(
     refs = await _seed_refs(api_client, admin_auth_headers)
     s1 = refs["service1"]
     pj_jour = refs["pj_s1_jour"]
+    pj_nuit = refs["pj_s1_nuit"]
 
     roulement = (
         await api_client.post(
@@ -507,20 +538,32 @@ async def test_delete_plan_journalier_protected_by_plan_roulement(
                 "sequence": [
                     {
                         "semaine": 1,
-                        "jours": [{"jour": 1, "plan_journalier_id": pj_jour["id"]}],
+                        "jours": [
+                            {
+                                "jour": 1,
+                                "plan_journalier_ids": [pj_jour["id"], pj_nuit["id"]],
+                            }
+                        ],
                     }
                 ],
             },
         )
     ).json()
 
-    # Suppression du plan journalier référencé -> 409 CONFLICT_IN_USE
+    # Suppression du roulement journalier référencé dans plan_journalier_ids -> 409 CONFLICT_IN_USE
     del_blocked = await api_client.delete(
         f"/api/v1/admin/plans-journalier/{pj_jour['id']}",
         headers=admin_auth_headers,
     )
     assert del_blocked.status_code == 409
     assert del_blocked.json()["code"] == "CONFLICT_IN_USE"
+
+    del_blocked_nuit = await api_client.delete(
+        f"/api/v1/admin/plans-journalier/{pj_nuit['id']}",
+        headers=admin_auth_headers,
+    )
+    assert del_blocked_nuit.status_code == 409
+    assert del_blocked_nuit.json()["code"] == "CONFLICT_IN_USE"
 
     # Suppression du plan de roulement, puis suppression du plan journalier -> 204
     del_r = await api_client.delete(
@@ -642,6 +685,7 @@ async def test_affectation_plan_poste_lifecycle_validation_and_protection(
     )
     assert cur_aff.status_code == 201
     assert cur_aff.json()["active"] is True
+    assert "type" not in cur_aff.json()
     cur_id = cur_aff.json()["affectation_id"]
 
     # Chevauchement -> 409 CONFLICT_OVERLAP
@@ -675,8 +719,10 @@ async def test_affectation_plan_poste_lifecycle_validation_and_protection(
     p_comp = comp["postes"][0]
     assert len(p_comp["plans_roulement"]) == 1
     assert p_comp["plans_roulement"][0]["plan_roulement_id"] == pr_s1_b["id"]
+    assert "type" not in p_comp["plans_roulement"][0]
     assert len(p_comp["plans_roulement_historique"]) == 1
     assert p_comp["plans_roulement_historique"][0]["plan_roulement_id"] == pr_s1["id"]
+    assert "type" not in p_comp["plans_roulement_historique"][0]
 
     # Suppression plan roulement protégée -> 409 CONFLICT_IN_USE
     del_blocked = await api_client.delete(

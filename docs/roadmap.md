@@ -245,16 +245,24 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Objectif** : Renommer les « Roulements journaliers », simplifier `PlanRoulement` pour l'exploitation 24h/24, séparer les jours fériés en 2 catégories strictes et harmoniser l'UX d'administration.
 
 **Livrables** :
-- [ ] Renommage fonctionnel « Plans journalier(s) » → **« Roulements journaliers » / « Roulement journalier »** dans les libellés UI, guides et docs (routes techniques `/admin/plans-journalier` et `/api/v1/admin/plans-journalier` conservées)
-- [ ] `PlanRoulement` sans champ `type` (`journee`/`quart`) ni filtre `type` ; `sequence` multi-créneaux 24h/24 (`plan_journalier_ids`, 0..N sans doublon par jour) + compatibilité legacy en entrée (`plan_journalier_id` converti en `plan_journalier_ids`)
-- [ ] `JourFerie` en 2 catégories distinctes :
+- [x] Renommage fonctionnel « Plans journalier(s) » → **« Roulements journaliers » / « Roulement journalier »** dans les libellés UI, guides et docs (routes techniques `/admin/plans-journalier` et `/api/v1/admin/plans-journalier` conservées)
+- [x] `PlanRoulement` sans champ `type` (`journee`/`quart`) ni filtre `type` ; `sequence` multi-créneaux 24h/24 (`plan_journalier_ids`, 0..N sans doublon par jour) + compatibilité legacy en entrée (`plan_journalier_id` converti en `plan_journalier_ids`)
+- [x] `JourFerie` en 2 catégories distinctes :
   - `date_annuel` (`jour: 1..31`, `mois: 1..12`, `date: null`, validation calendaire sur année bissextile 2024 : `29/02` autorisé, `30/02`, `31/02`, `31/04` rejetés en `422`)
   - `chome_specifique` (`date: YYYY-MM-DD`, `jour: null`, `mois: null`)
   - 2 sections visuelles distinctes sur `/admin/jours-feries`, affichage formaté (`14 juillet` vs `06/04/2026`) dans la composition d'équipe, tri API dédié
-- [ ] `/admin/equipes` : retrait de la colonne `Postes / Agents` ; ligne dépliable (chevron) affichant les postes (`ordre ASC`), leurs agents en cours (`active = true`) et leur plan de roulement en cours (`active = true`)
-- [ ] Modale `Composition` d'équipe : bouton **`Modifier`** (édition inline de `date_debut`/`date_fin`, vider `date_fin` rouvre une affectation clôturée) à la place de `Clôturer` sur les affectations actives ET historiques ; badges d'état (`En cours`, `Se termine aujourd'hui`, `Jusqu'au YYYY-MM-DD`, `À venir`)
-- [ ] `/admin/agents` : colonne `Rattachement` sur 2 lignes (ligne 1 : Service ; ligne 2 : `Département · Équipe`, sans troncature)
-- [ ] Harmonisation hauteur `<input>` et `<select>` (`40px` / `h-10` en base dans `index.css`, `h-8` sur les barres inline compactes)
+- [x] `/admin/equipes` : retrait de la colonne `Postes / Agents` ; ligne dépliable (chevron) affichant les postes (`ordre ASC`), leurs agents en cours (`active = true`) et leur plan de roulement en cours (`active = true`)
+- [x] Modale `Composition` d'équipe : bouton **`Modifier`** (édition inline de `date_debut`/`date_fin`, vider `date_fin` rouvre une affectation clôturée) à la place de `Clôturer` sur les affectations actives ET historiques ; badges d'état (`En cours`, `Se termine aujourd'hui`, `Jusqu'au YYYY-MM-DD`, `À venir`)
+- [x] `/admin/agents` : colonne `Rattachement` sur 2 lignes (ligne 1 : Service ; ligne 2 : `Département · Équipe`, sans troncature)
+- [x] Harmonisation hauteur `<input>` et `<select>` (`40px` / `h-10` en base dans `index.css`, `h-8` sur les barres inline compactes)
+
+**Validation (2026-12-21)** :
+- Build Docker `planning-pe:dev` : OK
+- Vitest (`frontend-test`) : 7 fichiers / 18 tests passés
+- Alembic `0006_plans_multi_jf_categories` : roundtrip `0001→…→0006→0005→0006` OK sur `planning_pe_test`, migration appliquée sur `planning_pe`
+- Pytest (`planning_pe_test`, Redis `/1`) : 63/63 passés (5 warnings préexistants)
+- Smoke checks live (`:8080`) : health OK, 33 postes / 62 agents / 28 shift types intacts, `plans_roulement` sans clé `type`
+- Correction `.gitignore` (`lib/` → `/lib/`, `lib64/` → `/lib64/`) afin de versionner `frontend/src/lib/{api.ts,adminApi.ts,holidays.ts}`
 
 **Critères d'acceptation** :
 - Tous les libellés utilisateurs affichent « Roulements journaliers » / « Roulement journalier » tout en conservant les routes `/admin/plans-journalier` et `/api/v1/admin/plans-journalier`
@@ -560,7 +568,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 2 | 2.5 Plans R | Validé | 2026-12-21 | 2026-12-21 | 30b143c |
 | 2 | 2.6 Raffinements ref | Validé | 2026-12-21 | 2026-12-21 | 99c5830 |
 | 2 | 2.7 Multi-services, ordre & composition | Validé | 2026-12-21 | 2026-12-21 | 97df345 |
-| 2 | 2.8 Roulements 24h/24, JF 2 cat & UX admin | En cours | 2026-12-21 | — | — |
+| 2 | 2.8 Roulements 24h/24, JF 2 cat & UX admin | Validé | 2026-12-21 | 2026-12-21 | — |
 | 3 | 3.1 Affectations | À faire | — | — | — |
 | 3 | 3.2 Génération | À faire | — | — | — |
 | 3 | 3.3 Régénération | À faire | — | — | — |

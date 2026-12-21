@@ -129,7 +129,7 @@ export default function PlansJournalierPage() {
       setTotal(response.total);
       setPages(Math.max(response.pages, 1));
     } catch (err) {
-      setError(getErrorMessage(err, "Impossible de charger la liste des plans journalier."));
+      setError(getErrorMessage(err, "Impossible de charger la liste des roulements journaliers."));
     } finally {
       setLoading(false);
     }
@@ -300,7 +300,7 @@ export default function PlansJournalierPage() {
       if (ctx) {
         setBlockedContext(ctx);
       }
-      setDeleteError(getErrorMessage(err, "Impossible de supprimer ce plan journalier."));
+      setDeleteError(getErrorMessage(err, "Impossible de supprimer ce roulement journalier."));
     } finally {
       setIsDeleting(false);
     }
@@ -310,7 +310,9 @@ export default function PlansJournalierPage() {
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Plans journalier</h1>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+            Roulements journaliers
+          </h1>
           <p className="mt-1 text-sm text-slate-600">
             Modèles de journées associant un type horaire, un service et des plages horaires.
           </p>
@@ -322,7 +324,7 @@ export default function PlansJournalierPage() {
           className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:ring-offset-2 transition-colors disabled:cursor-not-allowed disabled:opacity-50"
         >
           <Plus className="h-4 w-4" aria-hidden="true" />
-          <span>Nouveau plan journalier</span>
+          <span>Nouveau roulement journalier</span>
         </button>
       </div>
 
@@ -338,7 +340,7 @@ export default function PlansJournalierPage() {
             />
             <span>
               {missingServices && missingShiftTypes
-                ? "Aucun service ni type d'horaire n'est configuré. Créez-les avant d'ajouter un plan journalier."
+                ? "Aucun service ni type d'horaire n'est configuré. Créez-les avant d'ajouter un roulement journalier."
                 : missingServices
                   ? "Aucun service n'est encore configuré. Créez d'abord un service."
                   : "Aucun type d'horaire n'est encore configuré. Créez d'abord un type d'horaire."}
@@ -378,7 +380,7 @@ export default function PlansJournalierPage() {
               value={search}
               onChange={(event) => handleSearchChange(event.target.value)}
               placeholder="Rechercher par nom ou description..."
-              aria-label="Rechercher un plan journalier"
+              aria-label="Rechercher un roulement journalier"
               className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
             />
           </div>
@@ -459,14 +461,14 @@ export default function PlansJournalierPage() {
                   <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
                     <span className="inline-flex items-center gap-2">
                       <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                      <span>Chargement des plans journalier...</span>
+                      <span>Chargement des roulements journaliers...</span>
                     </span>
                   </td>
                 </tr>
               ) : plans.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
-                    Aucun plan journalier trouvé.
+                    Aucun roulement journalier trouvé.
                   </td>
                 </tr>
               ) : (
@@ -554,7 +556,7 @@ export default function PlansJournalierPage() {
       <Modal
         isOpen={isModalOpen}
         onClose={closeModal}
-        title={editingPlan ? "Modifier le plan journalier" : "Nouveau plan journalier"}
+        title={editingPlan ? "Modifier le roulement journalier" : "Nouveau roulement journalier"}
         size="md"
       >
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -718,10 +720,10 @@ export default function PlansJournalierPage() {
       {/* Dialog de confirmation de suppression */}
       <ConfirmDialog
         isOpen={deletingPlan !== null}
-        title="Supprimer le plan journalier"
+        title="Supprimer le roulement journalier"
         message={
           deletingPlan
-            ? `Voulez-vous vraiment supprimer le plan journalier « ${deletingPlan.nom} » ?`
+            ? `Voulez-vous vraiment supprimer le roulement journalier « ${deletingPlan.nom} » ?`
             : ""
         }
         confirmLabel="Supprimer"

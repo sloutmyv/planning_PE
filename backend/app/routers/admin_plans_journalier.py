@@ -1,4 +1,4 @@
-"""Endpoints CRUD d'administration pour les Plans journaliers de roulement."""
+"""Endpoints CRUD d'administration pour les Roulements journaliers."""
 from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -83,7 +83,7 @@ async def _get_plan_or_404(
     plan = result.scalar_one_or_none()
     if plan is None:
         raise AppError(
-            404, "Plan journalier introuvable", "NOT_FOUND", field="plan_id"
+            404, "Roulement journalier introuvable", "NOT_FOUND", field="plan_id"
         )
     return plan
 
@@ -98,7 +98,7 @@ async def list_plans_journalier(
     utilisable_dans_roulement: bool | None = Query(None),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[PlanJournalierOut]:
-    """Liste paginée des plans journaliers avec filtres et jointures service/type horaire."""
+    """Liste paginée des roulements journaliers avec filtres et jointures service/type horaire."""
     filters = []
     if search is not None and search.strip():
         pattern = f"%{search.strip()}%"
@@ -153,7 +153,7 @@ async def get_plan_journalier(
     plan_id: int,
     db: AsyncSession = Depends(get_db),
 ) -> PlanJournalierOut:
-    """Retourne le détail d'un plan journalier par son identifiant."""
+    """Retourne le détail d'un roulement journalier par son identifiant."""
     result = await db.execute(
         select(PlanRoulementJournalier, ShiftType, Service.nom)
         .join(ShiftType, PlanRoulementJournalier.type_horaire_id == ShiftType.id)
@@ -163,7 +163,7 @@ async def get_plan_journalier(
     row = result.one_or_none()
     if row is None:
         raise AppError(
-            404, "Plan journalier introuvable", "NOT_FOUND", field="plan_id"
+            404, "Roulement journalier introuvable", "NOT_FOUND", field="plan_id"
         )
     plan, shift_type, service_nom = row
     return _to_out(plan, shift_type, service_nom)
@@ -174,7 +174,7 @@ async def create_plan_journalier(
     payload: PlanJournalierCreate,
     db: AsyncSession = Depends(get_db),
 ) -> PlanJournalierOut:
-    """Crée un nouveau plan journalier rattaché à un service et un type d'horaire."""
+    """Crée un nouveau roulement journalier rattaché à un service et un type d'horaire."""
     service = await _get_service_or_404(db, payload.service_id)
     shift_type = await _get_shift_type_or_404(db, payload.type_horaire_id)
 
@@ -186,7 +186,7 @@ async def create_plan_journalier(
         await db.rollback()
         raise AppError(
             409,
-            "Un plan journalier avec ce nom existe déjà sur ce service",
+            "Un roulement journalier avec ce nom existe déjà sur ce service",
             "CONFLICT_DUPLICATE",
             field="nom",
         ) from exc
@@ -200,7 +200,7 @@ async def update_plan_journalier(
     payload: PlanJournalierUpdate,
     db: AsyncSession = Depends(get_db),
 ) -> PlanJournalierOut:
-    """Met à jour un plan journalier existant."""
+    """Met à jour un roulement journalier existant."""
     plan = await _get_plan_or_404(db, plan_id)
     updates = payload.model_dump(exclude_unset=True)
 
@@ -228,7 +228,7 @@ async def update_plan_journalier(
         await db.rollback()
         raise AppError(
             409,
-            "Un plan journalier avec ce nom existe déjà sur ce service",
+            "Un roulement journalier avec ce nom existe déjà sur ce service",
             "CONFLICT_DUPLICATE",
             field="nom",
         ) from exc
@@ -241,7 +241,7 @@ async def delete_plan_journalier(
     plan_id: int,
     db: AsyncSession = Depends(get_db),
 ) -> Response:
-    """Supprime un plan journalier s'il n'est référencé par aucun enregistrement."""
+    """Supprime un roulement journalier s'il n'est référencé par aucun enregistrement."""
     plan = await _get_plan_or_404(db, plan_id)
     roulements = (
         await db.execute(
@@ -253,7 +253,8 @@ async def delete_plan_journalier(
     matching_rows: list[tuple[int, str]] = []
     for roulement_id, roulement_nom, sequence in roulements:
         used = any(
-            jour.get("plan_journalier_id") == plan_id
+            (plan_id in (jour.get("plan_journalier_ids") or []))
+            or jour.get("plan_journalier_id") == plan_id
             for semaine in (sequence or [])
             for jour in semaine.get("jours", [])
         )
@@ -273,7 +274,7 @@ async def delete_plan_journalier(
                 len(matching_rows),
             )
         ],
-        detail="Impossible de supprimer ce plan journalier car il est utilisé dans un plan de roulement",
+        detail="Impossible de supprimer ce roulement journalier car il est utilisé dans un plan de roulement",
     )
 
     await db.delete(plan)
@@ -283,7 +284,7 @@ async def delete_plan_journalier(
         await db.rollback()
         raise AppError(
             409,
-            "Impossible de supprimer ce plan journalier car il est référencé par d'autres enregistrements",
+            "Impossible de supprimer ce roulement journalier car il est référencé par d'autres enregistrements",
             "CONFLICT_IN_USE",
             field="plan_id",
         ) from exc

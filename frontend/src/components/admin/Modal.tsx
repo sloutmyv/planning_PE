@@ -1,7 +1,7 @@
 import { useEffect, useId, type ReactNode } from "react";
 import { X } from "lucide-react";
 
-export type ModalSize = "sm" | "md" | "lg";
+export type ModalSize = "sm" | "md" | "lg" | "xl";
 
 interface ModalProps {
   isOpen: boolean;
@@ -15,6 +15,7 @@ const SIZE_CLASSES: Record<ModalSize, string> = {
   sm: "max-w-md",
   md: "max-w-lg",
   lg: "max-w-2xl",
+  xl: "max-w-5xl",
 };
 
 export default function Modal({

@@ -316,14 +316,25 @@ async def test_ordre_non_negative_and_new_bloc27_models(
 
     t = Team(code="T27", nom="Team 27", departement_id=d.id)
     p = Poste(code="P27", nom="Poste 27")
+    assert not hasattr(PlanRoulement, "type")
     pr = PlanRoulement(nom="PR 27", service_id=s.id, duree_semaines=1, sequence=[])
     jf = JourFerie(
         nom="Noël",
-        date=date(2026, 12, 25),
+        jour=25,
+        mois=12,
+        date=None,
         type=TypeJourFerie.date_annuel,
         service_id=None,
     )
-    db_session.add_all([t, p, pr, jf])
+    jf_spec = JourFerie(
+        nom="Pont spécifique",
+        jour=None,
+        mois=None,
+        date=date(2026, 4, 6),
+        type=TypeJourFerie.chome_specifique,
+        service_id=None,
+    )
+    db_session.add_all([t, p, pr, jf, jf_spec])
     await db_session.flush()
 
     ep = EquipePoste(equipe_id=t.id, poste_id=p.id)
@@ -333,10 +344,13 @@ async def test_ordre_non_negative_and_new_bloc27_models(
     epjf = EquipePosteJourFerie(equipe_poste_id=ep.id, jour_ferie_id=jf.id)
     ep_id = ep.id
     jf_id = jf.id
+    pr_id = pr.id
+    p_id = p.id
+    t_id = t.id
     aff_plan = AffectationPlanPoste(
-        plan_roulement_id=pr.id,
-        poste_id=p.id,
-        equipe_id=t.id,
+        plan_roulement_id=pr_id,
+        poste_id=p_id,
+        equipe_id=t_id,
         date_debut=date(2026, 1, 1),
         date_fin=date(2026, 12, 31),
     )
@@ -346,9 +360,9 @@ async def test_ordre_non_negative_and_new_bloc27_models(
     # Check date_range_valid sur AffectationPlanPoste
     db_session.add(
         AffectationPlanPoste(
-            plan_roulement_id=pr.id,
-            poste_id=p.id,
-            equipe_id=t.id,
+            plan_roulement_id=pr_id,
+            poste_id=p_id,
+            equipe_id=t_id,
             date_debut=date(2026, 5, 10),
             date_fin=date(2026, 5, 1),
         )
@@ -362,6 +376,42 @@ async def test_ordre_non_negative_and_new_bloc27_models(
     with pytest.raises(IntegrityError):
         await db_session.flush()
     await db_session.rollback()
+
+    # CheckConstraints JourFerie (type_date_consistency, jour_range, mois_range)
+    for bad_jf in (
+        JourFerie(
+            nom="Annuel avec date",
+            jour=1,
+            mois=1,
+            date=date(2026, 1, 1),
+            type=TypeJourFerie.date_annuel,
+        ),
+        JourFerie(
+            nom="Specifique avec jour/mois",
+            jour=1,
+            mois=1,
+            date=date(2026, 1, 1),
+            type=TypeJourFerie.chome_specifique,
+        ),
+        JourFerie(
+            nom="Jour > 31",
+            jour=32,
+            mois=1,
+            date=None,
+            type=TypeJourFerie.date_annuel,
+        ),
+        JourFerie(
+            nom="Mois > 12",
+            jour=1,
+            mois=13,
+            date=None,
+            type=TypeJourFerie.date_annuel,
+        ),
+    ):
+        db_session.add(bad_jf)
+        with pytest.raises(IntegrityError):
+            await db_session.flush()
+        await db_session.rollback()
 
 
 async def test_circular_team_manager_and_user_equipe(db_session: AsyncSession) -> None:

@@ -602,11 +602,10 @@ export default function AgentsPage() {
               ) : (
                 agents.map((agent) => {
                   const isDeparted = Boolean(agent.date_depart);
-                  const attachmentParts = [
-                    agent.service_nom,
-                    agent.departement_nom,
-                    agent.equipe_nom,
-                  ].filter((part): part is string => Boolean(part));
+                  const subAttachmentParts = [agent.departement_nom, agent.equipe_nom].filter(
+                    (part): part is string => Boolean(part),
+                  );
+                  const hasAttachment = Boolean(agent.service_nom) || subAttachmentParts.length > 0;
 
                   return (
                     <tr
@@ -640,8 +639,21 @@ export default function AgentsPage() {
                           {ACCES_PLANNING_LABELS[agent.acces_planning]}
                         </div>
                       </td>
-                      <td className="px-4 py-3 text-slate-600 max-w-xs truncate">
-                        {attachmentParts.length > 0 ? attachmentParts.join(" · ") : "—"}
+                      <td className="px-4 py-3 text-slate-600">
+                        {!hasAttachment ? (
+                          <span className="text-slate-400">—</span>
+                        ) : (
+                          <div>
+                            <div className="font-medium text-slate-900">
+                              {agent.service_nom ?? "—"}
+                            </div>
+                            {subAttachmentParts.length > 0 && (
+                              <div className="text-xs text-slate-500">
+                                {subAttachmentParts.join(" · ")}
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
                         {agent.date_depart ? (

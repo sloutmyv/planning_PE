@@ -191,7 +191,7 @@ export default function SetupGuidePage() {
         },
         {
           id: "plans-journalier",
-          title: "2.2 Plans journaliers",
+          title: "2.2 Roulements journaliers",
           description:
             "Créez des modèles de journée en combinant un service, un type d'horaire et des horaires.",
           count: status.plans_journalier,
@@ -199,18 +199,18 @@ export default function SetupGuidePage() {
           prerequisiteMet: status.services > 0 && status.types_horaire > 0,
           prerequisiteHint:
             "Prérequis : disposer d'au moins un service et d'au moins un type d'horaire.",
-          links: [{ label: "Gérer les plans journaliers", to: "/admin/plans-journalier" }],
+          links: [{ label: "Gérer les roulements journaliers", to: "/admin/plans-journalier" }],
         },
         {
           id: "plans-roulement",
           title: "2.3 Plans de roulement",
           description:
-            "Assemblez les plans journaliers éligibles en cycles hebdomadaires de 1 à 52 semaines.",
+            "Assemblez les roulements journaliers éligibles en cycles hebdomadaires de 1 à 52 semaines.",
           count: status.plans_roulement,
           done: status.plans_roulement > 0,
           prerequisiteMet: status.services > 0 && status.plans_journalier_roulement > 0,
           prerequisiteHint:
-            "Prérequis : disposer d'au moins un service et d'un plan journalier utilisable en roulement.",
+            "Prérequis : disposer d'au moins un service et d'un roulement journalier utilisable en roulement.",
           links: [{ label: "Gérer les plans de roulement", to: "/admin/plans-roulement" }],
         },
       ]
@@ -223,7 +223,7 @@ export default function SetupGuidePage() {
           Parcours de démarrage
         </h1>
         <p className="mt-1 text-sm text-slate-600">
-          Ordre recommandé pour configurer les référentiels de Planning PE.
+          Ordre recommandé pour configurer les référentiels de Planning.
         </p>
       </div>
 
@@ -266,7 +266,7 @@ export default function SetupGuidePage() {
                 2. Plans de roulement
               </h2>
               <p className="mt-1 text-sm text-slate-600">
-                Types d&apos;horaire, plans journaliers et cycles hebdomadaires de roulement.
+                Types d&apos;horaire, roulements journaliers et cycles hebdomadaires de roulement.
               </p>
               <ul className="mt-4 divide-y divide-slate-200">
                 {planSteps.map((step) => (

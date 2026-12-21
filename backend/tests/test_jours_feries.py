@@ -1,4 +1,4 @@
-"""Tests CRUD, association aux postes d'équipe et verrouillage suppression pour Jours fériés (Bloc 2.7)."""
+"""Tests CRUD, validation par catégorie, association aux postes d'équipe et tri pour Jours fériés (Bloc 2.7 & 2.8)."""
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,7 +15,7 @@ async def _user_headers(db_session: AsyncSession, matricule: str) -> dict[str, s
     return {"Authorization": f"Bearer {token}"}
 
 
-async def test_jours_feries_crud_filters_and_include_global(
+async def test_jours_feries_crud_categories_validation_and_sorting(
     api_client: httpx.AsyncClient,
     admin_auth_headers: dict[str, str],
 ) -> None:
@@ -40,12 +40,59 @@ async def test_jours_feries_crud_filters_and_include_global(
         headers=admin_auth_headers,
         json={
             "nom": "Férié inconnu",
-            "date": "2026-01-01",
+            "jour": 1,
+            "mois": 1,
             "type": "date_annuel",
             "service_id": 999999,
         },
     )
     assert bad_svc.status_code == 404
+
+    # Validations métier par catégorie (422)
+    for bad_payload in (
+        {"nom": "31 février", "type": "date_annuel", "jour": 31, "mois": 2},
+        {"nom": "30 février", "type": "date_annuel", "jour": 30, "mois": 2},
+        {"nom": "31 avril", "type": "date_annuel", "jour": 31, "mois": 4},
+        {
+            "nom": "Annuel avec date",
+            "type": "date_annuel",
+            "jour": 14,
+            "mois": 7,
+            "date": "2026-07-14",
+        },
+        {"nom": "Annuel sans mois", "type": "date_annuel", "jour": 14},
+        {
+            "nom": "Spécifique avec jour/mois",
+            "type": "chome_specifique",
+            "date": "2026-04-06",
+            "jour": 6,
+            "mois": 4,
+        },
+        {"nom": "Spécifique sans date", "type": "chome_specifique"},
+    ):
+        bad_resp = await api_client.post(
+            "/api/v1/admin/jours-feries",
+            headers=admin_auth_headers,
+            json=bad_payload,
+        )
+        assert bad_resp.status_code == 422, bad_payload
+
+    # 29/02 accepté pour date_annuel
+    bissextile = await api_client.post(
+        "/api/v1/admin/jours-feries",
+        headers=admin_auth_headers,
+        json={"nom": "29 février", "type": "date_annuel", "jour": 29, "mois": 2},
+    )
+    assert bissextile.status_code == 201
+    assert bissextile.json()["jour"] == 29
+    assert bissextile.json()["mois"] == 2
+    assert bissextile.json()["date"] is None
+    assert (
+        await api_client.delete(
+            f"/api/v1/admin/jours-feries/{bissextile.json()['id']}",
+            headers=admin_auth_headers,
+        )
+    ).status_code == 204
 
     jf_global = (
         await api_client.post(
@@ -53,14 +100,32 @@ async def test_jours_feries_crud_filters_and_include_global(
             headers=admin_auth_headers,
             json={
                 "nom": "Noël",
-                "date": "2026-12-25",
+                "jour": 25,
+                "mois": 12,
                 "type": "date_annuel",
                 "service_id": None,
             },
         )
     ).json()
+    assert jf_global["jour"] == 25
+    assert jf_global["mois"] == 12
+    assert jf_global["date"] is None
     assert jf_global["service_id"] is None
     assert jf_global["service_nom"] is None
+
+    jf_14_juillet = (
+        await api_client.post(
+            "/api/v1/admin/jours-feries",
+            headers=admin_auth_headers,
+            json={
+                "nom": "Fête Nationale",
+                "jour": 14,
+                "mois": 7,
+                "type": "date_annuel",
+                "service_id": s1["id"],
+            },
+        )
+    ).json()
 
     jf_s1 = (
         await api_client.post(
@@ -75,6 +140,9 @@ async def test_jours_feries_crud_filters_and_include_global(
         )
     ).json()
     assert jf_s1["service_nom"] == "Doniambo"
+    assert jf_s1["jour"] is None
+    assert jf_s1["mois"] is None
+    assert jf_s1["date"] == "2026-05-02"
 
     jf_s2 = (
         await api_client.post(
@@ -82,31 +150,35 @@ async def test_jours_feries_crud_filters_and_include_global(
             headers=admin_auth_headers,
             json={
                 "nom": "Fermeture Prony",
-                "date": "2026-07-15",
+                "date": "2026-04-06",
                 "type": "chome_specifique",
                 "service_id": s2["id"],
             },
         )
     ).json()
 
-    # service_id=s1 + include_global=true (défaut) -> jf_s1 + jf_global triés par date ASC
+    # service_id=s1 + include_global=true (défaut) -> date_annuel (mois, jour) puis chome_specifique (date)
     with_global = await api_client.get(
         f"/api/v1/admin/jours-feries?service_id={s1['id']}",
         headers=admin_auth_headers,
     )
     assert with_global.status_code == 200
     assert [i["id"] for i in with_global.json()["items"]] == [
-        jf_s1["id"],
+        jf_14_juillet["id"],
         jf_global["id"],
+        jf_s1["id"],
     ]
 
-    # include_global=false -> uniquement jf_s1
+    # include_global=false -> uniquement les JF du service s1
     without_global = await api_client.get(
         f"/api/v1/admin/jours-feries?service_id={s1['id']}&include_global=false",
         headers=admin_auth_headers,
     )
     assert without_global.status_code == 200
-    assert [i["id"] for i in without_global.json()["items"]] == [jf_s1["id"]]
+    assert [i["id"] for i in without_global.json()["items"]] == [
+        jf_14_juillet["id"],
+        jf_s1["id"],
+    ]
 
     # Filtre type + search
     by_type = await api_client.get(
@@ -116,13 +188,28 @@ async def test_jours_feries_crud_filters_and_include_global(
     assert by_type.status_code == 200
     assert [i["id"] for i in by_type.json()["items"]] == [jf_s2["id"]]
 
-    # PUT update + rejet null sur champ requis
+    # Suppression service s1 bloquée 409 CONFLICT_IN_USE (même avec date_annuel sans date)
+    del_s1_blocked = await api_client.delete(
+        f"/api/v1/admin/services/{s1['id']}",
+        headers=admin_auth_headers,
+    )
+    assert del_s1_blocked.status_code == 409
+    assert del_s1_blocked.json()["code"] == "CONFLICT_IN_USE"
+
+    # PUT update + rejet null sur champ requis + rejet date annuelle invalide
     null_upd = await api_client.put(
         f"/api/v1/admin/jours-feries/{jf_global['id']}",
         headers=admin_auth_headers,
         json={"nom": None},
     )
     assert null_upd.status_code == 422
+
+    bad_upd_cal = await api_client.put(
+        f"/api/v1/admin/jours-feries/{jf_global['id']}",
+        headers=admin_auth_headers,
+        json={"jour": 31, "mois": 4},
+    )
+    assert bad_upd_cal.status_code == 422
 
     upd = await api_client.put(
         f"/api/v1/admin/jours-feries/{jf_global['id']}",
@@ -131,6 +218,39 @@ async def test_jours_feries_crud_filters_and_include_global(
     )
     assert upd.status_code == 200
     assert upd.json()["nom"] == "Jour de Noël"
+
+    # Bascule de catégorie en PUT : date_annuel -> chome_specifique (efface jour/mois)
+    bad_switch = await api_client.put(
+        f"/api/v1/admin/jours-feries/{jf_14_juillet['id']}",
+        headers=admin_auth_headers,
+        json={"type": "chome_specifique"},
+    )
+    assert bad_switch.status_code == 422
+
+    switch_to_spec = await api_client.put(
+        f"/api/v1/admin/jours-feries/{jf_14_juillet['id']}",
+        headers=admin_auth_headers,
+        json={"type": "chome_specifique", "date": "2026-07-14"},
+    )
+    assert switch_to_spec.status_code == 200
+    sw1 = switch_to_spec.json()
+    assert sw1["type"] == "chome_specifique"
+    assert sw1["date"] == "2026-07-14"
+    assert sw1["jour"] is None
+    assert sw1["mois"] is None
+
+    # Bascule inverse en PUT : chome_specifique -> date_annuel (efface date)
+    switch_to_ann = await api_client.put(
+        f"/api/v1/admin/jours-feries/{jf_14_juillet['id']}",
+        headers=admin_auth_headers,
+        json={"type": "date_annuel", "jour": 14, "mois": 7},
+    )
+    assert switch_to_ann.status_code == 200
+    sw2 = switch_to_ann.json()
+    assert sw2["type"] == "date_annuel"
+    assert sw2["jour"] == 14
+    assert sw2["mois"] == 7
+    assert sw2["date"] is None
 
 
 async def test_jours_feries_equipe_poste_links_and_deletion_guard(
@@ -183,7 +303,7 @@ async def test_jours_feries_equipe_poste_links_and_deletion_guard(
         await api_client.post(
             "/api/v1/admin/jours-feries",
             headers=admin_auth_headers,
-            json={"nom": "1er Janvier", "date": "2026-01-01", "type": "date_annuel"},
+            json={"nom": "Noël", "jour": 25, "mois": 12, "type": "date_annuel"},
         )
     ).json()
     jf_s1 = (
@@ -220,7 +340,7 @@ async def test_jours_feries_equipe_poste_links_and_deletion_guard(
     assert mismatch.status_code == 422
     assert mismatch.json()["code"] == "JOUR_FERIE_SERVICE_MISMATCH"
 
-    # Association valide (global + service s1), doublon -> 409
+    # Association valide (spécifique S1 d'abord, puis annuel global), doublon -> 409
     assert (
         await api_client.post(
             f"/api/v1/admin/equipes/{t1['id']}/postes/{poste['id']}/jours-feries",
@@ -228,13 +348,16 @@ async def test_jours_feries_equipe_poste_links_and_deletion_guard(
             json={"jour_ferie_id": jf_s1["id"]},
         )
     ).status_code == 201
-    assert (
-        await api_client.post(
-            f"/api/v1/admin/equipes/{t1['id']}/postes/{poste['id']}/jours-feries",
-            headers=admin_auth_headers,
-            json={"jour_ferie_id": jf_global["id"]},
-        )
-    ).status_code == 201
+    attach_ann = await api_client.post(
+        f"/api/v1/admin/equipes/{t1['id']}/postes/{poste['id']}/jours-feries",
+        headers=admin_auth_headers,
+        json={"jour_ferie_id": jf_global["id"]},
+    )
+    assert attach_ann.status_code == 201
+    assert attach_ann.json()["jour"] == 25
+    assert attach_ann.json()["mois"] == 12
+    assert attach_ann.json()["date"] is None
+
     dup = await api_client.post(
         f"/api/v1/admin/equipes/{t1['id']}/postes/{poste['id']}/jours-feries",
         headers=admin_auth_headers,
@@ -242,7 +365,7 @@ async def test_jours_feries_equipe_poste_links_and_deletion_guard(
     )
     assert dup.status_code == 409
 
-    # Présence triée par date ASC dans GET composition
+    # Présence triée par catégorie (date_annuel d'abord, même en décembre) dans GET composition
     comp = (
         await api_client.get(
             f"/api/v1/admin/equipes/{t1['id']}/composition",
@@ -253,6 +376,10 @@ async def test_jours_feries_equipe_poste_links_and_deletion_guard(
         jf_global["id"],
         jf_s1["id"],
     ]
+    assert comp["postes"][0]["jours_feries"][0]["jour"] == 25
+    assert comp["postes"][0]["jours_feries"][0]["mois"] == 12
+    assert comp["postes"][0]["jours_feries"][0]["date"] is None
+    assert comp["postes"][0]["jours_feries"][1]["date"] == "2026-03-10"
 
     # Suppression jour férié lié bloquée -> 409 CONFLICT_IN_USE
     del_jf_blocked = await api_client.delete(

@@ -115,7 +115,7 @@ export default function AdminDashboardPage() {
         <p className="mt-1 text-sm text-slate-600">
           {data?.admin
             ? `Bienvenue, ${data.admin.prenom} ${data.admin.nom} (${data.admin.matricule}).`
-            : "Vue synthétique des référentiels Planning PE."}
+            : "Vue synthétique des référentiels Planning."}
         </p>
       </div>
 

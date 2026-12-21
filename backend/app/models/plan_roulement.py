@@ -1,11 +1,9 @@
 """Modèle PlanRoulement (plan de roulement multi-semaines rattaché à un service)."""
-from enum import Enum
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
     JSON,
     CheckConstraint,
-    Enum as SAEnum,
     ForeignKey,
     Integer,
     String,
@@ -18,11 +16,6 @@ from app.core.database import Base, TimestampMixin
 
 if TYPE_CHECKING:
     from app.models.service import Service
-
-
-class TypePlanRoulement(str, Enum):
-    journee = "journee"
-    quart = "quart"
 
 
 class PlanRoulement(TimestampMixin, Base):
@@ -39,11 +32,6 @@ class PlanRoulement(TimestampMixin, Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     nom: Mapped[str] = mapped_column(String(100), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
-    type: Mapped[TypePlanRoulement] = mapped_column(
-        SAEnum(TypePlanRoulement, native_enum=False, length=32),
-        default=TypePlanRoulement.journee,
-        nullable=False,
-    )
     temps_pause: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     duree_semaines: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     sequence: Mapped[list[dict[str, Any]]] = mapped_column(

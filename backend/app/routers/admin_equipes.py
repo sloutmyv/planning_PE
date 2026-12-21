@@ -2,7 +2,7 @@
 from datetime import date
 
 from fastapi import APIRouter, Depends, Query, Response, status
-from sqlalchemy import delete, func, or_, select, union, update
+from sqlalchemy import case, delete, func, or_, select, union, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,7 +14,7 @@ from app.models.affectation_plan_poste import AffectationPlanPoste
 from app.models.departement import Departement
 from app.models.equipe_poste import EquipePoste
 from app.models.equipe_poste_jour_ferie import EquipePosteJourFerie
-from app.models.jour_ferie import JourFerie
+from app.models.jour_ferie import JourFerie, TypeJourFerie
 from app.models.plan_roulement import PlanRoulement
 from app.models.poste import Poste
 from app.models.team import Team
@@ -882,7 +882,6 @@ async def get_equipe_composition(
             affectation_id=aff_p.id,
             plan_roulement_id=plan.id,
             nom=plan.nom,
-            type=plan.type.value,
             duree_semaines=plan.duree_semaines,
             date_debut=aff_p.date_debut,
             date_fin=aff_p.date_fin,
@@ -915,7 +914,12 @@ async def get_equipe_composition(
                 )
                 .where(EquipePosteJourFerie.equipe_poste_id.in_(ep_ids))
                 .order_by(
-                    JourFerie.date.asc(), JourFerie.nom.asc(), JourFerie.id.asc()
+                    case((JourFerie.type == TypeJourFerie.date_annuel, 0), else_=1),
+                    JourFerie.mois.asc().nullslast(),
+                    JourFerie.jour.asc().nullslast(),
+                    JourFerie.date.asc().nullslast(),
+                    JourFerie.nom.asc(),
+                    JourFerie.id.asc(),
                 )
             )
         ).all()
@@ -924,6 +928,8 @@ async def get_equipe_composition(
                 CompositionJourFerieOut(
                     id=jf.id,
                     nom=jf.nom,
+                    jour=jf.jour,
+                    mois=jf.mois,
                     date=jf.date,
                     type=jf.type.value,
                     service_id=jf.service_id,
@@ -1113,11 +1119,16 @@ async def detach_poste_from_equipe(
         ).scalar_one()
     )
     epjf_rows = [
-        (row.id, f"{row.date.isoformat()} — {row.nom}")
+        (
+            row.id,
+            f"{row.date.isoformat() if row.date is not None else f'{row.jour:02d}/{row.mois:02d}'} — {row.nom}",
+        )
         for row in (
             await db.execute(
                 select(
                     EquipePosteJourFerie.id,
+                    JourFerie.jour,
+                    JourFerie.mois,
                     JourFerie.date,
                     JourFerie.nom,
                 )
@@ -1126,7 +1137,13 @@ async def detach_poste_from_equipe(
                     EquipePosteJourFerie.jour_ferie_id == JourFerie.id,
                 )
                 .where(EquipePosteJourFerie.equipe_poste_id == ep.id)
-                .order_by(JourFerie.date, JourFerie.nom, EquipePosteJourFerie.id)
+                .order_by(
+                    JourFerie.mois.asc().nullslast(),
+                    JourFerie.jour.asc().nullslast(),
+                    JourFerie.date.asc().nullslast(),
+                    JourFerie.nom,
+                    EquipePosteJourFerie.id,
+                )
                 .limit(10)
             )
         ).all()
@@ -1438,7 +1455,6 @@ async def assign_plan_to_equipe_poste(
         affectation_id=aff.id,
         plan_roulement_id=plan.id,
         nom=plan.nom,
-        type=plan.type.value,
         duree_semaines=plan.duree_semaines,
         date_debut=aff.date_debut,
         date_fin=aff.date_fin,
@@ -1528,7 +1544,6 @@ async def update_equipe_plan_affectation(
         affectation_id=aff.id,
         plan_roulement_id=plan.id,
         nom=plan.nom,
-        type=plan.type.value,
         duree_semaines=plan.duree_semaines,
         date_debut=aff.date_debut,
         date_fin=aff.date_fin,
@@ -1617,6 +1632,8 @@ async def attach_jour_ferie_to_equipe_poste(
     return CompositionJourFerieOut(
         id=jf.id,
         nom=jf.nom,
+        jour=jf.jour,
+        mois=jf.mois,
         date=jf.date,
         type=jf.type.value,
         service_id=jf.service_id,

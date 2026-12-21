@@ -134,7 +134,7 @@ async def test_setup_status_counts(
             "duree_semaines": 1,
             "service_id": service["id"],
             "sequence": [
-                {"semaine": 1, "jours": [{"jour": 1, "plan_journalier_id": pj_r["id"]}]}
+                {"semaine": 1, "jours": [{"jour": 1, "plan_journalier_ids": [pj_r["id"]]}]}
             ],
         },
     )
@@ -479,7 +479,7 @@ async def test_deletion_guard_and_detach_links_across_all_entities(
                 "duree_semaines": 1,
                 "service_id": s1["id"],
                 "sequence": [
-                    {"semaine": 1, "jours": [{"jour": 1, "plan_journalier_id": pj["id"]}]}
+                    {"semaine": 1, "jours": [{"jour": 1, "plan_journalier_ids": [pj["id"]]}]}
                 ],
             },
         )

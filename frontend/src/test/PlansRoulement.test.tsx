@@ -55,12 +55,12 @@ function renderWithRouter(initialEntry: string) {
   );
 }
 
-describe("Planning PE — CRUD Plans roulement multi-semaines", () => {
+describe("Planning — CRUD Plans roulement multi-semaines et multi-créneaux", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it("permet d'ajouter et dupliquer une semaine, met à jour l'aperçu et soumet le payload structuré", async () => {
+  it("retire le champ/filtre/colonne Type, supporte plusieurs roulements journaliers sur un même jour et met à jour l'aperçu", async () => {
     const services: Service[] = [
       {
         id: 1,
@@ -90,52 +90,67 @@ describe("Planning PE — CRUD Plans roulement multi-semaines", () => {
         created_at: "2026-01-01T00:00:00Z",
         updated_at: "2026-01-01T00:00:00Z",
       },
+      {
+        id: 11,
+        nom: "Quart Nuit 12h",
+        description: null,
+        type_horaire_id: 101,
+        type_horaire_code: "QN",
+        type_horaire_nom: "Quart de nuit",
+        type_horaire_couleur: "#1E293B",
+        type_horaire_utilisable_dans_roulement: true,
+        heure_debut: "19:00:00",
+        heure_fin: "07:00:00",
+        service_id: 1,
+        service_nom: "Centrale Nouméa",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
     ];
 
     const expectedSequence = [
       {
         semaine: 1,
         jours: [
-          { jour: 1, plan_journalier_id: 10 },
-          { jour: 2, plan_journalier_id: null },
-          { jour: 3, plan_journalier_id: null },
-          { jour: 4, plan_journalier_id: null },
-          { jour: 5, plan_journalier_id: null },
-          { jour: 6, plan_journalier_id: null },
-          { jour: 7, plan_journalier_id: null },
+          { jour: 1, plan_journalier_ids: [10, 11] },
+          { jour: 2, plan_journalier_ids: [] },
+          { jour: 3, plan_journalier_ids: [] },
+          { jour: 4, plan_journalier_ids: [] },
+          { jour: 5, plan_journalier_ids: [] },
+          { jour: 6, plan_journalier_ids: [] },
+          { jour: 7, plan_journalier_ids: [] },
         ],
       },
       {
         semaine: 2,
         jours: [
-          { jour: 1, plan_journalier_id: null },
-          { jour: 2, plan_journalier_id: 10 },
-          { jour: 3, plan_journalier_id: null },
-          { jour: 4, plan_journalier_id: null },
-          { jour: 5, plan_journalier_id: null },
-          { jour: 6, plan_journalier_id: null },
-          { jour: 7, plan_journalier_id: null },
+          { jour: 1, plan_journalier_ids: [] },
+          { jour: 2, plan_journalier_ids: [10] },
+          { jour: 3, plan_journalier_ids: [] },
+          { jour: 4, plan_journalier_ids: [] },
+          { jour: 5, plan_journalier_ids: [] },
+          { jour: 6, plan_journalier_ids: [] },
+          { jour: 7, plan_journalier_ids: [] },
         ],
       },
       {
         semaine: 3,
         jours: [
-          { jour: 1, plan_journalier_id: 10 },
-          { jour: 2, plan_journalier_id: null },
-          { jour: 3, plan_journalier_id: null },
-          { jour: 4, plan_journalier_id: null },
-          { jour: 5, plan_journalier_id: null },
-          { jour: 6, plan_journalier_id: null },
-          { jour: 7, plan_journalier_id: null },
+          { jour: 1, plan_journalier_ids: [10, 11] },
+          { jour: 2, plan_journalier_ids: [] },
+          { jour: 3, plan_journalier_ids: [] },
+          { jour: 4, plan_journalier_ids: [] },
+          { jour: 5, plan_journalier_ids: [] },
+          { jour: 6, plan_journalier_ids: [] },
+          { jour: 7, plan_journalier_ids: [] },
         ],
       },
     ];
 
     const createdRoulement: PlanRoulement = {
       id: 50,
-      nom: "Cycle 3 semaines",
+      nom: "Cycle 24h/24",
       description: "Roulement test",
-      type: "quart",
       temps_pause: 30,
       duree_semaines: 3,
       sequence: expectedSequence,
@@ -202,6 +217,8 @@ describe("Planning PE — CRUD Plans roulement multi-semaines", () => {
 
     expect(await screen.findByRole("heading", { name: "Plans roulement" })).toBeInTheDocument();
     expect(await screen.findByText("Aucun plan roulement trouvé.")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Filtrer par type")).not.toBeInTheDocument();
+    expect(screen.queryByRole("columnheader", { name: "Type" })).not.toBeInTheDocument();
 
     await waitFor(() => {
       expect(screen.getByRole("option", { name: /Centrale Nouméa \(NOU\)/i })).toBeInTheDocument();
@@ -210,10 +227,10 @@ describe("Planning PE — CRUD Plans roulement multi-semaines", () => {
     await user.click(screen.getByRole("button", { name: /Nouveau plan roulement/i }));
 
     const dialog = await screen.findByRole("dialog", { name: /Nouveau plan roulement/i });
+    expect(within(dialog).queryByLabelText(/^Type/i)).not.toBeInTheDocument();
 
-    await user.type(within(dialog).getByLabelText(/^Nom/i), "Cycle 3 semaines");
+    await user.type(within(dialog).getByLabelText(/^Nom/i), "Cycle 24h/24");
     await user.selectOptions(within(dialog).getByLabelText(/^Service/i), "1");
-    await user.selectOptions(within(dialog).getByLabelText(/^Type/i), "quart");
     fireEvent.change(within(dialog).getByLabelText(/Temps de pause/i), {
       target: { value: "30" },
     });
@@ -233,14 +250,16 @@ describe("Planning PE — CRUD Plans roulement multi-semaines", () => {
       ).toBe(true);
     });
 
-    expect(within(dialog).getByText("Cycle de 1 semaine(s)")).toBeInTheDocument();
-
     // Ajouter une semaine -> 2 semaines
     await user.click(within(dialog).getByRole("button", { name: /Ajouter une semaine/i }));
     expect(within(dialog).getByText("Cycle de 2 semaine(s)")).toBeInTheDocument();
 
-    const s1Lundi = await within(dialog).findByLabelText("Semaine 1 - Lundi");
-    const s2Mardi = await within(dialog).findByLabelText("Semaine 2 - Mardi");
+    const s1Lundi = await within(dialog).findByLabelText(
+      "Ajouter un roulement journalier — Semaine 1 - Lundi",
+    );
+    const s2Mardi = await within(dialog).findByLabelText(
+      "Ajouter un roulement journalier — Semaine 2 - Mardi",
+    );
 
     await waitFor(() => {
       expect(
@@ -248,23 +267,34 @@ describe("Planning PE — CRUD Plans roulement multi-semaines", () => {
       ).toBeInTheDocument();
     });
 
+    // Ajouter 2 créneaux (24h/24) sur S1 Lundi
     await user.selectOptions(s1Lundi, "10");
+    await user.selectOptions(s1Lundi, "11");
+
+    // Tester suppression puis ré-ajout d'un créneau
+    await user.click(
+      within(dialog).getByRole("button", {
+        name: "Retirer Quart Nuit 12h — Semaine 1 - Lundi",
+      }),
+    );
+    await user.selectOptions(s1Lundi, "11");
+
     await user.selectOptions(s2Mardi, "10");
 
-    // Dupliquer la semaine 1 -> 3 semaines (copie lundi = 10 en S3)
+    // Dupliquer la semaine 1 -> 3 semaines (copie [10, 11] en S3 Lundi)
     await user.click(within(dialog).getByRole("button", { name: "Dupliquer la semaine 1" }));
     expect(within(dialog).getByText("Cycle de 3 semaine(s)")).toBeInTheDocument();
 
-    // Aperçu calendrier type mis à jour (3 cellules QJ)
+    // Aperçu calendrier type mis à jour (3 cellules QJ + 2 cellules QN)
     const previewHeading = within(dialog).getByRole("heading", { name: "Aperçu calendrier type" });
     const previewSection = previewHeading.closest("section");
     expect(previewSection).not.toBeNull();
     expect(within(previewSection as HTMLElement).getAllByText("QJ")).toHaveLength(3);
-    expect(within(previewSection as HTMLElement).getAllByText("07:00–19:00")).toHaveLength(3);
+    expect(within(previewSection as HTMLElement).getAllByText("QN")).toHaveLength(2);
 
     await user.click(within(dialog).getByRole("button", { name: "Créer" }));
 
-    expect(await screen.findByText("Cycle 3 semaines")).toBeInTheDocument();
+    expect(await screen.findByText("Cycle 24h/24")).toBeInTheDocument();
     expect(screen.getByText("3 sem.")).toBeInTheDocument();
     expect(screen.getByText("30 min")).toBeInTheDocument();
 
@@ -275,9 +305,8 @@ describe("Planning PE — CRUD Plans roulement multi-semaines", () => {
           method: "POST",
           credentials: "include",
           body: JSON.stringify({
-            nom: "Cycle 3 semaines",
+            nom: "Cycle 24h/24",
             description: "Roulement test",
-            type: "quart",
             temps_pause: 30,
             duree_semaines: 3,
             sequence: expectedSequence,

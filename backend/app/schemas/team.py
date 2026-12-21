@@ -239,7 +239,6 @@ class CompositionPlanOut(BaseModel):
     affectation_id: int
     plan_roulement_id: int
     nom: str
-    type: str
     duree_semaines: int
     date_debut: datetime.date
     date_fin: datetime.date | None = None
@@ -249,7 +248,9 @@ class CompositionPlanOut(BaseModel):
 class CompositionJourFerieOut(BaseModel):
     id: int
     nom: str
-    date: datetime.date
+    jour: int | None = None
+    mois: int | None = None
+    date: datetime.date | None = None
     type: str
     service_id: int | None = None
 

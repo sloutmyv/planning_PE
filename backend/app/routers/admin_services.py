@@ -230,12 +230,27 @@ async def delete_service(
         ).scalar_one()
     )
     jf_rows = [
-        (row.id, f"{row.date.isoformat()} — {row.nom}")
+        (
+            row.id,
+            f"{row.date.isoformat() if row.date is not None else f'{row.jour:02d}/{row.mois:02d}'} — {row.nom}",
+        )
         for row in (
             await db.execute(
-                select(JourFerie.id, JourFerie.date, JourFerie.nom)
+                select(
+                    JourFerie.id,
+                    JourFerie.jour,
+                    JourFerie.mois,
+                    JourFerie.date,
+                    JourFerie.nom,
+                )
                 .where(JourFerie.service_id == service_id)
-                .order_by(JourFerie.date, JourFerie.nom, JourFerie.id)
+                .order_by(
+                    JourFerie.mois.asc().nullslast(),
+                    JourFerie.jour.asc().nullslast(),
+                    JourFerie.date.asc().nullslast(),
+                    JourFerie.nom,
+                    JourFerie.id,
+                )
                 .limit(10)
             )
         ).all()
@@ -250,7 +265,7 @@ async def delete_service(
             build_link_group("departements", "Départements", dept_rows, dept_count),
             build_link_group("users", "Agents", user_rows, user_count),
             build_link_group(
-                "plans_journalier", "Plans journaliers", pj_rows, pj_count
+                "plans_journalier", "Roulements journaliers", pj_rows, pj_count
             ),
             build_link_group(
                 "plans_roulement", "Plans de roulement", pr_rows, pr_count

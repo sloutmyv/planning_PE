@@ -1,6 +1,6 @@
 """Endpoints CRUD d'administration pour les Jours fériés."""
 from fastapi import APIRouter, Depends, Query, Response, status
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import case, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,7 +15,12 @@ from app.models.poste import Poste
 from app.models.service import Service
 from app.models.team import Team
 from app.schemas.common import PaginatedResponse, build_paginated
-from app.schemas.jour_ferie import JourFerieCreate, JourFerieOut, JourFerieUpdate
+from app.schemas.jour_ferie import (
+    JourFerieCreate,
+    JourFerieOut,
+    JourFerieUpdate,
+    validate_jour_ferie_consistency,
+)
 from app.services.deletion_guard import build_link_group, raise_conflict_in_use
 
 router = APIRouter(
@@ -29,6 +34,8 @@ def _to_out(jour_ferie: JourFerie, service_nom: str | None) -> JourFerieOut:
     return JourFerieOut(
         id=jour_ferie.id,
         nom=jour_ferie.nom,
+        jour=jour_ferie.jour,
+        mois=jour_ferie.mois,
         date=jour_ferie.date,
         type=jour_ferie.type,
         service_id=jour_ferie.service_id,
@@ -96,7 +103,12 @@ async def list_jours_feries(
     total = int((await db.execute(count_stmt)).scalar_one())
     items_stmt = (
         items_stmt.order_by(
-            JourFerie.date.asc(), JourFerie.nom.asc(), JourFerie.id.asc()
+            case((JourFerie.type == TypeJourFerie.date_annuel, 0), else_=1),
+            JourFerie.mois.asc().nullslast(),
+            JourFerie.jour.asc().nullslast(),
+            JourFerie.date.asc().nullslast(),
+            JourFerie.nom.asc(),
+            JourFerie.id.asc(),
         )
         .offset((page - 1) * page_size)
         .limit(page_size)
@@ -189,8 +201,34 @@ async def update_jour_ferie(
                     field="service_id",
                 )
 
-    for field_name, value in updates.items():
-        setattr(jf, field_name, value)
+    new_type = updates.get("type", jf.type)
+    if new_type != jf.type:
+        if new_type == TypeJourFerie.chome_specifique:
+            new_date = updates["date"] if "date" in updates else jf.date
+            new_jour = updates["jour"] if "jour" in updates else None
+            new_mois = updates["mois"] if "mois" in updates else None
+        else:
+            new_jour = updates["jour"] if "jour" in updates else jf.jour
+            new_mois = updates["mois"] if "mois" in updates else jf.mois
+            new_date = updates["date"] if "date" in updates else None
+    else:
+        new_jour = updates["jour"] if "jour" in updates else jf.jour
+        new_mois = updates["mois"] if "mois" in updates else jf.mois
+        new_date = updates["date"] if "date" in updates else jf.date
+
+    try:
+        validate_jour_ferie_consistency(new_type, new_jour, new_mois, new_date)
+    except ValueError as exc:
+        raise AppError(422, str(exc), "VALIDATION_ERROR") from exc
+
+    if "nom" in updates:
+        jf.nom = updates["nom"]
+    if "service_id" in updates:
+        jf.service_id = updates["service_id"]
+    jf.type = new_type
+    jf.jour = new_jour
+    jf.mois = new_mois
+    jf.date = new_date
     await db.commit()
     await db.refresh(jf)
     return _to_out(jf, service_nom)

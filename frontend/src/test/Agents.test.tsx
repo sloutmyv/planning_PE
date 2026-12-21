@@ -152,6 +152,8 @@ describe("Planning PE — CRUD Agents simplifié", () => {
 
     expect(await screen.findByRole("heading", { name: "Agents" })).toBeInTheDocument();
     expect(await screen.findByText("Dupont Jean")).toBeInTheDocument();
+    expect(screen.getByText("Centrale Nouméa")).toBeInTheDocument();
+    expect(screen.getByText("Production · Équipe A")).toBeInTheDocument();
     expect(screen.queryByText("Ancien Marc")).not.toBeInTheDocument();
 
     expect(requestedUrls.some((u) => u.includes("include_departed=false"))).toBe(true);

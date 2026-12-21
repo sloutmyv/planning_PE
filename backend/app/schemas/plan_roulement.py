@@ -1,9 +1,9 @@
 """Schémas Pydantic pour la ressource PlanRoulement."""
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.models.plan_roulement import TypePlanRoulement
 from app.schemas.common import normalize_optional_str
 
 
@@ -18,7 +18,27 @@ def _validate_non_empty_str(value: str, field_label: str) -> str:
 
 class SequenceJour(BaseModel):
     jour: int = Field(..., ge=1, le=7)
-    plan_journalier_id: int | None = None
+    plan_journalier_ids: list[int] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def coerce_legacy_plan_id(cls, value: Any) -> Any:
+        if isinstance(value, dict) and "plan_journalier_ids" not in value:
+            copied = dict(value)
+            if "plan_journalier_id" in copied:
+                pid = copied.pop("plan_journalier_id")
+                copied["plan_journalier_ids"] = [pid] if pid is not None else []
+            return copied
+        return value
+
+    @field_validator("plan_journalier_ids")
+    @classmethod
+    def validate_unique_plan_ids(cls, value: list[int]) -> list[int]:
+        if len(value) != len(set(value)):
+            raise ValueError(
+                "Un roulement journalier ne peut pas être sélectionné deux fois le même jour"
+            )
+        return value
 
 
 class SequenceSemaine(BaseModel):
@@ -59,7 +79,6 @@ def validate_sequence_against_duration(
 class PlanRoulementCreate(BaseModel):
     nom: str = Field(..., max_length=100)
     description: str | None = None
-    type: TypePlanRoulement = TypePlanRoulement.journee
     temps_pause: int = Field(default=0, ge=0)
     duree_semaines: int = Field(default=1, ge=1, le=52)
     sequence: list[SequenceSemaine] = Field(default_factory=list)
@@ -84,7 +103,6 @@ class PlanRoulementCreate(BaseModel):
 class PlanRoulementUpdate(BaseModel):
     nom: str | None = Field(default=None, max_length=100)
     description: str | None = None
-    type: TypePlanRoulement | None = None
     temps_pause: int | None = Field(default=None, ge=0)
     duree_semaines: int | None = Field(default=None, ge=1, le=52)
     sequence: list[SequenceSemaine] | None = None
@@ -106,7 +124,6 @@ class PlanRoulementUpdate(BaseModel):
     def reject_null_required(self) -> "PlanRoulementUpdate":
         for field_name in (
             "nom",
-            "type",
             "temps_pause",
             "duree_semaines",
             "sequence",
@@ -123,7 +140,6 @@ class PlanRoulementOut(BaseModel):
     id: int
     nom: str
     description: str | None = None
-    type: TypePlanRoulement
     temps_pause: int
     duree_semaines: int
     sequence: list[SequenceSemaine]
