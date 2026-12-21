@@ -1,19 +1,60 @@
-"""Planning PE — Point d'entrée FastAPI (Bloc 0.1 Hello World)."""
+"""Planning PE — Point d'entrée FastAPI."""
 from pathlib import Path
 
-from fastapi import FastAPI
-from fastapi.responses import FileResponse
+import redis.asyncio as aioredis
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import text
+
+from app.core.config import settings
+from app.core.database import AsyncSessionLocal
 
 APP_VERSION = "0.1.0"
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
 app = FastAPI(title="Planning PE", version=APP_VERSION)
 
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.CORS_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 
 @app.get("/api/v1/health")
-async def health() -> dict[str, str]:
-    return {"status": "ok"}
+async def health():
+    db_status = "disconnected"
+    redis_status = "disconnected"
+
+    try:
+        async with AsyncSessionLocal() as session:
+            await session.execute(text("SELECT 1"))
+        db_status = "connected"
+    except Exception:
+        db_status = "disconnected"
+
+    client = None
+    try:
+        client = aioredis.from_url(settings.REDIS_URL, socket_connect_timeout=2)
+        if await client.ping():
+            redis_status = "connected"
+    except Exception:
+        redis_status = "disconnected"
+    finally:
+        if client is not None:
+            await client.aclose()
+
+    if db_status == "connected" and redis_status == "connected":
+        return {"status": "ok", "db": db_status, "redis": redis_status}
+
+    return JSONResponse(
+        status_code=503,
+        content={"status": "degraded", "db": db_status, "redis": redis_status},
+    )
 
 
 @app.get("/api/v1/hello")
@@ -27,6 +68,8 @@ if STATIC_DIR.is_dir():
 
     @app.get("/{full_path:path}")
     async def spa(full_path: str) -> FileResponse:
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not Found")
         candidate = STATIC_DIR / full_path
         if full_path and candidate.is_file():
             return FileResponse(candidate)

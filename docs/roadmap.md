@@ -48,13 +48,13 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Objectif** : Modèles SQLAlchemy pour entités principales.
 
 **Livrables** :
-- [ ] Modèle `Site`
-- [ ] Modèle `Departement`
-- [ ] Modèle `Team` (équipe)
-- [ ] Modèle `Poste`
-- [ ] Modèle `User` (agent)
-- [ ] Modèle `ShiftType` (type horaire)
-- [ ] Migration Alembic initiale
+- [x] Modèle `Site`
+- [x] Modèle `Departement`
+- [x] Modèle `Team` (équipe)
+- [x] Modèle `Poste`
+- [x] Modèle `User` (agent)
+- [x] Modèle `ShiftType` (type horaire)
+- [x] Migration Alembic initiale
 
 **Critères d'acceptation** :
 - `alembic upgrade head` sans erreur
@@ -479,7 +479,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | Phase | Bloc | Statut | Date début | Date fin | Commit |
 |-------|------|--------|------------|----------|--------|
 | 0 | 0.1 Hello World | Validé | 2026-12-21 | 2026-12-21 | c8770e6 |
-| 1 | 1.1 Modèles DB | À faire | — | — | — |
+| 1 | 1.1 Modèles DB | Validé | 2026-12-21 | 2026-12-21 | — |
 | 1 | 1.2 Auth | À faire | — | — | — |
 | 1 | 1.3 Interface admin | À faire | — | — | — |
 | 2 | 2.1 Sites/Dept | À faire | — | — | — |

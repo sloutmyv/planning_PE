@@ -11,10 +11,16 @@ FROM python:3.12-slim AS runtime
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 
-COPY backend/pyproject.toml ./
-RUN pip install --no-cache-dir --upgrade pip && pip install --no-cache-dir .
+ARG INSTALL_DEV=true
 
+COPY backend/pyproject.toml ./
+RUN pip install --no-cache-dir --upgrade pip && \
+    if [ "$INSTALL_DEV" = "true" ]; then pip install --no-cache-dir ".[dev]"; else pip install --no-cache-dir .; fi
+
+COPY backend/alembic.ini ./
+COPY backend/alembic ./alembic
 COPY backend/app ./app
+COPY backend/tests ./tests
 COPY --from=frontend /frontend/dist ./static
 
 EXPOSE 8080
