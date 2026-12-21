@@ -47,6 +47,8 @@
 | Cadre | App | Admin (flag booléen) |
 | Photo | App | User |
 | Téléphone | App | User |
+| N° chambre | App | Manager/Admin |
+| Arrêt navette | App | Manager/Admin |
 
 ## 3. Structure organisationnelle
 
@@ -61,7 +63,17 @@ Un site = une entité géographique avec fuseau horaire.
 | Fuseau horaire | IANA tz | Oui |
 | Adresse | text | Non |
 
-### 3.2 Services
+### 3.2 Départements
+
+Un département = regroupement organisationnel au-dessus des services.
+
+| Attribut | Type | Obligatoire |
+|----------|------|-------------|
+| Code | string(20) | Oui |
+| Nom | string(100) | Oui |
+| Site | FK | Oui |
+
+### 3.3 Services
 
 Un service regroupe plusieurs équipes. Permet la vue planning multi-équipes.
 
@@ -69,24 +81,23 @@ Un service regroupe plusieurs équipes. Permet la vue planning multi-équipes.
 |----------|------|-------------|
 | Code | string(20) | Oui |
 | Nom | string(100) | Oui |
-| Site | FK | Oui |
+| Département | FK | Oui |
 | Responsable | FK User | Oui |
 
-### 3.3 Équipes
+### 3.4 Équipes
 
-Une équipe appartient à un site et un service, a un manager.
+Une équipe appartient à un service, a un manager.
 
 | Attribut | Type | Obligatoire |
 |----------|------|-------------|
 | Code | string(20) | Oui |
 | Nom | string(100) | Oui |
-| Site | FK | Oui |
 | Service | FK | Oui |
 | Manager | FK User | Oui |
 | Rotation active | FK Rotation | Non |
 | Effectif cible | int | Non |
 
-### 3.4 Types d'horaire
+### 3.5 Types d'horaire
 
 Regroupement visuel des shifts. C'est le type d'horaire qui s'affiche sur le planning (couleur).
 
@@ -99,7 +110,7 @@ Regroupement visuel des shifts. C'est le type d'horaire qui s'affiche sur le pla
 
 Exemples : `JOUR`, `NUIT`, `ASTREINTE`, `REPOS`, `CONGE`, `FORMATION`, `RC` (Repos Compensateur)
 
-### 3.5 Shifts (types de poste)
+### 3.6 Shifts (types de poste)
 
 Un shift = un créneau horaire type, rattaché à un type d'horaire.
 
@@ -181,10 +192,10 @@ Il manque des heures dans le PHI (Plan Horaire Individualisé).
 ### 5.4 Détection de déviations
 
 Le système détecte et affiche les écarts :
-- Icône warning sur le planning (shift ou journée)
-- Détail de la règle violée
+- Indicateur rouge sur l'agent si écart
+- Indicateur rouge sur la semaine ou la journée concernée
+- Détail de la règle violée au click
 - Export du rapport de non-conformité
-- Blocage ou simple alerte selon configuration (paramètre admin)
 
 ### 5.5 Dérogation 60h
 
@@ -275,10 +286,15 @@ User A demande échange → User B accepte → Manager valide → Effectif
 ### 9.1 Vue service (accueil)
 
 - **Page d'accueil** : planning du service avec toutes les équipes, au jour J sur 1 mois
-- Grille : jours en colonnes, users en lignes, regroupés par équipe
-- Cellule = shift affecté (couleur du type d'horaire + code)
-- Filtres : équipe, shift, statut, type d'horaire
-- Options : période affichée (1 semaine, 2 semaines, 1 mois, 3 mois, 1 an)
+- Barre de navigation EN HAUT (réductible)
+- Filtres : département, équipe, poste, type d'horaire
+- Options affichage : 1 jour / 1 semaine / 1 mois (défaut) / 3 mois
+- Flèches navigation : précédent / suivant selon période
+- Grille : colonnes fixes (département, équipe, agent, n° chambre, arrêt navette) + jours
+- Chaque jour divisé en 2 demi-journées : 07:00-19:00 et 19:00-07:00
+- Cellule = couleur type d'horaire + code shift
+- Click demi-journée → modification (manager/cadre)
+- Indicateur rouge sur agent/journée/semaine si déviation
 
 ### 9.2 Vue hebdomadaire
 

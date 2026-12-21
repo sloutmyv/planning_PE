@@ -25,19 +25,44 @@
 ```
 [Dashboard /planning]
   → Vue service par défaut : toutes les équipes du service, au jour J sur 1 mois
-  → Sélecteur période : 1 semaine / 2 semaines / 1 mois / 3 mois / 1 an
-  → Navigation : précédent / suivant / aujourd'hui
-  → Filtres : équipe, type d'horaire, shift, statut
-  → Click sur shift → popup détail
+  → Barre de navigation EN HAUT (réductible)
+  → Options filtres : département, équipe, poste, type d'horaire
+  → Options affichage : 1 jour / 1 semaine / 1 mois (défaut) / 3 mois
+  → Flèches navigation : précédent / suivant (selon période affichée)
+  → Click sur demi-journée → popup modification (manager/cadre uniquement)
 ```
 
-**Popup détail shift**
-- Date, shift (nom, horaires), type d'horaire (couleur), équipe
-- Coéquipiers affectés même shift
-- Bouton "Demander échange" (si délai modification dépassé)
-- Bouton "Signaler absence" (si J-1 ou avant)
+**Structure de la grille planning (de gauche à droite)**
+| Colonne | Contenu |
+|---------|---------|
+| Département | Nom du département |
+| Équipe | Nom de l'équipe |
+| Agent | Nom + prénom |
+| N° chambre | Numéro de chambre (si applicable) |
+| Arrêt navette | Point de ramassage (si applicable) |
+| Planning | Succession de jours, chacun divisé en 2 demi-journées : 07:00-19:00 et 19:00-07:00 |
 
-### 1.3 Demande d'échange
+**Demi-journées**
+- Chaque jour est divisé en 2 créneaux : 07:00→19:00 (jour) et 19:00→07:00 (nuit)
+- Couleur par demi-journée selon le type d'horaire affecté
+- Type d'horaire visible : Jour travaillé, Astreinte, RC, Congé, Formation, etc.
+
+**Indicateurs de déviation**
+- Petit indicateur rouge sur l'agent si écart aux règles métier
+- Indicateur rouge sur la semaine ou la journée concernée
+- Click sur indicateur → détail de la déviation
+
+### 1.3 Modification planning (Manager/Cadre)
+
+```
+[Vue planning] → Click sur demi-journée
+  → Popup : sélection type d'horaire + shift
+  → Validation
+  → Mise à jour immédiate de la cellule
+  → Vérification conflits en temps réel (indicateur rouge si écart)
+```
+
+### 1.4 Demande d'échange
 
 ```
 [Popup shift] → Click "Demander échange"
@@ -48,13 +73,7 @@
   → Statut "En attente" sur le shift
 ```
 
-**Réception demande (User B)**
-- Notification in-app + email
-- Click → modal détail échange proposé
-- Boutons : Accepter / Refuser
-- Si accepté → notification Manager pour validation
-
-### 1.4 Demande de congé / absence
+### 1.5 Demande de congé / absence
 
 ```
 [Popup shift] → Click "Signaler absence"
@@ -64,7 +83,7 @@
   → Envoi → statut shift "absent" (en attente validation manager)
 ```
 
-## 2. Parcours utilisateur : Manager
+## 2. Parcours utilisateur : Manager / Cadre
 
 ### 2.1 Vue service / équipe
 
@@ -78,16 +97,12 @@
 ### 2.2 Affectation manuelle
 
 ```
-[Vue planning] → Drag shift depuis palette vers cellule user/date
+[Vue planning] → Click sur demi-journée
+  → Popup : sélection type d'horaire + shift
   → Vérification conflits (double affectation, repos min)
-  → Si OK : affectation créée, statut "planifie"
+  → Si OK : affectation créée/modifiée, statut "planifie"
   → Si conflit : message explicite, possibilité override
 ```
-
-**Palette shifts**
-- Liste shifts disponibles (codes + couleurs du type d'horaire)
-- Click pour sélectionner, puis click cellule pour affecter
-- Ou drag & drop direct
 
 ### 2.3 Application rotation
 
@@ -140,8 +155,8 @@
 
 ```
 [Admin] → [Utilisateurs]
-  → Table : matricule, nom, email, équipe, site, rôle, statut (actif/désactivé)
-  → Actions : éditer (équipe, rôle, site), désactiver, réinitialiser mot de passe local
+  → Table : matricule, nom, email, équipe, site, rôle, cadre (flag), statut
+  → Actions : éditer (équipe, rôle, site, cadre), désactiver, réinitialiser mot de passe local
   → Import CSV : matricules → sync LDAP pour infos manquantes
 ```
 
@@ -166,38 +181,49 @@
 
 ## 4. Composants UI réutilisables
 
-### 4.1 CalendarGrid
+### 4.1 TopBar (nouveau)
 
-- Grille CSS Grid : 7 colonnes (jours) × N lignes (users)
-- Cellule : shift coloré (couleur du type d'horaire), code, icône statut
-- Drag & drop HTML5 natif
-- Responsive : scroll horizontal mobile, sticky headers
-- Vue service : regroupement users par équipe (séparateurs visuels)
+- Barre de navigation horizontale en haut (réductible)
+- Contient : logo, menu principal, filtres, options affichage, navigation période
+- Responsive : collapse en hamburger sur mobile
 
-### 4.2 ShiftBadge
+### 4.2 CalendarGrid
+
+- Grille CSS Grid : colonnes fixes (département, équipe, agent, chambre, navette) + colonnes jours
+- Chaque jour = 2 cellules (07:00-19:00 et 19:00-07:00)
+- Cellule : couleur type d'horaire, code shift
+- Click cellule → popup modification (manager/cadre)
+- Responsive : scroll horizontal, sticky colonnes gauche
+
+### 4.3 ShiftBadge
 
 - Pastille colorée avec code shift (couleur du type d'horaire)
 - Variantes : planifie (bordure), confirme (plein), absent (hachuré)
-- Taille : sm (vue mensuelle), md (vue hebdo), lg (popup)
+- Taille : sm (vue condensée), md (vue standard), lg (popup)
 
-### 4.3 UserAvatar
+### 4.4 DeviationIndicator
+
+- Petit point rouge sur agent/journée/semaine si écart règles métier
+- Click → tooltip détail déviation
+
+### 4.5 UserAvatar
 
 - Initiales si pas de photo
 - Badge statut : en ligne (vert), absent (rouge), inconnu (gris)
 
-### 4.4 NotificationBell
+### 4.6 NotificationBell (Phase 2+)
 
 - Badge compteur non lus
 - Dropdown : liste 10 dernières, click → action ou page dédiée
 
-### 4.5 Modal
+### 4.7 Modal
 
 - Overlay semi-transparent, fermeture ESC ou click extérieur
 - Tailles : sm (confirmation), md (formulaire), lg (aperçu rotation)
 
 ## 5. Navigation
 
-### 5.1 Menu principal (sidebar ou topbar selon viewport)
+### 5.1 Menu principal (topbar)
 
 | Item | Rôle | URL |
 |------|------|-----|
@@ -213,9 +239,9 @@
 
 ### 5.2 Responsive
 
-- Desktop : sidebar fixe 240px, contenu fluide
-- Tablet : sidebar rétractable (icônes)
-- Mobile : bottom nav 4 items, menu burger pour admin
+- Desktop : topbar complète, grille planning étendue
+- Tablet : topbar réduite (icônes), grille scrollable
+- Mobile : topbar hamburger, vue simplifiée (planning perso prioritaire)
 
 ## 6. États et feedback
 

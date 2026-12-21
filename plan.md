@@ -28,7 +28,7 @@ Application web de planning d'équipes pour entreprises industrielles et tertiai
 - **Framework** : React 18 + TypeScript
 - **Build** : Vite — rapide, HMR
 - **UI** : Tailwind CSS + shadcn/ui — beau par défaut, accessible
-- **Calendrier** : Custom (Grid CSS + drag & drop natif HTML5)
+- **Calendrier** : Custom (Grid CSS + demi-journées 07:00-19:00 / 19:00-07:00)
 - **State** : TanStack Query (React Query) — cache optimiste, sync auto
 
 ### Infrastructure
@@ -67,13 +67,14 @@ Application web de planning d'équipes pour entreprises industrielles et tertiai
 
 | Entité | Description |
 |--------|-------------|
-| `User` | Matricule, nom, prénom, email, rôle (admin/manager/cadre/user), site, flag cadre |
+| `User` | Matricule, nom, prénom, email, rôle (admin/manager/cadre/user), site, flag cadre, n° chambre, arrêt navette |
+| `Departement` | Département (regroupement organisationnel) |
 | `Service` | Service regroupant plusieurs équipes |
-| `Team` | Équipe, site, service, manager |
+| `Team` | Équipe, service, manager |
 | `ShiftType` | Type d'horaire (JOUR, NUIT, ASTREINTE, REPOS, CONGE, FORMATION, RC) |
 | `Shift` | Type de poste (jour/nuit/week-end), heure début/fin, couleur, type horaire |
 | `Rotation` | Cycle de roulement (ex: 3x8, 2x12), séquence de shifts |
-| `Assignment` | Affectation user/shift/date, statut (planifié/confirmé/absent) |
+| `Assignment` | Affectation user/shift/date/demi-journée, statut (planifié/confirmé/absent) |
 | `Site` | Site géographique, fuseau horaire |
 | `CalendarEvent` | Événement exceptionnel (formation, congé, réunion) |
 | `RCCounter` | Compteur RC par user (heures accumulées, jours transformés, solde CP) |
@@ -81,28 +82,30 @@ Application web de planning d'équipes pour entreprises industrielles et tertiai
 ### Relations clés
 - User → Team (N:1)
 - Team → Service (N:1)
+- Service → Departement (N:1)
 - Team → Rotation (N:1)
 - Shift → ShiftType (N:1)
-- Assignment → User + Shift + Date (N:1:1)
+- Assignment → User + Shift + Date + DemiJournee (N:1:1:1)
 - Rotation → Shift sequence (1:N ordered)
 
 ## 6. Fonctionnalités prioritaires
 
 ### Phase 1 — MVP (Semaines 1-4)
 - [ ] Auth LDAP (matricule + mdp Windows)
-- [ ] CRUD Users, Services, Teams, ShiftTypes, Shifts, Sites
-- [ ] Calendrier service (vue multi-équipes, 1 mois par défaut)
-- [ ] Affectation manuelle shift/user/date (drag & drop)
+- [ ] CRUD Users, Departements, Services, Teams, ShiftTypes, Shifts, Sites
+- [ ] Calendrier service (vue multi-équipes, 1 mois par défaut, demi-journées)
+- [ ] Affectation manuelle shift/user/date/demi-journée (click cellule)
 - [ ] Gestion des conflits (double affectation, repos minimum)
 - [ ] Suivi heures travaillées, congés, formation
 - [ ] Gestion RC (compteur, transformation CP)
+- [ ] Indicateurs déviations règles métier
 
 ### Phase 2 — Roulements (Semaines 5-8)
 - [ ] Définition cycles de rotation (templates)
 - [ ] Application auto roulement sur période
 - [ ] Vue mensuelle / trimestrielle / annuelle
 - [ ] Export PDF/Excel/ICS/JSON
-- [ ] Détection déviations règles métier
+- [ ] Détection déviations règles métier avancée
 
 ### Phase 3 — Avancé (Semaines 9-12)
 - [ ] Demandes d'échange de shift
@@ -116,7 +119,7 @@ Application web de planning d'équipes pour entreprises industrielles et tertiai
 ### Stratégie PostgreSQL
 - **Isolation level** : `READ COMMITTED` (défaut) ou `REPEATABLE READ` pour rapports
 - **Verrous** : `SELECT FOR UPDATE` sur affectations conflictuelles
-- **Contraintes** : `UNIQUE(user_id, date, shift_id)` pour éviter double booking
+- **Contraintes** : `UNIQUE(user_id, date, demi_journee, shift_id)` pour éviter double booking
 - **Retry** : backoff exponentiel sur deadlock (SQLAlchemy)
 
 ### Pool de connexions
