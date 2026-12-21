@@ -36,14 +36,38 @@ Choix des modèles et efforts pour développer et vérifier, en restant léger e
 
 ## OpenCode Go (secours)
 
-| Situation | Modèle | Effort |
-|-----------|--------|--------|
-| Volume (quota AG bas) | `deepseek-v4.1-flash` | medium |
-| Review/debug blocage | `glm-5.4` | high |
-| Debug difficile | `gemini-4-argon` ou `grok-4.7` | high |
-| UI/frontend | `qwen3.8-flash` | low |
-| Tests/docs/commits | `deepseek-v4.1-flash` | low |
-| Question jetable | `beam-contributor` (gratuit) | low |
+Modèles disponibles sur le compte :
+
+| Situation | Modèle | Effort | Justification |
+|-----------|--------|--------|---------------|
+| Volume (quota AG bas) | `deepseek-v4.1-flash` | medium | Grand quota, 1M contexte |
+| Volume alternatif | `glm-5.3` | medium | Grand quota, polyvalent |
+| Review/debug blocage | `glm-5.4` | high | Raisonnement renforcé |
+| Debug difficile | `gemini-4-argon` | high | Raisonnement lourd |
+| Debug difficile alt | `grok-4.7` | high | Alternative raisonnement |
+| Review sécurité | `claude-haiku-5-5` | high | Spécialisé sécurité |
+| Review sécurité alt | `gpt-6-luna` | high | Alternative sécurité |
+| UI/frontend | `qwen3.8-flash` | low | Rapide, spécialisé UI |
+| UI/frontend alt | `qwen3.7-plus` | low | Alternative UI |
+| Tests/docs/commits | `deepseek-v4.1-flash` | low | Économique |
+| Question jetable | `iceman-contributor-free` | low | Gratuit, durée limitée |
+| Multimodal (images, PDF) | `gemini-4-argon` | medium | Support multimodal |
+| Multimodal alt | `qwen3.8-flash` | low | Alternative multimodal |
+| Architecture complexe | `kimi-k3.1-pro` | high | Raisonnement fort |
+| Architecture alt | `qwen4-max` | high | Alternative architecture |
+| Tâche longue/gros repo | `deepseek-v4.1-flash` | high | 1M contexte |
+| Tâche longue alt | `kimi-k3.1-pro` | high | Alternative longue |
+| Mécanique/rename | `glm-5.3-flash` | low | Rapide, économique |
+| Mécanique alt | `mimo-v2.6-flash` | low | Alternative mécanique |
+| Raisonnement quotidien | `kimi-k3` | medium | Équilibré |
+| Raisonnement alt | `minimax-m3` | medium | Alternative équilibrée |
+| Haute performance | `hy4` | high | Performance |
+| Haute performance alt | `qwen3.8-max` | high | Alternative performance |
+| Flash rapide | `minimax-m3.1-flash` | low | Latence faible |
+| Long contexte | `longcat-2.5` | medium | Contexte étendu |
+| Pro polyvalent | `mimo-v2.6-pro` | medium | Polyvalent pro |
+| GPT récent | `gpt-5.6-luna` | medium | GPT récent |
+| DeepSeek pro | `deepseek-v4-pro` | high | DeepSeek renforcé |
 
 ## Règles pour rester léger et rapide
 
