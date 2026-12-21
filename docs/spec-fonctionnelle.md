@@ -15,7 +15,7 @@ Un seul champ `role` détermine automatiquement le niveau d'accès au planning (
 
 ### 1.2 Cloisonnement par Service
 
-- L'interface d'administration (`/admin/*`) est **multi-services** (réservée à `admin`).
+- L'interface d'administration (`/admin/*`, en-tête **`Planning - Admin`**) est **multi-services** (réservée à `admin`).
 - Sur le planning, les autres profils (`cadre`, `manager`, `agent`) sont strictement cloisonnés : ils ne voient que le **Service** auquel ils sont rattachés.
 - Les modifications sont auditées : qui, quand, ancienne valeur, nouvelle valeur.
 
@@ -90,10 +90,10 @@ Table `services` (`service_id`).
 | Code | string(20) | Oui |
 | Nom | string(100) | Oui |
 | Service | FK (`service_id`) | Oui |
-| Couleur | hex | Non |
+| Ordre | int >= 0 (défaut `10`, pas `10, 20, 30…`) | Oui |
 | Date clôture | date | Non |
 
-**Défaut** : Encadrement, Exploitation, Maintenance, Support
+**Défaut** : Encadrement, Exploitation, Maintenance, Support. Tri d'affichage : `(ordre ASC, nom ASC, id ASC)`. Le champ `couleur` est retiré des départements (conservé uniquement sur **Équipes** et **Types d'horaire**).
 
 ### 3.4 Équipes
 
@@ -104,9 +104,12 @@ Table `services` (`service_id`).
 | Description | text | Non |
 | Département | FK | Oui |
 | Couleur | hex | Non |
+| Ordre | int >= 0 (défaut `10`, pas `10, 20, 30…`) | Oui |
 | Date clôture | date | Non |
 | Manager | FK User | Oui |
 | Effectif cible | int | Non |
+
+Tri d'affichage : `(ordre ASC, nom ASC, id ASC)`.
 
 ### 3.5 Postes et composition d'équipe (`EquipePoste`)
 
@@ -117,8 +120,9 @@ Un poste = une fonction. Indépendant, réutilisable entre équipes.
 | Code | string(20) | Oui |
 | Nom | string(100) | Oui |
 | Description | text | Non |
-| Couleur | hex | Non |
 | Date clôture | date | Non |
+
+Le champ `couleur` est retiré des postes (conservé uniquement sur **Équipes** et **Types d'horaire**). L'ordre d'affichage d'un poste est porté par son association à une équipe (`EquipePoste.ordre`), car un même poste peut apparaître dans plusieurs équipes dans un ordre différent.
 
 Table de composition **`equipe_postes` (`EquipePoste`)** :
 
@@ -127,12 +131,16 @@ Table de composition **`equipe_postes` (`EquipePoste`)** :
 | id | int | PK |
 | equipe_id | FK (`teams.id`) | Oui |
 | poste_id | FK (`postes.id`) | Oui |
+| ordre | int >= 0 | Défaut `10` (ex. `10, 20, 30…`), tri `(ordre ASC, nom ASC, id ASC)` |
 
-Contrainte d'unicité : `UNIQUE(equipe_id, poste_id)`. Permet de gérer directement la composition d'une équipe (postes rattachés et agents affectés à chaque poste).
+Contrainte d'unicité : `UNIQUE(equipe_id, poste_id)`. À chaque poste d'une équipe, on peut associer :
+- des **agents** sur période (`affectations_agent_poste`) avec séparation **actifs/à venir** et **historique** (`date_fin < today`) affiché en dessous (possibilité de clôturer/modifier une période sans supprimer l'historique) ;
+- des **plans de roulement** sur période (`affectations_plan_poste`, anti-chevauchement par `(equipe_id, poste_id)`, même `service_id`, actifs + historique) ;
+- des **jours fériés** optionnels (`equipe_poste_jours_feries` → référentiel `jours_feries`).
 
 ### 3.6 Affectation agent → poste + équipe (`AffectationAgentPoste`)
 
-Table `affectations_agent_poste`. Un agent = un poste max sur période, une équipe max sur période (sans chevauchement pour un même agent).
+Table `affectations_agent_poste`. Un agent = un poste max sur période, une équipe max sur période (sans chevauchement pour un même agent). Les affectations actives/à venir (`date_fin` null ou `>= today`) sont séparées de l'**historique** (`date_fin < today`) ; il est possible de clôturer ou modifier une période sans supprimer l'historique.
 
 | Champ | Type | Description |
 |-------|------|-------------|
@@ -143,14 +151,14 @@ Table `affectations_agent_poste`. Un agent = un poste max sur période, une équ
 | date_debut | date | Début |
 | date_fin | date | Fin (null = indéfini) |
 
-### 3.7 Affectation plan roulement → poste + équipe (période)
+### 3.7 Affectation plan roulement → poste + équipe (`affectations_plan_poste`)
 
-Un seul plan valable sur une période pour un poste dans une équipe.
+Table `affectations_plan_poste`. Un seul plan valable sur une période pour un poste dans une équipe (anti-chevauchement par `(equipe_id, poste_id)`). Le plan doit appartenir au même `service_id` que l'équipe. Séparation **actifs/à venir** et **historique** (`date_fin < today`).
 
 | Champ | Type | Description |
 |-------|------|-------------|
 | id | int | Identifiant |
-| plan_roulement_id | FK | Plan |
+| plan_roulement_id | FK | Plan (même `service_id` que l'équipe) |
 | poste_id | FK | Poste |
 | equipe_id | FK | Équipe |
 | date_debut | date | Début (décale cycle) |
@@ -243,11 +251,10 @@ Un seul plan valable sur une période pour un poste dans une équipe.
 
 ### 4.4 Jours fériés
 
-- Table `JourFerie` : nom, date, type (`date_annuel` / `chome_specifique`), `poste_id` (nullable)
-- Si `poste_id` = null : férié global (tous postes)
-- Si `poste_id` renseigné : férié spécifique à ce poste
-- Le cycle n'est pas décalé : le jour férié remplace le type d'horaire généré
-- Exemple : cycle = 4 JT/semaine, mercredi = férié → 3 JT + 1 FERIE
+- Référentiel `jours_feries` (`JourFerie`) : nom, date, type (`date_annuel` / `chome_specifique`), CRUD `/admin/jours-feries` + page `/admin/jours-feries`.
+- Association optionnelle par couple équipe/poste via la table `equipe_poste_jours_feries`.
+- Le cycle n'est pas décalé : le jour férié remplace le type d'horaire généré.
+- Exemple : cycle = 4 JT/semaine, mercredi = férié → 3 JT + 1 FERIE.
 
 ## 5. Règles métier et déviations
 
@@ -558,8 +565,7 @@ User A demande → User B accepte → Manager valide → Effectif
 
 ### 15.2 Jours fériés
 
-- Voir §4.4. Table `JourFerie` avec `poste_id` nullable.
-- Global si `poste_id` = null, spécifique poste sinon.
+- Voir §4.4. Référentiel `jours_feries` (`JourFerie`), associable optionnellement aux couples équipe/poste via `equipe_poste_jours_feries`.
 - Majoration auto si shift férié (taux configurable)
 
 ### 15.3 Astreintes
@@ -593,6 +599,12 @@ User A demande → User B accepte → Manager valide → Effectif
 | Email transporteur | — | Admin |
 | Email interne copie | — | Admin |
 | Langue | fr | User |
+
+## 18. Import JSON initial (CLI)
+
+Commandes CLI idempotentes pour l'initialisation des données :
+- `python -m app.cli import-postes <chemin|->`
+- `python -m app.cli import-agents <chemin|-> [--service-code CODE]`
 
 ---
 

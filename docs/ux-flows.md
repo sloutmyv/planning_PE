@@ -140,6 +140,8 @@
 
 ## 3. Parcours utilisateur : Admin
 
+L'en-tête de l'interface d'administration affiche **`Planning - Admin`** (application multi-services).
+
 ### 3.0 Parcours démarrage (`/admin/parcours`)
 
 ```
@@ -215,8 +217,9 @@ Fiche Agent simplifiée (sans les sections 3 & 4 dédiées aux anciens droits/te
 
 [Admin] → [Départements]
   → Prérequis : ≥ 1 Service
-  → Table : code, nom, service, couleur, date_cloture
-  → CRUD : code, nom, service (dropdown), couleur, date_cloture
+  → Table : code, nom, service, ordre, date_cloture (sans couleur)
+  → CRUD : code, nom, service (dropdown), ordre (10, 20, 30… ; défaut 10), date_cloture
+  → Tri planning : (ordre ASC, nom ASC, id ASC)
   → Défaut : Encadrement, Exploitation, Maintenance, Support
 ```
 
@@ -225,18 +228,21 @@ Fiche Agent simplifiée (sans les sections 3 & 4 dédiées aux anciens droits/te
 ```
 [Admin] → [Équipes] (/admin/equipes)
   → Prérequis : ≥ 1 Département
-  → Table : code, nom, description, département, couleur, date_cloture, manager, effectif_cible
-  → CRUD : tous champs
-  → Vue **Composition** : liste les postes rattachés (`EquipePoste`) et les agents affectés à chaque poste (`AffectationAgentPoste`), avec rattachement / détachement direct
+  → Table : code, nom, description, département, couleur, ordre, date_cloture, manager, effectif_cible
+  → CRUD : tous champs (ordre 10, 20, 30… ; défaut 10 ; tri (ordre ASC, nom ASC, id ASC))
+  → Vue **Composition** : pour chaque poste rattaché (`EquipePoste`, ordre configurable par équipe) :
+      • Agents sur période (`affectations_agent_poste`) : section **actifs/à venir** + section **historique** (`date_fin < today`) en dessous, modification/clôture de période sans supprimer l'historique
+      • Plans de roulement sur période (`affectations_plan_poste`) : actifs/à venir + historique, même `service_id`, anti-chevauchement par `(equipe_id, poste_id)`
+      • Jours fériés optionnels (`equipe_poste_jours_feries` → référentiel `/admin/jours-feries`)
 ```
 
 ### 3.8 Gestion postes
 
 ```
 [Admin] → [Postes]
-  → Table : code, nom, description, couleur, date_cloture
+  → Table : code, nom, description, date_cloture (sans couleur)
   → CRUD : tous champs
-  → Note : poste indépendant, réutilisable entre équipes via `EquipePoste`
+  → Note : poste indépendant, réutilisable entre équipes via `EquipePoste` ; l'ordre d'affichage est défini par équipe dans la vue Composition
 ```
 
 ### 3.9 Suppression avec avertissement et gestion des liaisons
@@ -261,10 +267,11 @@ Lorsqu'une suppression est bloquée par `409 CONFLICT_IN_USE` (`context.links`),
 ### 3.10 Gestion jours fériés
 
 ```
-[Admin] → [Jours fériés]
-  → Table : nom, date, type (date_annuel / chome_specifique), poste (nullable)
-  → CRUD : nom, date, type, poste (dropdown, optionnel)
-  → Global si poste = null, spécifique sinon
+[Admin] → [Jours fériés] (/admin/jours-feries)
+  → Table : nom, date, type (date_annuel / chome_specifique)
+  → CRUD : nom, date, type
+  → Associable optionnellement aux postes d'une équipe depuis la vue Composition (`/admin/equipes`) via `equipe_poste_jours_feries`
+  → Suppression protégée (`409 CONFLICT_IN_USE` + détachement via `detach-links`)
 ```
 
 ### 3.11 Gestion transport

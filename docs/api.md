@@ -1,5 +1,7 @@
 # API Specification — Planning PE
 
+> Application multi-services (en-tête admin : **`Planning - Admin`**).
+
 ## Base
 
 - URL : `/api/v1`
@@ -305,27 +307,40 @@ Gestion services (table `services`).
 
 Gestion départements. **Prérequis** : ≥ 1 Service.
 
-**Champs** : code, nom, service_id, couleur, date_cloture
+**Champs** : code, nom, service_id, `ordre` (`int >= 0`, défaut `10`), date_cloture (tri : `(ordre ASC, nom ASC, id ASC)` ; `couleur` retiré)
 
 ### CRUD /admin/equipes
 
 Gestion équipes. **Prérequis** : ≥ 1 Département.
 
-**Champs** : code, nom, description, departement_id, couleur, date_cloture, manager_id, effectif_cible
+**Champs** : code, nom, description, departement_id, couleur, `ordre` (`int >= 0`, défaut `10`), date_cloture, manager_id, effectif_cible (tri : `(ordre ASC, nom ASC, id ASC)`)
 
-#### Composition d'équipe (`EquipePoste` + `AffectationAgentPoste`)
+#### Composition d'équipe (`EquipePoste`, `AffectationAgentPoste`, `AffectationPlanPoste`, `equipe_poste_jours_feries`)
 
-- `GET /admin/equipes/{id}/composition` — liste des postes rattachés (`equipe_postes`) et des agents affectés à chaque poste (`affectations_agent_poste`)
-- `POST /admin/equipes/{id}/postes` — rattacher un poste existant à l'équipe (`{"poste_id": 10}`)
+- `GET /admin/equipes/{id}/composition` — liste enrichie des postes rattachés (`equipe_postes`, tri `(ordre ASC, nom ASC, id ASC)`) avec, pour chaque poste :
+  - `ordre` (`int >= 0`, défaut `10`)
+  - `agents` — affectations actives / à venir (`date_fin` null ou `>= today`)
+  - `agents_historique` — affectations passées (`date_fin < today`)
+  - `plans_roulement` — affectations de plan actives / à venir
+  - `plans_roulement_historique` — affectations de plan passées (`date_fin < today`)
+  - `jours_feries` — jours fériés optionnels associés au couple `(equipe_id, poste_id)`
+- `POST /admin/equipes/{id}/postes` — rattacher un poste existant à l'équipe (`{"poste_id": 10, "ordre": 10}`)
+- `PUT /admin/equipes/{id}/postes/{poste_id}` — mettre à jour le lien équipe↔poste (notamment `ordre`)
 - `DELETE /admin/equipes/{id}/postes/{poste_id}` — détacher un poste de l'équipe
 - `POST /admin/equipes/{id}/postes/{poste_id}/agents` — affecter un agent à un poste de l'équipe (`user_id`, `date_debut`, `date_fin` nullable)
+- `PUT /admin/equipes/{id}/affectations/{affectation_id}` — modifier ou clôturer une période d'affectation agent↔poste sans supprimer l'historique
 - `DELETE /admin/equipes/{id}/affectations/{affectation_id}` — retirer / supprimer une affectation agent↔poste d'équipe
+- `POST /admin/equipes/{id}/postes/{poste_id}/plans-roulement` — affecter un plan de roulement à un poste de l'équipe (`plan_roulement_id`, `date_debut`, `date_fin` nullable ; anti-chevauchement par `(equipe_id, poste_id)`, même `service_id`)
+- `PUT /admin/equipes/{id}/affectations-plan/{id}` — modifier ou clôturer une période d'affectation plan↔poste sans supprimer l'historique
+- `DELETE /admin/equipes/{id}/affectations-plan/{id}` — supprimer une affectation plan↔poste
+- `POST /admin/equipes/{id}/postes/{poste_id}/jours-feries` — associer un jour férié optionnel (`{"jour_ferie_id": 1}`) au couple équipe↔poste
+- `DELETE /admin/equipes/{id}/postes/{poste_id}/jours-feries/{jour_ferie_id}` — dissocier un jour férié du couple équipe↔poste
 
 ### CRUD /admin/postes
 
 Gestion postes (indépendants et réutilisables entre équipes).
 
-**Champs** : code, nom, description, couleur, date_cloture
+**Champs** : code, nom, description, date_cloture (`couleur` retiré ; l'ordre d'affichage est porté par `EquipePoste.ordre`)
 
 ### CRUD /admin/agents
 
@@ -347,6 +362,8 @@ Endpoints de détachement / réaffectation préalable :
 - `POST /admin/equipes/{id}/detach-links`
 - `POST /admin/postes/{id}/detach-links`
 - `POST /admin/agents/{id}/detach-links`
+- `POST /admin/plans-roulement/{id}/detach-links`
+- `POST /admin/jours-feries/{id}/detach-links`
 
 ### CRUD /admin/types-horaire
 
@@ -417,9 +434,18 @@ Liste affectations avec filtres.
 
 ### CRUD /admin/jours-feries
 
-Gestion jours fériés.
+Gestion du référentiel des jours fériés (table `jours_feries`).
 
-**Champs** : nom, date, type (`date_annuel` / `chome_specifique`), poste_id (nullable)
+- `GET /admin/jours-feries` — liste paginée des jours fériés
+- `POST /admin/jours-feries` — créer un jour férié
+- `GET /admin/jours-feries/{id}` — détail d'un jour férié
+- `PUT /admin/jours-feries/{id}` — modifier un jour férié
+- `DELETE /admin/jours-feries/{id}` — supprimer un jour férié (`409 CONFLICT_IN_USE` s'il est associé à des couples équipe/poste via `equipe_poste_jours_feries`)
+- `POST /admin/jours-feries/{id}/detach-links` — détacher les associations équipe/poste avant suppression
+
+**Champs** : `nom`, `date`, `type` (`date_annuel` / `chome_specifique`)
+
+**Association optionnelle équipe/poste** : via `POST /admin/equipes/{id}/postes/{poste_id}/jours-feries` et `DELETE /admin/equipes/{id}/postes/{poste_id}/jours-feries/{jour_ferie_id}` (table `equipe_poste_jours_feries`).
 
 ---
 

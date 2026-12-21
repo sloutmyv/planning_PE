@@ -1,5 +1,7 @@
 # Planning PE — Plan de développement
 
+> **Note** : Application multi-services — l'en-tête de l'interface d'administration affiche **`Planning - Admin`** (remplace l'ancien titre spécifique « Planning PE — Admin »).
+
 ## 1. Vision
 
 Application web de planning d'équipes pour entreprises industrielles et tertiaires. Outil de management opérationnel : projection sur plusieurs mois/années avec plans de roulement définis en amont, puis modification en temps réel pour coller à la réalité terrain. Réutilisable et modulable. Modules optionnels transport et base vie pour Prony Energies.
@@ -83,10 +85,10 @@ Service
 |--------|-------------|
 | `User` | Matricule, nom, prénom, email, statut, type_agent, `role` (`admin` / `cadre` / `manager` / `agent`), `service_id`, `departement_id`, `equipe_id`, `date_depart` (`acces_planning` exposé en propriété dérivée lecture seule) |
 | `Service` | Service organisationnel (table `services`), code, nom, fuseau horaire, adresse |
-| `Departement` | Département, `service_id`, couleur, date_cloture |
-| `Team` | Équipe, département, description, couleur, date_cloture, manager, effectif_cible |
-| `Poste` | Poste indépendant et réutilisable entre équipes, description, couleur, date_cloture |
-| `EquipePoste` | Association réutilisable Équipe ↔ Poste (table `equipe_postes` : `id`, `equipe_id`, `poste_id`, unique `(equipe_id, poste_id)`) |
+| `Departement` | Département, `service_id`, `ordre` (`int >= 0`, défaut `10`), date_cloture (sans `couleur`) |
+| `Team` | Équipe, département, description, `couleur`, `ordre` (`int >= 0`, défaut `10`), date_cloture, manager, effectif_cible |
+| `Poste` | Poste indépendant et réutilisable entre équipes, description, date_cloture (sans `couleur` ; l'ordre est porté par `EquipePoste`) |
+| `EquipePoste` | Association réutilisable Équipe ↔ Poste (table `equipe_postes` : `id`, `equipe_id`, `poste_id`, `ordre` `int >= 0` défaut `10`, unique `(equipe_id, poste_id)`) |
 | `ShiftType` | Type d'horaire (25 types : JT, JTC, AS_SITE, AS_DOM, CP, RC, FERIE, REPOS, etc.) |
 | `PlanRoulementJournalier` | Plan journalier (nom, description, type horaire, heures début/fin, `service_id`) |
 | `PlanRoulement` | Cycle de roulement multi-semaines 1–52 (nom, type, temps_pause, duree_semaines, sequence, `service_id`) |
@@ -97,17 +99,27 @@ Service
 | `Transport` | Transport planifié |
 | `Chambre` | Chambre base vie (nom, `service_id`) |
 | `MiseABlanc` | Mise à blanc chambre |
-| `JourFerie` | Jour férié (nom, date, type: date_annuel / chome_specifique, poste_id nullable) |
+| `JourFerie` | Jour férié (table `jours_feries` : nom, date, type: date_annuel / chome_specifique, associable optionnellement aux couples équipe/poste via `equipe_poste_jours_feries`) |
+
+**Couleurs et ordre d'affichage** :
+- Le champ `couleur` est conservé **uniquement** sur **`Team` (Équipes)** et **`ShiftType` (Types d'horaire)** ; il est retiré de `Departement` et `Poste`.
+- La colonne `ordre` (`int >= 0`, défaut `10`, ex. `10, 20, 30…`) pilote l'ordre d'affichage du planning sur `Departement`, `Team` et `EquipePoste` (un même poste pouvant figurer dans plusieurs équipes dans un ordre différent). Tri par `(ordre ASC, nom ASC, id ASC)`.
 
 ### Affectations périodiques (source unique de vérité)
 
 | Relation | Table | Description |
 |----------|-------|-------------|
-| Équipe ↔ Poste | `equipe_postes` (`EquipePoste`) | Rattachement réutilisable d'un poste à une équipe (`unique (equipe_id, poste_id)`) |
-| Agent → Poste + Équipe | `affectations_agent_poste` (`AffectationAgentPoste`) | Affectation agent à un poste dans une équipe sur période (sans chevauchement pour un même agent) |
-| PlanRoulement → Poste + Équipe | `AffectationPlanPoste` | Affectation plan roulement à un poste dans une équipe sur période |
+| Équipe ↔ Poste | `equipe_postes` (`EquipePoste`) | Rattachement réutilisable d'un poste à une équipe (`ordre`, `unique (equipe_id, poste_id)`) |
+| Agent → Poste + Équipe | `affectations_agent_poste` (`AffectationAgentPoste`) | Affectation agent à un poste dans une équipe sur période (sans chevauchement pour un même agent ; actifs/à venir séparés de l'historique `date_fin < today`) |
+| PlanRoulement → Poste + Équipe | `affectations_plan_poste` (`AffectationPlanPoste`) | Affectation plan de roulement à un poste dans une équipe sur période (anti-chevauchement par `(equipe_id, poste_id)`, même `service_id`, actifs + historique) |
+| Équipe+Poste ↔ Jour férié | `equipe_poste_jours_feries` | Association optionnelle de jours fériés (`jours_feries`) à un poste d'une équipe |
 | Agent → ArrêtNavette | `AffectationAgentArret` | Affectation agent à un arrêt sur période |
 | Agent → Chambre | `AffectationAgentChambre` | Affectation agent à une chambre sur période |
+
+### Import JSON initial (CLI idempotente)
+
+- `python -m app.cli import-postes <chemin|->`
+- `python -m app.cli import-agents <chemin|-> [--service-code CODE]`
 
 **Note** : Les champs `n_chambre` et `arret_navette` sur `User` sont supprimés. La source unique de vérité est les tables d'affectation périodiques. Les vues planning affichent la chambre/navette via jointure sur la période courante.
 
