@@ -70,7 +70,7 @@ Service
 
 **Ordre de création recommandé (et prérequis)** :
 - **Chaîne Organisation** : `Service` → `Département` (exige ≥ 1 Service) → `Équipe` (exige ≥ 1 Département) → `Postes` (associés aux équipes) → `Agents` (affectés aux postes d'équipe).
-- **Chaîne Roulements** : `Types d'horaire` → `Plans journaliers` (exige ≥ 1 Service et ≥ 1 Type d'horaire) → `Plans de roulement` (exige ≥ 1 Service et ≥ 1 Plan journalier éligible roulement).
+- **Chaîne Roulements** : `Types d'horaire` → `Roulements journaliers` (exige ≥ 1 Service et ≥ 1 Type d'horaire ; route `/admin/plans-journalier`) → `Plans de roulement` (exige ≥ 1 Service et ≥ 1 Roulement journalier éligible roulement).
 
 ### 3.2 Services
 
@@ -199,7 +199,9 @@ Table `affectations_plan_poste`. Un seul plan valable sur une période pour un p
 
 **Note** : `FERIE` n'est pas utilisable dans roulement car il remplace automatiquement le type généré (§4.4).
 
-### 3.9 Plans de roulement journalier
+### 3.9 Roulements journaliers
+
+> Route technique conservée : `/admin/plans-journalier` (`/api/v1/admin/plans-journalier`), intitulé affiché : **Roulements journaliers**.
 
 | Attribut | Type | Description |
 |----------|------|-------------|
@@ -211,28 +213,45 @@ Table `affectations_plan_poste`. Un seul plan valable sur une période pour un p
 | heure_fin | time | Fin (défaut 19:00) |
 | service_id | FK | Service |
 
-**Note sur les heures** : Les heures début/fin définissent la durée théorique du plan journalier (pour calcul heures). L'affichage planning est toujours en demi-journées fixes 07-19 / 19-07. Un plan journalier avec heures différentes (ex: 06:00-14:00) est affiché dans la demi-journée correspondante mais sa durée réelle est utilisée pour les calculs d'heures.
+**Note sur les heures** : Les heures début/fin définissent la durée théorique du roulement journalier (pour calcul heures). L'affichage planning est toujours en demi-journées fixes 07-19 / 19-07. Un roulement journalier avec heures différentes (ex: 06:00-14:00) est affiché dans la demi-journée correspondante mais sa durée réelle est utilisée pour les calculs d'heures.
 
-**Interventions d'astreinte fractionnées** : Voir §5.3. Les interventions réelles (ex: 2h→4h + 12h→18h15) sont stockées dans une table séparée `InterventionAstreinte` liée à l'Assignment, pas dans le plan journalier.
+**Interventions d'astreinte fractionnées** : Voir §5.3. Les interventions réelles (ex: 2h→4h + 12h→18h15) sont stockées dans une table séparée `InterventionAstreinte` liée à l'Assignment, pas dans le roulement journalier.
 
 ### 3.10 Plans de roulement
+
+Le champ `type` (`journee` / `quart`) est supprimé : un plan de roulement est désormais un cycle multi-semaines générique supportant **0, 1 ou plusieurs roulements journaliers sur une même journée** (exploitation 24h/24).
 
 | Attribut | Type | Description |
 |----------|------|-------------|
 | id | int | Identifiant |
 | nom | string(100) | Nom |
 | description | text | Description |
-| type | enum | `journee` / `quart` |
 | temps_pause | int (minutes) | Pause |
 | duree_semaines | int | Cycle en semaines (1–52, ex. 16 semaines) |
-| sequence | JSON | Plans journaliers par semaine/jour |
+| sequence | JSON | Liste de semaines et jours contenant `plan_journalier_ids` (0, 1 ou plusieurs IDs sans doublon par jour) |
 | service_id | FK | Service |
+
+**Format de `sequence`** :
+```json
+[
+  {
+    "semaine": 1,
+    "jours": [
+      {"jour": 1, "plan_journalier_ids": [10, 12]},
+      {"jour": 2, "plan_journalier_ids": [10]},
+      {"jour": 3, "plan_journalier_ids": []}
+    ]
+  }
+]
+```
+- Aucun doublon d'ID dans `plan_journalier_ids` sur un même jour.
+- **Compatibilité legacy** : en entrée API, `plan_journalier_id` est automatiquement converti en `plan_journalier_ids` lors de la validation.
 
 ## 4. Génération et modification du planning
 
 ### 4.1 Génération initiale
 
-1. Admin définit : types horaire, plans journaliers, plans roulement
+1. Admin définit : types horaire, roulements journaliers, plans de roulement
 2. Admin affecte : plan roulement → poste + équipe (période)
 3. Système génère les affectations pour chaque agent selon son poste et son plan
 4. Décalage : date de début de période du plan roulement décale le cycle
@@ -251,7 +270,11 @@ Table `affectations_plan_poste`. Un seul plan valable sur une période pour un p
 
 ### 4.4 Jours fériés
 
-- Référentiel `jours_feries` (`JourFerie`) : nom, date, type (`date_annuel` / `chome_specifique`), CRUD `/admin/jours-feries` + page `/admin/jours-feries`.
+- Référentiel `jours_feries` (`JourFerie`), structuré en **2 catégories distinctes** :
+  1. **`date_annuel`** (jour férié fixe annuel récurrent sans année) : `jour` (`1..31`), `mois` (`1..12`), `date: null`. Validation calendaire sur année bissextile `2024` : `29/02` autorisé ; `30/02`, `31/02`, `31/04` rejetés en `422`. Affiché au format `14 juillet`.
+  2. **`chome_specifique`** (jour férié spécifique daté) : `date` (`YYYY-MM-DD`), `jour: null`, `mois: null`. Affiché au format `06/04/2026`.
+- CRUD `/admin/jours-feries` + page `/admin/jours-feries` organisée en **2 sections visuelles distinctes**.
+- Tri par défaut : `date_annuel` d'abord par `(mois ASC, jour ASC, nom ASC, id ASC)`, puis `chome_specifique` par `(date ASC, nom ASC, id ASC)`.
 - Association optionnelle par couple équipe/poste via la table `equipe_poste_jours_feries`.
 - Le cycle n'est pas décalé : le jour férié remplace le type d'horaire généré.
 - Exemple : cycle = 4 JT/semaine, mercredi = férié → 3 JT + 1 FERIE.

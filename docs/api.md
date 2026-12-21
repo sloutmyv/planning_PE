@@ -293,7 +293,7 @@ Supprimer (soft delete).
 
 ### GET /admin/setup-status
 
-État d'avancement du parcours administrateur (`/admin/parcours`) et vérification des prérequis des chaînes **Organisation** (`Service → Département → Équipe → Postes → Agents`) et **Roulements** (`Types d'horaire → Plans journaliers → Plans de roulement`).
+État d'avancement du parcours administrateur (`/admin/parcours`) et vérification des prérequis des chaînes **Organisation** (`Service → Département → Équipe → Postes → Agents`) et **Roulements** (`Types d'horaire → Roulements journaliers → Plans de roulement`).
 
 **Note dashboard** : L'objet `AdminDashboardCounts` expose le compteur `services` (remplace `sites`).
 
@@ -321,9 +321,9 @@ Gestion équipes. **Prérequis** : ≥ 1 Département.
   - `ordre` (`int >= 0`, défaut `10`)
   - `agents` — affectations actives / à venir (`date_fin` null ou `>= today`)
   - `agents_historique` — affectations passées (`date_fin < today`)
-  - `plans_roulement` — affectations de plan actives / à venir
-  - `plans_roulement_historique` — affectations de plan passées (`date_fin < today`)
-  - `jours_feries` — jours fériés optionnels associés au couple `(equipe_id, poste_id)`
+  - `plans_roulement` — affectations de plan actives / à venir (sans champ `type`)
+  - `plans_roulement_historique` — affectations de plan passées (`date_fin < today`, sans champ `type`)
+  - `jours_feries` — jours fériés optionnels associés au couple `(equipe_id, poste_id)` (formatés `14 juillet` pour `date_annuel`, `06/04/2026` pour `chome_specifique`)
 - `POST /admin/equipes/{id}/postes` — rattacher un poste existant à l'équipe (`{"poste_id": 10, "ordre": 10}`)
 - `PUT /admin/equipes/{id}/postes/{poste_id}` — mettre à jour le lien équipe↔poste (notamment `ordre`)
 - `DELETE /admin/equipes/{id}/postes/{poste_id}` — détacher un poste de l'équipe
@@ -373,15 +373,30 @@ Gestion types horaire.
 
 ### CRUD /admin/plans-journalier
 
-Gestion plans roulement journalier. **Prérequis** : ≥ 1 Service et ≥ 1 Type d'horaire.
+Gestion des **roulements journaliers** (route technique `/api/v1/admin/plans-journalier` et UI `/admin/plans-journalier` conservées, intitulé affiché : **Roulements journaliers**). **Prérequis** : ≥ 1 Service et ≥ 1 Type d'horaire.
 
 **Champs** : nom, description, type_horaire_id, heure_debut, heure_fin, service_id
 
 ### CRUD /admin/plans-roulement
 
-Gestion plans roulement (multi-semaines `1–52`). **Prérequis** : ≥ 1 Service et ≥ 1 Plan journalier éligible roulement.
+Gestion des plans de roulement (multi-semaines `1–52`, exploitation 24h/24). **Prérequis** : ≥ 1 Service et ≥ 1 Roulement journalier éligible roulement.
 
-**Champs** : nom, description, type, temps_pause, duree_semaines, sequence, service_id
+**Champs** : `nom`, `description`, `temps_pause`, `duree_semaines`, `sequence`, `service_id` (le champ `type` et le filtre `type` sont supprimés).
+
+**Format de `sequence`** :
+```json
+[
+  {
+    "semaine": 1,
+    "jours": [
+      {"jour": 1, "plan_journalier_ids": [10, 12]},
+      {"jour": 2, "plan_journalier_ids": []}
+    ]
+  }
+]
+```
+- Chaque jour accepte 0, 1 ou plusieurs roulements journaliers dans `plan_journalier_ids`, sans doublon d'ID sur un même jour.
+- **Compatibilité legacy** : côté validation d'entrée, `plan_journalier_id` est automatiquement converti en `plan_journalier_ids`.
 
 ---
 
@@ -434,16 +449,18 @@ Liste affectations avec filtres.
 
 ### CRUD /admin/jours-feries
 
-Gestion du référentiel des jours fériés (table `jours_feries`).
+Gestion du référentiel des jours fériés (table `jours_feries`), répartis en **2 catégories distinctes** :
+- **`date_annuel`** (fixe annuel récurrent sans année) : `jour` (`1..31`), `mois` (`1..12`), `date: null`. Validation calendaire sur année bissextile `2024` (`29/02` autorisé ; `30/02`, `31/02`, `31/04` rejetés en `422`).
+- **`chome_specifique`** (spécifique daté) : `date` (`YYYY-MM-DD`), `jour: null`, `mois: null`.
 
-- `GET /admin/jours-feries` — liste paginée des jours fériés
+- `GET /admin/jours-feries` — liste paginée des jours fériés, triée : `date_annuel` d'abord par `(mois ASC, jour ASC, nom ASC, id ASC)`, puis `chome_specifique` par `(date ASC, nom ASC, id ASC)`
 - `POST /admin/jours-feries` — créer un jour férié
 - `GET /admin/jours-feries/{id}` — détail d'un jour férié
 - `PUT /admin/jours-feries/{id}` — modifier un jour férié
 - `DELETE /admin/jours-feries/{id}` — supprimer un jour férié (`409 CONFLICT_IN_USE` s'il est associé à des couples équipe/poste via `equipe_poste_jours_feries`)
 - `POST /admin/jours-feries/{id}/detach-links` — détacher les associations équipe/poste avant suppression
 
-**Champs** : `nom`, `date`, `type` (`date_annuel` / `chome_specifique`)
+**Champs** : `nom`, `type` (`date_annuel` / `chome_specifique`), `jour` (`1..31` ou `null`), `mois` (`1..12` ou `null`), `date` (`YYYY-MM-DD` ou `null`)
 
 **Association optionnelle équipe/poste** : via `POST /admin/equipes/{id}/postes/{poste_id}/jours-feries` et `DELETE /admin/equipes/{id}/postes/{poste_id}/jours-feries/{jour_ferie_id}` (table `equipe_poste_jours_feries`).
 

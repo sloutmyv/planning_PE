@@ -240,6 +240,33 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 
 ---
 
+### Bloc 2.8 — Roulements multi-créneaux 24h/24, jours fériés 2 catégories & ergonomie admin
+
+**Objectif** : Renommer les « Roulements journaliers », simplifier `PlanRoulement` pour l'exploitation 24h/24, séparer les jours fériés en 2 catégories strictes et harmoniser l'UX d'administration.
+
+**Livrables** :
+- [ ] Renommage fonctionnel « Plans journalier(s) » → **« Roulements journaliers » / « Roulement journalier »** dans les libellés UI, guides et docs (routes techniques `/admin/plans-journalier` et `/api/v1/admin/plans-journalier` conservées)
+- [ ] `PlanRoulement` sans champ `type` (`journee`/`quart`) ni filtre `type` ; `sequence` multi-créneaux 24h/24 (`plan_journalier_ids`, 0..N sans doublon par jour) + compatibilité legacy en entrée (`plan_journalier_id` converti en `plan_journalier_ids`)
+- [ ] `JourFerie` en 2 catégories distinctes :
+  - `date_annuel` (`jour: 1..31`, `mois: 1..12`, `date: null`, validation calendaire sur année bissextile 2024 : `29/02` autorisé, `30/02`, `31/02`, `31/04` rejetés en `422`)
+  - `chome_specifique` (`date: YYYY-MM-DD`, `jour: null`, `mois: null`)
+  - 2 sections visuelles distinctes sur `/admin/jours-feries`, affichage formaté (`14 juillet` vs `06/04/2026`) dans la composition d'équipe, tri API dédié
+- [ ] `/admin/equipes` : retrait de la colonne `Postes / Agents` ; ligne dépliable (chevron) affichant les postes (`ordre ASC`), leurs agents en cours (`active = true`) et leur plan de roulement en cours (`active = true`)
+- [ ] Modale `Composition` d'équipe : bouton **`Modifier`** (édition inline de `date_debut`/`date_fin`, vider `date_fin` rouvre une affectation clôturée) à la place de `Clôturer` sur les affectations actives ET historiques ; badges d'état (`En cours`, `Se termine aujourd'hui`, `Jusqu'au YYYY-MM-DD`, `À venir`)
+- [ ] `/admin/agents` : colonne `Rattachement` sur 2 lignes (ligne 1 : Service ; ligne 2 : `Département · Équipe`, sans troncature)
+- [ ] Harmonisation hauteur `<input>` et `<select>` (`40px` / `h-10` en base dans `index.css`, `h-8` sur les barres inline compactes)
+
+**Critères d'acceptation** :
+- Tous les libellés utilisateurs affichent « Roulements journaliers » / « Roulement journalier » tout en conservant les routes `/admin/plans-journalier` et `/api/v1/admin/plans-journalier`
+- Le champ et le filtre `type` n'existent plus sur `PlanRoulement` (y compris dans `plans_roulement` / `plans_roulement_historique` de la composition d'équipe)
+- `sequence` accepte 0, 1 ou plusieurs `plan_journalier_ids` par jour sans doublon, et `plan_journalier_id` legacy est converti en entrée
+- `JourFerie` distingue strictement `date_annuel` (29/02 accepté, 30/02/31/02/31/04 rejetés en 422) et `chome_specifique`, avec tri `(mois, jour, nom, id)` puis `(date, nom, id)`
+- `/admin/equipes` affiche une ligne dépliable avec postes, agents en cours et plan en cours ; la modale `Composition` permet l'édition inline et la réouverture via `Modifier`
+- `/admin/agents` affiche `Rattachement` sur 2 lignes sans troncature
+- Les champs `<input>` et `<select>` ont une hauteur cohérente (`40px`/`h-10` en base, `h-8` en barre inline compacte)
+
+---
+
 ## Phase 3 — Affectations et génération (Semaines 5-6)
 
 ### Bloc 3.1 — Affectations périodiques
@@ -533,6 +560,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 2 | 2.5 Plans R | Validé | 2026-12-21 | 2026-12-21 | 30b143c |
 | 2 | 2.6 Raffinements ref | Validé | 2026-12-21 | 2026-12-21 | 99c5830 |
 | 2 | 2.7 Multi-services, ordre & composition | Validé | 2026-12-21 | 2026-12-21 | 97df345 |
+| 2 | 2.8 Roulements 24h/24, JF 2 cat & UX admin | En cours | 2026-12-21 | — | — |
 | 3 | 3.1 Affectations | À faire | — | — | — |
 | 3 | 3.2 Génération | À faire | — | — | — |
 | 3 | 3.3 Régénération | À faire | — | — | — |

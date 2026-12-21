@@ -90,8 +90,8 @@ Service
 | `Poste` | Poste indépendant et réutilisable entre équipes, description, date_cloture (sans `couleur` ; l'ordre est porté par `EquipePoste`) |
 | `EquipePoste` | Association réutilisable Équipe ↔ Poste (table `equipe_postes` : `id`, `equipe_id`, `poste_id`, `ordre` `int >= 0` défaut `10`, unique `(equipe_id, poste_id)`) |
 | `ShiftType` | Type d'horaire (25 types : JT, JTC, AS_SITE, AS_DOM, CP, RC, FERIE, REPOS, etc.) |
-| `PlanRoulementJournalier` | Plan journalier (nom, description, type horaire, heures début/fin, `service_id`) |
-| `PlanRoulement` | Cycle de roulement multi-semaines 1–52 (nom, type, temps_pause, duree_semaines, sequence, `service_id`) |
+| `PlanRoulementJournalier` | Roulement journalier (nom, description, type horaire, heures début/fin, `service_id`) |
+| `PlanRoulement` | Cycle de roulement multi-semaines 1–52 (nom, description, temps_pause, duree_semaines, sequence multi-créneaux 24h/24 via `plan_journalier_ids`, `service_id` ; sans champ `type`) |
 | `Assignment` | Affectation user/type_horaire/date/demi_journee, statut |
 | `RCCounter` | Compteur RC par user |
 | `ArretNavette` | Arrêt de navette (nom, adresse, `service_id`) |
@@ -99,7 +99,7 @@ Service
 | `Transport` | Transport planifié |
 | `Chambre` | Chambre base vie (nom, `service_id`) |
 | `MiseABlanc` | Mise à blanc chambre |
-| `JourFerie` | Jour férié (table `jours_feries` : nom, date, type: date_annuel / chome_specifique, associable optionnellement aux couples équipe/poste via `equipe_poste_jours_feries`) |
+| `JourFerie` | Jour férié en 2 catégories distinctes (table `jours_feries` : `nom`, `type`: `date_annuel` avec `jour`/`mois` récurrents sans année et `date: null`, ou `chome_specifique` avec `date: YYYY-MM-DD` et `jour`/`mois: null` ; associable optionnellement aux couples équipe/poste via `equipe_poste_jours_feries`) |
 
 **Couleurs et ordre d'affichage** :
 - Le champ `couleur` est conservé **uniquement** sur **`Team` (Équipes)** et **`ShiftType` (Types d'horaire)** ; il est retiré de `Departement` et `Poste`.

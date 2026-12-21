@@ -148,15 +148,15 @@ L'en-tête de l'interface d'administration affiche **`Planning - Admin`** (appli
 [Admin] → [Parcours démarrage] (/admin/parcours)
   → Alimenté par GET /api/v1/admin/setup-status
   → Chaîne Organisation : Service → Département → Équipe → Postes (associés aux équipes) → Agents (affectés aux postes d'équipe)
-  → Chaîne Roulements : Types d'horaire → Plans journaliers → Plans de roulement
+  → Chaîne Roulements : Types d'horaire → Roulements journaliers (/admin/plans-journalier) → Plans de roulement
   → Indicateurs de complétion + accès direct à chaque étape
 ```
 
 **Prérequis bloquants / guidés** :
 - **Département** : exige ≥ 1 Service
 - **Équipe** : exige ≥ 1 Département
-- **Plan journalier** : exige ≥ 1 Service et ≥ 1 Type d'horaire
-- **Plan de roulement** : exige ≥ 1 Service et ≥ 1 Plan journalier éligible roulement
+- **Roulement journalier** (`/admin/plans-journalier`) : exige ≥ 1 Service et ≥ 1 Type d'horaire
+- **Plan de roulement** : exige ≥ 1 Service et ≥ 1 Roulement journalier éligible roulement
 
 ### 3.1 Configuration LDAP
 
@@ -170,8 +170,11 @@ L'en-tête de l'interface d'administration affiche **`Planning - Admin`** (appli
 ### 3.2 Gestion agents
 
 ```
-[Admin] → [Agents]
-  → Table : matricule, nom, prénom, email, statut, type_agent, role, acces_planning (lecture seule), service, département, équipe, date_depart
+[Admin] → [Agents] (/admin/agents)
+  → Table : matricule, nom, prénom, email, statut, type_agent, role, acces_planning (lecture seule), Rattachement, date_depart
+  → Colonne Rattachement sur 2 lignes (sans troncature) :
+      • Ligne 1 : Service
+      • Ligne 2 : Département · Équipe
   → Actions : créer, modifier, supprimer, masquer
   → Export/Import JSON (admin uniquement)
 ```
@@ -186,10 +189,11 @@ Fiche Agent simplifiée (sans les sections 3 & 4 dédiées aux anciens droits/te
   → CRUD complet (25 types par défaut)
 ```
 
-### 3.4 Gestion plans roulement journalier
+### 3.4 Gestion roulements journaliers
 
 ```
-[Admin] → [Plans roulement journalier]
+[Admin] → [Roulements journaliers] (/admin/plans-journalier)
+  → Route technique conservée : /admin/plans-journalier (intitulé affiché : "Roulements journaliers")
   → Prérequis : ≥ 1 Service et ≥ 1 Type d'horaire
   → Table : nom, description, type horaire, heure début, heure fin, service
   → CRUD : nom, description, type (dropdown), heures (défaut 07:00-19:00), service
@@ -198,15 +202,16 @@ Fiche Agent simplifiée (sans les sections 3 & 4 dédiées aux anciens droits/te
 ### 3.5 Gestion plans roulement
 
 ```
-[Admin] → [Plans roulement]
-  → Prérequis : ≥ 1 Service et ≥ 1 Plan journalier éligible roulement
-  → Table : nom, type (journee/quart), temps pause, durée semaines, service
-  → CRUD : nom, description, type, temps_pause, duree_semaines (1–52, ex. 16 semaines), service, séquence (éditeur multi-semaines)
+[Admin] → [Plans roulement] (/admin/plans-roulement)
+  → Prérequis : ≥ 1 Service et ≥ 1 Roulement journalier éligible roulement
+  → Table : nom, temps pause, durée semaines, service (sans colonne ni filtre type)
+  → CRUD : nom, description, temps_pause, duree_semaines (1–52, ex. 16 semaines), service, séquence (éditeur multi-semaines, multi-créneaux 24h/24)
 ```
 
 **Éditeur multi-semaines** :
 - Badge `Cycle de N semaine(s)`
 - Boutons explicites **`+ Ajouter une semaine`**, **`Dupliquer`** et **`Supprimer`** par semaine (en plus du champ numérique `1–52`)
+- **Multi-créneaux 24h/24** : chaque jour permet d'associer **0, 1 ou plusieurs roulements journaliers** (`plan_journalier_ids`, sans doublon sur un même jour). Compatibilité legacy en entrée : `plan_journalier_id` est converti en `plan_journalier_ids`.
 
 ### 3.6 Gestion services et départements
 
@@ -228,12 +233,18 @@ Fiche Agent simplifiée (sans les sections 3 & 4 dédiées aux anciens droits/te
 ```
 [Admin] → [Équipes] (/admin/equipes)
   → Prérequis : ≥ 1 Département
-  → Table : code, nom, description, département, couleur, ordre, date_cloture, manager, effectif_cible
+  → Table : code, nom, description, département, couleur, ordre, date_cloture, manager, effectif_cible (colonne "Postes / Agents" retirée)
+  → Ligne dépliable (chevron) sur chaque équipe :
+      • Affiche les postes dans l'ordre (ordre ASC)
+      • Leurs agents en cours (active = true)
+      • Leur plan de roulement en cours (active = true)
   → CRUD : tous champs (ordre 10, 20, 30… ; défaut 10 ; tri (ordre ASC, nom ASC, id ASC))
-  → Vue **Composition** : pour chaque poste rattaché (`EquipePoste`, ordre configurable par équipe) :
-      • Agents sur période (`affectations_agent_poste`) : section **actifs/à venir** + section **historique** (`date_fin < today`) en dessous, modification/clôture de période sans supprimer l'historique
-      • Plans de roulement sur période (`affectations_plan_poste`) : actifs/à venir + historique, même `service_id`, anti-chevauchement par `(equipe_id, poste_id)`
-      • Jours fériés optionnels (`equipe_poste_jours_feries` → référentiel `/admin/jours-feries`)
+  → Modale **Composition** : pour chaque poste rattaché (`EquipePoste`, ordre configurable par équipe) :
+      • Agents sur période (`affectations_agent_poste`) : section **actifs/à venir** + section **historique** (`date_fin < today`) en dessous
+      • Plans de roulement sur période (`affectations_plan_poste`) : actifs/à venir + historique, même `service_id`, anti-chevauchement par `(equipe_id, poste_id)` (sans champ `type`)
+      • Bouton **Modifier** (en remplacement de **Clôturer**) sur les affectations actives ET historiques d'agents et de plans : édition inline de `date_debut` / `date_fin` (vider `date_fin` permet de rouvrir une affectation clôturée)
+      • Badges d'état : `En cours`, `Se termine aujourd'hui`, `Jusqu'au YYYY-MM-DD`, `À venir`
+      • Jours fériés optionnels (`equipe_poste_jours_feries` → référentiel `/admin/jours-feries`), affichés au format `14 juillet` (`date_annuel`) ou `06/04/2026` (`chome_specifique`)
 ```
 
 ### 3.8 Gestion postes
@@ -268,9 +279,12 @@ Lorsqu'une suppression est bloquée par `409 CONFLICT_IN_USE` (`context.links`),
 
 ```
 [Admin] → [Jours fériés] (/admin/jours-feries)
-  → Table : nom, date, type (date_annuel / chome_specifique)
-  → CRUD : nom, date, type
-  → Associable optionnellement aux postes d'une équipe depuis la vue Composition (`/admin/equipes`) via `equipe_poste_jours_feries`
+  → 2 sections visuelles distinctes :
+      1. Jours fériés fixes annuels (`date_annuel`) : récurrents sans année (`jour: 1..31`, `mois: 1..12`, `date: null`), validation bissextile 2024 (`29/02` autorisé ; `30/02`, `31/02`, `31/04` rejetés en 422), affichés `14 juillet`
+      2. Jours fériés spécifiques datés (`chome_specifique`) : `date: YYYY-MM-DD`, `jour: null`, `mois: null`, affichés `06/04/2026`
+  → Tri API : `date_annuel` par (mois ASC, jour ASC, nom ASC, id ASC), puis `chome_specifique` par (date ASC, nom ASC, id ASC)
+  → CRUD : nom, type, jour/mois ou date selon la catégorie
+  → Associable optionnellement aux postes d'une équipe depuis la modale Composition (`/admin/equipes`) via `equipe_poste_jours_feries`
   → Suppression protégée (`409 CONFLICT_IN_USE` + détachement via `detach-links`)
 ```
 
@@ -349,7 +363,7 @@ Lorsqu'une suppression est bloquée par `409 CONFLICT_IN_USE` (`context.links`),
 | Parcours démarrage | Admin | /admin/parcours |
 | Agents | Admin | /admin/agents |
 | Types horaire | Admin | /admin/types-horaire |
-| Plans journalier | Admin | /admin/plans-journalier |
+| Roulements journaliers | Admin | /admin/plans-journalier |
 | Plans roulement | Admin | /admin/plans-roulement |
 | Services | Admin | /admin/services |
 | Départements | Admin | /admin/departements |
@@ -391,12 +405,13 @@ Lorsqu'une suppression est bloquée par `409 CONFLICT_IN_USE` (`context.links`),
 
 - Toast vert, disparition 3s
 
-## 7. Accessibilité
+## 7. Accessibilité & cohérence des formulaires
 
 - Contraste 4.5:1 (texte), 3:1 (UI)
 - Focus visible
 - Navigation clavier
 - Labels ARIA
+- Hauteur harmonisée des champs `<input>` et `<select>` : `40px` (`h-10`) en base dans `index.css`, `h-8` sur les barres inline compactes.
 
 ---
 
