@@ -2,7 +2,7 @@
 
 ## 1. Vision
 
-Application web de planning d'équipes pour entreprises industrielles et tertiaires. Outil de management opérationnel : projection sur plusieurs mois/années avec plans de roulement définis en amont, puis modification en temps réel pour coller à la réalité terrain. Réutilisable et modulable.
+Application web de planning d'équipes pour entreprises industrielles et tertiaires. Outil de management opérationnel : projection sur plusieurs mois/années avec plans de roulement définis en amont, puis modification en temps réel pour coller à la réalité terrain. Réutilisable et modulable. Modules optionnels transport et base vie pour Prony Energies.
 
 ## 2. Objectifs techniques
 
@@ -51,6 +51,8 @@ Application web de planning d'équipes pour entreprises industrielles et tertiai
 ├─────────────────────────────────────────┤
 │  FastAPI (Uvicorn workers)              │
 │  ├── /api/v1/planning                   │
+│  ├── /api/v1/transport                  │
+│  ├── /api/v1/base-vie                   │
 │  ├── /api/v1/users                      │
 │  ├── /api/v1/auth                       │
 │  └── /api/v1/export                     │
@@ -71,13 +73,20 @@ Application web de planning d'équipes pour entreprises industrielles et tertiai
 | `Departement` | Département (regroupement organisationnel) |
 | `Service` | Service regroupant plusieurs équipes |
 | `Team` | Équipe, service, manager |
-| `ShiftType` | Type d'horaire (JOUR, NUIT, ASTREINTE, REPOS, CONGE, FORMATION, RC) |
+| `ShiftType` | Type d'horaire (JOUR, NUIT, ASTREINTE, REPOS, CONGE, FORMATION, RC, JT, JTC, AS) |
 | `Shift` | Type de poste (jour/nuit/week-end), heure début/fin, couleur, type horaire |
 | `Rotation` | Cycle de roulement (ex: 3x8, 2x12), séquence de shifts |
+| `PlanRoulementJournalier` | Plan journalier (type horaire + shifts) |
 | `Assignment` | Affectation user/shift/date/demi-journée, statut (planifié/confirmé/absent) |
 | `Site` | Site géographique, fuseau horaire |
 | `CalendarEvent` | Événement exceptionnel (formation, congé, réunion) |
 | `RCCounter` | Compteur RC par user (heures accumulées, jours transformés, solde CP) |
+| `ArretNavette` | Arrêt de navette (optionnel Prony) |
+| `Trajet` | Trajet navette (optionnel Prony) |
+| `Transport` | Transport planifié (optionnel Prony) |
+| `Chambre` | Chambre base vie (optionnel Prony) |
+| `MiseABlanc` | Mise à blanc chambre (optionnel Prony) |
+| `JourFerie` | Jour férié par site |
 
 ### Relations clés
 - User → Team (N:1)
@@ -87,25 +96,30 @@ Application web de planning d'équipes pour entreprises industrielles et tertiai
 - Shift → ShiftType (N:1)
 - Assignment → User + Shift + Date + DemiJournee (N:1:1:1)
 - Rotation → Shift sequence (1:N ordered)
+- Transport → User + ArretNavette + Trajet (N:1:1)
+- MiseABlanc → Chambre (N:1)
 
 ## 6. Fonctionnalités prioritaires
 
 ### Phase 1 — MVP (Semaines 1-4)
 - [ ] Auth LDAP (matricule + mdp Windows)
-- [ ] CRUD Users, Departements, Services, Teams, ShiftTypes, Shifts, Sites
+- [ ] CRUD Users, Departements, Services, Teams, ShiftTypes, Shifts, Sites, PlansRoulementJournalier
 - [ ] Calendrier service (vue multi-équipes, 1 mois par défaut, demi-journées)
 - [ ] Affectation manuelle shift/user/date/demi-journée (click cellule)
 - [ ] Gestion des conflits (double affectation, repos minimum)
 - [ ] Suivi heures travaillées, congés, formation
 - [ ] Gestion RC (compteur, transformation CP)
 - [ ] Indicateurs déviations règles métier
+- [ ] Export/Import JSON config
 
-### Phase 2 — Roulements (Semaines 5-8)
+### Phase 2 — Roulements + Modules Prony (Semaines 5-8)
 - [ ] Définition cycles de rotation (templates)
 - [ ] Application auto roulement sur période
 - [ ] Vue mensuelle / trimestrielle / annuelle
-- [ ] Export PDF/Excel/ICS/JSON
+- [ ] Export PDF/Excel/ICS
 - [ ] Détection déviations règles métier avancée
+- [ ] Module Transport (CRUD arrêts, trajets, génération auto selon roulement)
+- [ ] Module Base Vie (CRUD chambres, mises à blanc auto)
 
 ### Phase 3 — Avancé (Semaines 9-12)
 - [ ] Demandes d'échange de shift
@@ -113,6 +127,7 @@ Application web de planning d'équipes pour entreprises industrielles et tertiai
 - [ ] Statistiques avancées (heures, couverture)
 - [ ] API publique (REST + webhooks)
 - [ ] Multi-sites, multi-fuseaux
+- [ ] Notifications email (transporteur, rappels)
 
 ## 7. Concurrence et intégrité DB
 
@@ -138,8 +153,9 @@ Application web de planning d'équipes pour entreprises industrielles et tertiai
 ## 9. Déploiement
 
 ### Environnements
-- **Test** : validation avant push prod
-- **Prod** : serveur ENERCAL, accessible web avec/sans VPN interne
+- **Dev** : VM112 (test direct)
+- **Test** : VM de test (Docker)
+- **Prod** : serveur ENERCAL, accessible web avec/sans VPN interne (Docker)
 
 ### Docker Compose (single node)
 ```yaml

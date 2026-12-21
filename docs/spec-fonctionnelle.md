@@ -47,8 +47,8 @@
 | Cadre | App | Admin (flag booléen) |
 | Photo | App | User |
 | Téléphone | App | User |
-| N° chambre | App | Manager/Admin |
-| Arrêt navette | App | Manager/Admin |
+| N° chambre | App | Manager/Admin (optionnel, spécifique Prony Energies) |
+| Arrêt navette | App | Manager/Admin (optionnel, spécifique Prony Energies) |
 
 ## 3. Structure organisationnelle
 
@@ -108,7 +108,7 @@ Regroupement visuel des shifts. C'est le type d'horaire qui s'affiche sur le pla
 | Couleur | hex | Oui |
 | Site | FK | Oui |
 
-Exemples : `JOUR`, `NUIT`, `ASTREINTE`, `REPOS`, `CONGE`, `FORMATION`, `RC` (Repos Compensateur)
+Exemples : `JOUR`, `NUIT`, `ASTREINTE`, `REPOS`, `CONGE`, `FORMATION`, `RC` (Repos Compensateur), `JT` (Jour Travaillé), `JTC` (Jour Travaillé Continu), `AS` (Astreinte)
 
 ### 3.6 Shifts (types de poste)
 
@@ -227,9 +227,94 @@ Le système détecte et affiche les écarts :
 | jours_transformes | int | Nombre de jours transformés en CP |
 | solde_cp_annuel | int | CP restants (synchronisé ou saisi) |
 
-## 7. Affectations (Assignments)
+## 7. Transport (spécifique Prony Energies, optionnel)
 
-### 7.1 Cycle de vie
+### 7.1 Concept
+
+- Gestion des navettes pour amener/ramener les agents sur site
+- Lié au roulement : règles automatiques de génération
+- Onglet dédié dans la navbar
+
+### 7.2 Règles de génération automatique
+
+| Condition | Action |
+|-----------|--------|
+| Rien ne précède un JT (Jour Travaillé) | Transport généré pour amener l'agent sur site |
+| Rien ne succède un JT, une AS, un JTC | Navette générée pour faire partir l'agent du site |
+
+### 7.3 Modèle Transport
+
+| Champ | Type | Description |
+|-------|------|-------------|
+| id | int | Identifiant |
+| user_id | FK | Agent |
+| date | date | Date du transport |
+| type | enum | `aller` / `retour` |
+| arret_navette_id | FK | Point de ramassage |
+| trajet_id | FK | Trajet (défini en admin) |
+| statut | enum | `planifie` / `confirme` / `annule` |
+
+### 7.4 Arrêts de navette
+
+| Champ | Type | Description |
+|-------|------|-------------|
+| id | int | Identifiant |
+| nom | string | Nom de l'arrêt |
+| site_id | FK | Site |
+| actif | bool | Actif ou non |
+
+### 7.5 Trajets
+
+| Champ | Type | Description |
+|-------|------|-------------|
+| id | int | Identifiant |
+| nom | string | Nom du trajet |
+| arrets | JSON | Liste ordonnée des arrêts |
+| duree_estimee | int (minutes) | Durée estimée |
+
+### 7.6 Notifications transport
+
+- Email au transporteur avec listing des transports du jour/semaine
+- Configurable en admin (email transporteur)
+
+## 8. Base Vie (spécifique Prony Energies, optionnel)
+
+### 8.1 Concept
+
+- Gestion des chambres et des mises à blanc (nettoyage)
+- Lié au roulement : chambre nettoyée la veille d'une arrivée sur site
+- Onglet dédié dans la navbar
+
+### 8.2 Modèle Chambre
+
+| Champ | Type | Description |
+|-------|------|-------------|
+| id | int | Identifiant |
+| numero | string | Numéro de chambre |
+| site_id | FK | Site |
+| batiment | string | Bâtiment (optionnel) |
+| etage | int | Étage (optionnel) |
+| actif | bool | Active ou non |
+
+### 8.3 Modèle Mise à Blanc
+
+| Champ | Type | Description |
+|-------|------|-------------|
+| id | int | Identifiant |
+| chambre_id | FK | Chambre |
+| date | date | Date de la mise à blanc |
+| agent_id | FK | Agent affecté au nettoyage (optionnel) |
+| statut | enum | `planifie` / `realise` / `annule` |
+| commentaire | text | Commentaire |
+
+### 8.4 Règles de génération
+
+- Chambre nettoyée la veille d'une arrivée sur site d'un agent
+- Affectation automatique ou manuelle de l'agent de nettoyage
+
+## 9. Affectations (Assignments)
+
+### 9.1 Cycle de vie
 
 ```
 [planifie] → [confirme] → [realise]
@@ -245,11 +330,11 @@ Le système détecte et affiche les écarts :
 | `annule` | Annulé avant réalisation | Manager/Admin |
 | `absent` | Absence déclarée | Manager |
 
-### 7.2 Règles de gestion
+### 9.2 Règles de gestion
 
 **Conflit double affectation**
-- Un user ne peut avoir qu'un shift par date
-- Exception : shifts fractionnés (matin + après-midi) si autorisé par config site
+- Un user ne peut avoir qu'un shift par demi-journée
+- Exception : shifts fractionnés si autorisé par config site
 
 **Repos minimum**
 - Vérification automatique : fin shift précédent + repos min ≤ début shift suivant
@@ -260,30 +345,30 @@ Le système détecte et affiche les écarts :
 - Passé ce délai : demande d'échange obligatoire
 - Toute modification notifie le user concerné (email + in-app)
 
-## 8. Échanges de shifts
+## 10. Échanges de shifts
 
-### 8.1 Workflow
+### 10.1 Workflow
 
 ```
 User A demande échange → User B accepte → Manager valide → Effectif
 ```
 
-### 8.2 Règles
+### 10.2 Règles
 
 - Échange possible entre users de même équipe et même qualification (si définie)
 - User B doit être disponible (pas déjà affecté, pas en repos imposé)
 - Manager peut refuser sans justification (ou avec commentaire optionnel)
 - Échange annulable tant que pas validé par manager
 
-### 8.3 Demandes d'absence / congés
+### 10.3 Demandes d'absence / congés
 
 - User déclare absence (congé, maladie, formation)
 - Manager valide → statut `absent` sur les shifts concernés
 - Système propose remplaçants (users dispo, même équipe, pas en repos)
 
-## 9. Vues calendrier
+## 11. Vues calendrier
 
-### 9.1 Vue service (accueil)
+### 11.1 Vue service (accueil)
 
 - **Page d'accueil** : planning du service avec toutes les équipes, au jour J sur 1 mois
 - Barre de navigation EN HAUT (réductible)
@@ -295,28 +380,29 @@ User A demande échange → User B accepte → Manager valide → Effectif
 - Cellule = couleur type d'horaire + code shift
 - Click demi-journée → modification (manager/cadre)
 - Indicateur rouge sur agent/journée/semaine si déviation
+- Visuel transport : indicateur sur les jours avec transport pour un agent
 
-### 9.2 Vue hebdomadaire
+### 11.2 Vue hebdomadaire
 
 - Grille : jours en colonnes, users en lignes
 - Cellule = shift affecté (couleur + code)
 - Drag & drop pour réaffecter (manager uniquement)
 - Filtres : équipe, shift, statut
 
-### 9.3 Vue mensuelle
+### 11.3 Vue mensuelle
 
 - Vue condensée : une ligne par user, pastilles colorées par jour
 - Click sur jour → détail + édition
 - Indicateurs : couverture (effectif présent / cible)
 
-### 9.4 Vue équipe (coverage)
+### 11.4 Vue équipe (coverage)
 
 - Vue par shift : combien de users affectés par shift par jour
 - Alertes visuelles : sous-effectif (rouge), sureffectif (orange)
 
-## 10. Suivi d'activité
+## 12. Suivi d'activité
 
-### 10.1 Compteurs
+### 12.1 Compteurs
 
 - Heures travaillées (par période, par user, par équipe)
 - Heures supplémentaires (HS) avec distinction des paliers de dérogation
@@ -326,13 +412,13 @@ User A demande échange → User B accepte → Manager valide → Effectif
 - Repos compensateurs (RC) acquis et consommés
 - Compteur RC → CP (transformation automatique quand seuil atteint)
 
-### 10.2 Alertes et déviations
+### 12.2 Alertes et déviations
 
 - Détection automatique des écarts aux règles métier
 - Affichage des déviations sur le planning (icône warning)
 - Rapport de non-conformité exportable (PDF + JSON)
 
-## 11. Notifications (Phase 2+)
+## 13. Notifications (Phase 2+)
 
 | Événement | Canal | Destinataire |
 |-----------|-------|--------------|
@@ -341,20 +427,21 @@ User A demande échange → User B accepte → Manager valide → Effectif
 | Échange validé/refusé | Email + in-app | User A et B |
 | Absence déclarée | Email | Manager |
 | Rappel shift J-1 | Email | User (optionnel) |
+| Listing transport | Email | Transporteur (configurable) |
 
-## 12. Exports
+## 14. Exports
 
 | Format | Contenu | Destinataire |
 |--------|---------|--------------|
-| PDF | Planning hebdo/mensuel par équipe + suivi heures | Manager |
+| PDF | Planning hebdo/mensuel par équipe + suivi heures + listing transport | Manager |
 | Excel | Données brutes + synthèse heures | Manager/Admin |
 | ICS | Calendrier personnel | User |
 | CSV | Export comptable (heures, primes) | Admin |
-| JSON | Données planning + suivi heures (API) | Admin/Intégration |
+| JSON | Données planning + suivi heures + config (import/export) | Admin/Intégration |
 
-## 13. Règles métier spécifiques
+## 15. Règles métier spécifiques
 
-### 13.1 Calcul des heures
+### 15.1 Calcul des heures
 
 - Heures travaillées = somme durée effective des shifts `realise`
 - Heures supplémentaires = au-delà du contrat (défini par user ou équipe)
@@ -362,17 +449,17 @@ User A demande échange → User B accepte → Manager valide → Effectif
 - Journée comptée de minuit à minuit (pour règle 12h/jour)
 - Semaine comptée du lundi au dimanche (pour règle 48h/60h)
 
-### 13.2 Jours fériés
+### 15.2 Jours fériés
 
 - Calendrier par site (import manuel ou API publique)
 - Majoration automatique si shift tombe un férié (taux configurable)
 
-### 13.3 Temps partiel
+### 15.3 Temps partiel
 
 - User avec quotité < 100% : affectation proportionnelle
 - Vérification : heures planifiées ≤ quotité × heures max
 
-### 13.4 Astreintes
+### 15.4 Astreintes
 
 - Type d'horaire spécifique `ASTREINTE`
 - Gestion des périodes d'astreinte (début/fin)
@@ -380,13 +467,13 @@ User A demande échange → User B accepte → Manager valide → Effectif
 - Lien avec les règles de repos et HS
 - Planifiées en avance dans le roulement
 
-## 14. Audit et historique
+## 16. Audit et historique
 
 - Toute modification d'affectation : log avec `user_id`, `timestamp`, `old_value`, `new_value`, `reason`
 - Historique consultable par manager (son équipe) et admin (tout)
 - Rétention : 2 ans (configurable)
 
-## 15. Configuration système
+## 17. Configuration système
 
 | Paramètre | Défaut | Modifiable par |
 |-----------|--------|----------------|
@@ -400,6 +487,7 @@ User A demande échange → User B accepte → Manager valide → Effectif
 | LDAP server | — | Admin |
 | LDAP base DN | — | Admin |
 | Email notifications | désactivé | Admin |
+| Email transporteur | — | Admin |
 | Langue | fr | User |
 
 ---
