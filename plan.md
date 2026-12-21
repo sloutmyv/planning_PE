@@ -65,47 +65,55 @@ Application web de planning d'équipes pour entreprises industrielles et tertiai
 
 ## 5. Modèle de données (high-level)
 
+### Hiérarchie organisationnelle
+
+```
+Site
+└── Département
+    └── Équipe
+        └── Poste
+            └── Agent (affecté sur période)
+```
+
 ### Entités principales
 
 | Entité | Description |
 |--------|-------------|
 | `User` | Matricule, nom, prénom, email, rôle (admin/manager/cadre/user), site, flag cadre, n° chambre, arrêt navette |
 | `Departement` | Département (regroupement organisationnel) |
-| `Service` | Service regroupant plusieurs équipes |
-| `Team` | Équipe, service, manager |
-| `ShiftType` | Type d'horaire (JOUR, NUIT, ASTREINTE, REPOS, CONGE, FORMATION, RC, JT, JTC, AS) |
-| `Shift` | Type de poste (jour/nuit/week-end), heure début/fin, couleur, type horaire |
-| `Rotation` | Cycle de roulement (ex: 3x8, 2x12), séquence de shifts |
-| `PlanRoulementJournalier` | Plan journalier (type horaire + shifts) |
+| `Team` | Équipe, département, manager, couleur |
+| `Poste` | Poste au sein d'une équipe |
+| `ShiftType` | Type d'horaire (JT, JTC, AS, NUIT, REPOS, CONGE, FORMATION, RC, CP, MALADIE) |
+| `PlanRoulementJournalier` | Plan journalier (type horaire + heures début/fin + période validité) |
+| `PlanRoulement` | Cycle de roulement (succession plans journaliers sur N semaines) |
 | `Assignment` | Affectation user/shift/date/demi-journée, statut (planifié/confirmé/absent) |
 | `Site` | Site géographique, fuseau horaire |
-| `CalendarEvent` | Événement exceptionnel (formation, congé, réunion) |
 | `RCCounter` | Compteur RC par user (heures accumulées, jours transformés, solde CP) |
 | `ArretNavette` | Arrêt de navette (optionnel Prony) |
 | `Trajet` | Trajet navette (optionnel Prony) |
 | `Transport` | Transport planifié (optionnel Prony) |
 | `Chambre` | Chambre base vie (optionnel Prony) |
 | `MiseABlanc` | Mise à blanc chambre (optionnel Prony) |
-| `JourFerie` | Jour férié par site |
+| `JourFerie` | Jour férié par poste (daté annuel ou chômé spécifique) |
 
-### Relations clés
-- User → Team (N:1)
-- Team → Service (N:1)
-- Service → Departement (N:1)
-- Team → Rotation (N:1)
-- Shift → ShiftType (N:1)
-- Assignment → User + Shift + Date + DemiJournee (N:1:1:1)
-- Rotation → Shift sequence (1:N ordered)
-- Transport → User + ArretNavette + Trajet (N:1:1)
-- MiseABlanc → Chambre (N:1)
+### Affectations périodiques
+
+| Relation | Description |
+|----------|-------------|
+| Agent → Poste | Affectation agent à un poste sur période |
+| PlanRoulement → Poste | Affectation plan roulement à un poste sur période |
+| Agent → ArrêtNavette | Affectation agent à un arrêt sur période |
+| Agent → Chambre | Affectation agent à une chambre sur période |
 
 ## 6. Fonctionnalités prioritaires
 
 ### Phase 1 — MVP (Semaines 1-4)
 - [ ] Auth LDAP (matricule + mdp Windows)
-- [ ] CRUD Users, Departements, Services, Teams, ShiftTypes, Shifts, Sites, PlansRoulementJournalier
-- [ ] Calendrier service (vue multi-équipes, 1 mois par défaut, demi-journées)
-- [ ] Affectation manuelle shift/user/date/demi-journée (click cellule)
+- [ ] CRUD Sites, Departements, Teams, Postes, ShiftTypes, PlansRoulementJournalier, PlansRoulement
+- [ ] Affectations périodiques (agent→poste, plan→poste)
+- [ ] Génération planning auto (application plans roulement)
+- [ ] Calendrier département (vue multi-équipes, 1 mois par défaut, demi-journées)
+- [ ] Modification manuelle demi-journée (click cellule)
 - [ ] Gestion des conflits (double affectation, repos minimum)
 - [ ] Suivi heures travaillées, congés, formation
 - [ ] Gestion RC (compteur, transformation CP)
@@ -113,8 +121,7 @@ Application web de planning d'équipes pour entreprises industrielles et tertiai
 - [ ] Export/Import JSON config
 
 ### Phase 2 — Roulements + Modules Prony (Semaines 5-8)
-- [ ] Définition cycles de rotation (templates)
-- [ ] Application auto roulement sur période
+- [ ] Régénération planning à partir d'une date
 - [ ] Vue mensuelle / trimestrielle / annuelle
 - [ ] Export PDF/Excel/ICS
 - [ ] Détection déviations règles métier avancée
@@ -134,7 +141,7 @@ Application web de planning d'équipes pour entreprises industrielles et tertiai
 ### Stratégie PostgreSQL
 - **Isolation level** : `READ COMMITTED` (défaut) ou `REPEATABLE READ` pour rapports
 - **Verrous** : `SELECT FOR UPDATE` sur affectations conflictuelles
-- **Contraintes** : `UNIQUE(user_id, date, demi_journee, shift_id)` pour éviter double booking
+- **Contraintes** : `UNIQUE(user_id, date, demi_journee)` pour éviter double booking
 - **Retry** : backoff exponentiel sur deadlock (SQLAlchemy)
 
 ### Pool de connexions
@@ -145,7 +152,7 @@ Application web de planning d'équipes pour entreprises industrielles et tertiai
 ## 8. Sécurité
 
 - **Auth** : LDAPS (TLS) obligatoire pour LDAP, session JWT courte durée (15min) + refresh
-- **Autorisation** : RBAC (admin > manager > cadre > user), scopes par site
+- **Autorisation** : RBAC (admin > manager > cadre > user), scopes par département
 - **CORS** : restreint au domaine de déploiement
 - **Rate limiting** : 100 req/min par IP sur /api
 - **Audit** : log toutes modifications planning (qui, quand, quoi)

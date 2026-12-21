@@ -7,14 +7,14 @@
 | Rôle | Périmètre | Droits |
 |------|-----------|--------|
 | `admin` | Tous sites | Tout : config, users, rotations, validation |
-| `manager` | Son équipe / service | Planning équipe, validation échanges, exports |
+| `manager` | Son département | Planning département, validation échanges, exports |
 | `cadre` | Variable (peut manager une équipe ou non) | Droits étendus selon affectation |
 | `user` | Soi-même | Consultation planning, demande congé, demande échange |
 
 ### 1.2 Règles d'accès
 
-- Un `user` voit le planning de son service (toutes équipes) en lecture seule
-- Un `manager` peut modifier les affectations de son périmètre (équipe ou service)
+- Un `user` voit le planning de son département (toutes équipes) en lecture seule
+- Un `manager` peut modifier les affectations de son département
 - Un `cadre` peut avoir des droits en écriture sur le planning même sans manager une équipe (configurable par admin)
 - Un `admin` peut tout modifier, y compris les rotations et la config LDAP
 - Les modifications sont auditées : qui, quand, ancienne valeur, nouvelle valeur
@@ -52,7 +52,17 @@
 
 ## 3. Structure organisationnelle
 
-### 3.1 Sites
+### 3.1 Hiérarchie complète
+
+```
+Site
+└── Département
+    └── Équipe
+        └── Poste
+            └── Agent (affecté sur période)
+```
+
+### 3.2 Sites
 
 Un site = une entité géographique avec fuseau horaire.
 
@@ -63,43 +73,68 @@ Un site = une entité géographique avec fuseau horaire.
 | Fuseau horaire | IANA tz | Oui |
 | Adresse | text | Non |
 
-### 3.2 Départements
+### 3.3 Départements
 
-Un département = regroupement organisationnel au-dessus des services.
+Un département = regroupement organisationnel au-dessus des équipes.
 
 | Attribut | Type | Obligatoire |
 |----------|------|-------------|
 | Code | string(20) | Oui |
 | Nom | string(100) | Oui |
 | Site | FK | Oui |
-
-### 3.3 Services
-
-Un service regroupe plusieurs équipes. Permet la vue planning multi-équipes.
-
-| Attribut | Type | Obligatoire |
-|----------|------|-------------|
-| Code | string(20) | Oui |
-| Nom | string(100) | Oui |
-| Département | FK | Oui |
 | Responsable | FK User | Oui |
 
 ### 3.4 Équipes
 
-Une équipe appartient à un service, a un manager.
+Une équipe appartient à un département, a un manager.
 
 | Attribut | Type | Obligatoire |
 |----------|------|-------------|
 | Code | string(20) | Oui |
 | Nom | string(100) | Oui |
-| Service | FK | Oui |
+| Description | text | Non |
+| Département | FK | Oui |
+| Couleur | hex | Non |
 | Manager | FK User | Oui |
-| Rotation active | FK Rotation | Non |
 | Effectif cible | int | Non |
 
-### 3.5 Types d'horaire
+### 3.5 Postes
 
-Regroupement visuel des shifts. C'est le type d'horaire qui s'affiche sur le planning (couleur).
+Un poste = une fonction au sein d'une équipe. Chaque poste a :
+- Un agent affecté sur une période
+- Un plan de roulement affecté sur une période
+- Des jours fériés spécifiques
+
+| Attribut | Type | Obligatoire |
+|----------|------|-------------|
+| Code | string(20) | Oui |
+| Nom | string(100) | Oui |
+| Équipe | FK | Oui |
+| Description | text | Non |
+
+### 3.6 Affectation agent → poste (période)
+
+| Champ | Type | Description |
+|-------|------|-------------|
+| id | int | Identifiant |
+| user_id | FK | Agent |
+| poste_id | FK | Poste |
+| date_debut | date | Début affectation |
+| date_fin | date | Fin affectation (null = indéfini) |
+
+### 3.7 Affectation plan roulement → poste (période)
+
+| Champ | Type | Description |
+|-------|------|-------------|
+| id | int | Identifiant |
+| plan_roulement_id | FK | Plan de roulement |
+| poste_id | FK | Poste |
+| date_debut | date | Début affectation |
+| date_fin | date | Fin affectation (null = indéfini) |
+
+### 3.8 Types d'horaire
+
+Regroupement visuel des plans de roulement journalier. C'est le type d'horaire qui s'affiche sur le planning (couleur).
 
 | Attribut | Type | Obligatoire |
 |----------|------|-------------|
@@ -107,57 +142,78 @@ Regroupement visuel des shifts. C'est le type d'horaire qui s'affiche sur le pla
 | Nom | string(50) | Oui |
 | Couleur | hex | Oui |
 | Site | FK | Oui |
+| Utilisable_dans_roulement | bool | Oui (ex: false pour CP, RC, maladie) |
 
-Exemples : `JOUR`, `NUIT`, `ASTREINTE`, `REPOS`, `CONGE`, `FORMATION`, `RC` (Repos Compensateur), `JT` (Jour Travaillé), `JTC` (Jour Travaillé Continu), `AS` (Astreinte)
+Exemples : `JT` (Jour Travaillé), `JTC` (Jour Travaillé Continu), `AS` (Astreinte), `NUIT`, `REPOS`, `CONGE`, `FORMATION`, `RC`, `CP` (Congé Payé), `MALADIE`
 
-### 3.6 Shifts (types de poste)
+**Note** : Certains types (CP, RC, maladie) ne sont pas utilisables dans les plans de roulement (génération auto), uniquement pour modification manuelle du planning.
 
-Un shift = un créneau horaire type, rattaché à un type d'horaire.
+### 3.9 Plans de roulement journalier
 
-| Attribut | Type | Exemple |
-|----------|------|---------|
-| Code | string(10) | `MAT`, `SOI`, `NUI`, `AST`, `RC` |
-| Nom | string(50) | `Matin`, `Soir`, `Nuit`, `Astreinte`, `Repos Compensateur` |
-| Heure début | time | `06:00` |
-| Heure fin | time | `14:00` |
-| Durée effective | int (minutes) | `480` (pause déduite) |
-| Type horaire | FK | `JOUR`, `NUIT`, `ASTREINTE`, `RC` |
-| Site | FK | Peut varier par site |
-
-## 4. Rotations (roulements)
-
-### 4.1 Concept
-
-Une rotation = une séquence cyclique de shifts et de repos sur N jours. Chaque équipe a un plan de roulement qui projette son planning complet sur plusieurs mois.
-
-Exemple 3x8 classique :
-```
-Jour 1-2 : MAT
-Jour 3-4 : SOI
-Jour 5-6 : NUI
-Jour 7-8 : REPOS
-Jour 9-10 : MAT (cycle recommence)
-```
-
-### 4.2 Modèle
+Définit un type d'horaire particulier sur une journée. Utilisé pour générer les plans de roulement.
 
 | Attribut | Type | Description |
 |----------|------|-------------|
-| Nom | string | `3x8 continu`, `2x12 week-end` |
-| Cycle (jours) | int | Longueur du cycle (ex: 8) |
-| Séquence | JSON | `[{shift_id, jour_debut, jour_fin}, ...]` |
-| Repos inclus | bool | Le cycle contient-il des repos ? |
-| Contraintes | JSON | Voir §4.3 |
+| id | int | Identifiant |
+| nom | string(100) | Nom du plan journalier |
+| description | text | Description |
+| type_horaire_id | FK | Type d'horaire |
+| heure_debut | time | Heure de début |
+| heure_fin | time | Heure de fin |
+| date_debut_validite | date | Début validité |
+| date_fin_validite | date | Fin validité |
+| site_id | FK | Site |
 
-### 4.3 Contraintes de rotation
+**Exemple** : "Journée travaillée standard" type JT, 07:00→19:00, valide 2026-01-01 → 2027-12-31
 
-| Contrainte | Type | Exemple |
-|------------|------|---------|
-| Repos min entre shifts | int (heures) | `10h` entre fin shift et début suivant |
-| Max shifts consécutifs | int | `6` jours max sans repos |
-| Heures max/jour | int | `12h` (dérogation possible) |
-| Heures max/semaine | int | `48h` (dérogation 60h possible) |
-| Repos hebdo obligatoire | int (heures) | `24h` consécutives |
+### 3.10 Plans de roulement
+
+Composition de plans journaliers sur une semaine ou groupe de semaines qui se répète.
+
+| Attribut | Type | Description |
+|----------|------|-------------|
+| id | int | Identifiant |
+| nom | string(100) | Nom du plan |
+| description | text | Description |
+| duree_semaines | int | Durée du cycle en semaines |
+| sequence | JSON | `[{semaine: 1, jours: [{jour: 1, plan_journalier_id: 5}, ...]}, ...]` |
+| date_debut_validite | date | Début validité |
+| date_fin_validite | date | Fin validité |
+| site_id | FK | Site |
+
+**Exemple** : "3x8 continu" sur 2 semaines :
+- Semaine 1 : JT×2, SOI×2, NUI×2, REPOS×1
+- Semaine 2 : JT×2, SOI×2, NUI×2, REPOS×1
+
+## 4. Génération et modification du planning
+
+### 4.1 Génération initiale
+
+1. Admin définit : types horaire, plans journaliers, plans roulement
+2. Admin affecte : plan roulement → poste (période)
+3. Système génère les affectations pour chaque agent selon son poste et son plan roulement
+4. Décalage individuel : chaque agent commence à un jour différent du cycle (défini par affectation)
+
+### 4.2 Modification manuelle
+
+- Manager/Cadre modifie une demi-journée : remplace le type d'horaire généré
+- Ne casse pas le cycle : modification locale sur la période concernée uniquement
+- Exemple : cycle = 4 JT/semaine, agent pose congé → 3 JT + 1 CP sur cette semaine, autres semaines inchangées
+
+### 4.3 Régénération à partir d'une date
+
+- Possibilité de régénérer le planning à partir d'une date donnée
+- Sans modifier le passé : tout ce qui est avant la date de régénération est conservé
+- Utile pour appliquer un nouveau plan de roulement ou corriger une erreur
+
+### 4.4 Jours fériés
+
+- Table à part, affectés aux postes
+- Types :
+  - **Datés** : se répètent chaque année (ex : 1er janvier, 25 décembre)
+  - **Chômés spécifiques** : ajoutés pour une année précise
+- Le cycle n'est pas décalé : le jour férié remplace le type d'horaire généré
+- Exemple : cycle = 4 JT/semaine, mercredi = férié → 3 JT + 1 FERIE
 
 ## 5. Règles métier et déviations
 
@@ -399,9 +455,9 @@ User A demande échange → User B accepte → Manager valide → Effectif
 
 ## 11. Vues calendrier
 
-### 11.1 Vue service (accueil)
+### 11.1 Vue département (accueil)
 
-- **Page d'accueil** : planning du service avec toutes les équipes, au jour J sur 1 mois
+- **Page d'accueil** : planning du département avec toutes les équipes, au jour J sur 1 mois
 - Barre de navigation EN HAUT (réductible)
 - Filtres : département, équipe, poste, type d'horaire
 - Options affichage : 1 jour / 1 semaine / 1 mois (défaut) / 3 mois

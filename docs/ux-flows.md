@@ -24,7 +24,7 @@
 
 ```
 [Dashboard /planning]
-  → Vue service par défaut : toutes les équipes du service, au jour J sur 1 mois
+  → Vue département par défaut : toutes les équipes du département, au jour J sur 1 mois
   → Barre de navigation EN HAUT (réductible)
   → Section Planning : planning général + planning des diverses équipes
   → Options filtres : département, équipe, poste, type d'horaire
@@ -94,10 +94,10 @@
 
 ## 2. Parcours utilisateur : Manager / Cadre
 
-### 2.1 Vue service / équipe
+### 2.1 Vue département / équipe
 
 ```
-[Dashboard /planning] → Vue "Mon service" ou "Mon équipe"
+[Dashboard /planning] → Vue "Mon département" ou "Mon équipe"
   → Même vue que user mais éditable
   → Indicateurs : couverture par shift (présents/cible)
   → Alertes : sous-effectif, conflits, demandes en attente
@@ -113,15 +113,14 @@
   → Si conflit : message explicite, possibilité override
 ```
 
-### 2.3 Application rotation
+### 2.3 Régénération planning
 
 ```
-[Menu Équipe] → "Appliquer rotation"
-  → Modal : sélection rotation, date début, période (fin ou nb cycles)
-  → Aperçu : grille avec shifts générés
-  → Vérification contraintes : alertes rouges si violation
-  → Options : "Forcer" (override contraintes), "Annuler", "Appliquer"
-  → Application : création assignments, statut "planifie"
+[Menu Équipe] → "Régénérer planning"
+  → Modal : date de début de régénération
+  → Aperçu : impact sur planning existant
+  → Options : "Conserver modifications manuelles" / "Tout régénérer"
+  → Application : nouvelle génération à partir de la date, passé conservé
 ```
 
 ### 2.4 Validation échanges
@@ -171,58 +170,74 @@
   → Import JSON : restauration complète config
 ```
 
-### 3.3 Gestion rotations
+### 3.3 Gestion types d'horaire
 
 ```
-[Admin] → [Rotations] → [Nouvelle]
-  → Nom, cycle (jours), description
-  → Éditeur séquence : jour par jour, sélection shift ou repos
-  → Contraintes : sliders (repos min, max consécutifs, etc.)
-  → Aperçu : calendrier type sur un cycle
-  → Sauvegarde
+[Admin] → [Types horaire]
+  → CRUD : code, nom, couleur, utilisable_dans_roulement (bool)
+  → Exemples : JT, JTC, AS, NUIT, REPOS, CONGE, FORMATION, RC, CP, MALADIE
 ```
 
 ### 3.4 Gestion plans de roulement journalier
 
 ```
 [Admin] → [Plans roulement journalier]
-  → CRUD : nom, type d'horaire, shifts associés
+  → CRUD : nom, description, type horaire, heure début, heure fin, période validité
+  → Exemple : "Journée travaillée standard" type JT 07:00-19:00
 ```
 
-### 3.5 Gestion sites, équipes, services, départements
+### 3.5 Gestion plans de roulement
 
 ```
-[Admin] → [Sites] / [Équipes] / [Services] / [Départements]
+[Admin] → [Plans roulement]
+  → CRUD : nom, description, durée semaines, séquence (plans journaliers par jour), période validité
+  → Aperçu : calendrier type sur un cycle
+```
+
+### 3.6 Gestion sites, départements, équipes, postes
+
+```
+[Admin] → [Sites] / [Départements] / [Équipes] / [Postes]
   → CRUD standard
-  → Équipe : assignation manager (liste users), rotation active, service parent
+  → Équipe : nom, description, département, couleur, manager
+  → Poste : nom, équipe, description
 ```
 
-### 3.6 Gestion jours fériés
+### 3.7 Affectations périodiques
+
+```
+[Admin] → [Affectations]
+  → Agent → Poste : sélection agent, poste, date début, date fin
+  → Plan roulement → Poste : sélection plan, poste, date début, date fin
+  → Agent → Arrêt navette : sélection agent, arrêt, date début, date fin
+  → Agent → Chambre : sélection agent, chambre, date début, date fin
+```
+
+### 3.8 Gestion jours fériés
 
 ```
 [Admin] → [Jours fériés]
-  → CRUD : date, nom, site, récurrence annuelle
+  → CRUD : date, nom, type (daté annuel / chômé spécifique), poste concerné
+  → Import : liste jours fériés NC
 ```
 
-### 3.7 Gestion transport (optionnel)
+### 3.9 Gestion transport (optionnel)
 
 ```
 [Admin] → [Transport]
   → Arrêts de navette : CRUD (nom, adresse, site)
-  → Affectation agents → arrêts : par période (date début/fin)
   → Trajets : CRUD (nom, type aller/retour, arrêts ordonnés avec heures estimées)
   → Email notifications : configuration email transporteur
 ```
 
-### 3.8 Gestion base vie (optionnel)
+### 3.10 Gestion base vie (optionnel)
 
 ```
 [Admin] → [Base Vie]
   → Chambres : CRUD (numéro, bâtiment, étage, site)
-  → Affectation agents → chambres : par période (date début/fin)
 ```
 
-### 3.9 Journal des actions
+### 3.11 Journal des actions
 
 ```
 [Admin] → [Journal]
@@ -290,11 +305,14 @@
 | Mon équipe | Manager+ | /team |
 | Demandes | Manager+ | /requests (badge) |
 | Utilisateurs | Admin | /admin/users |
-| Rotations | Admin | /admin/rotations |
+| Types horaire | Admin | /admin/types-horaire |
 | Plans roulement journalier | Admin | /admin/plans-journalier |
+| Plans roulement | Admin | /admin/plans-roulement |
 | Sites | Admin | /admin/sites |
-| Services | Admin | /admin/services |
 | Départements | Admin | /admin/departements |
+| Équipes | Admin | /admin/equipes |
+| Postes | Admin | /admin/postes |
+| Affectations | Admin | /admin/affectations |
 | Jours fériés | Admin | /admin/jours-feries |
 | Arrêts navette | Admin | /admin/arrets-navette |
 | Trajets | Admin | /admin/trajets |
