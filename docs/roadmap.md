@@ -568,7 +568,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 2 | 2.5 Plans R | Validé | 2026-12-21 | 2026-12-21 | 30b143c |
 | 2 | 2.6 Raffinements ref | Validé | 2026-12-21 | 2026-12-21 | 99c5830 |
 | 2 | 2.7 Multi-services, ordre & composition | Validé | 2026-12-21 | 2026-12-21 | 97df345 |
-| 2 | 2.8 Roulements 24h/24, JF 2 cat & UX admin | Validé | 2026-12-21 | 2026-12-21 | — |
+| 2 | 2.8 Roulements 24h/24, JF 2 cat & UX admin | Validé | 2026-12-21 | 2026-12-21 | 14fea15 |
 | 3 | 3.1 Affectations | À faire | — | — | — |
 | 3 | 3.2 Génération | À faire | — | — | — |
 | 3 | 3.3 Régénération | À faire | — | — | — |
