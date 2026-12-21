@@ -30,7 +30,7 @@
   → Options filtres : département, équipe, poste, type d'horaire
   → Options affichage : 1 jour / 1 semaine / 1 mois (défaut) / 3 mois
   → Flèches navigation : précédent / suivant selon période
-  → Click sur demi-journée → popup modification (manager/cadre uniquement)
+  → Click sur demi-journée → popup modification (selon droits agent)
 ```
 
 **Structure de la grille planning (de gauche à droite)**
@@ -59,7 +59,7 @@
 ```
 [Navbar] → [Transport]
   → Vue liste : transports planifiés sur le mois
-  → Option : imprimer le listing
+  → Option : imprimer le listing (PDF : date, agent, arrêt, heure, trajet)
   → Vue planning : calendrier des transports avec visuel jours de transport par agent
 ```
 
@@ -68,6 +68,7 @@
 ```
 [Navbar] → [Base Vie]
   → Vue liste : mises à blanc sur un mois (nettoyage chambres)
+  → Option : imprimer le listing (PDF : date, chambre, agent, statut)
   → Vue planning : calendrier des mises à blanc
 ```
 
@@ -107,7 +108,7 @@
 
 ```
 [Vue planning] → Click sur demi-journée
-  → Popup : sélection type d'horaire + shift
+  → Popup : sélection type d'horaire
   → Vérification conflits (double affectation, repos min)
   → Si OK : affectation créée/modifiée, statut "planifie"
   → Si conflit : message explicite, possibilité override
@@ -159,14 +160,23 @@
   → Sauvegarde : chiffrée en base (bind_password)
 ```
 
-### 3.2 Gestion utilisateurs
+### 3.2 Gestion agents
 
 ```
-[Admin] → [Utilisateurs]
-  → Table : matricule, nom, email, équipe, site, rôle, cadre (flag), n° chambre, arrêt navette, statut
-  → Actions : éditer (équipe, rôle, site, cadre, chambre, navette), désactiver, réinitialiser mot de passe local
-  → Import CSV : matricules → sync LDAP pour infos manquantes
-  → Export JSON : dump complet base de données (users, équipes, rotations, shifts, arrêts, chambres, etc.)
+[Admin] → [Agents]
+  → Table : matricule, nom, prénom, email, statut (encadrant/maitrise/executant), type (enercal/externe), manager, cadre, accès planning, date départ, statut actif
+  → Actions : créer, modifier, supprimer, masquer (agents partis)
+  → Champs :
+    - Matricule (texte)
+    - Nom, Prénom (texte)
+    - Email professionnel (email)
+    - Statut (dropdown : encadrant, maitrise, executant)
+    - Type agent (checkbox : enercal / externe)
+    - Manager (checkbox)
+    - Cadre (checkbox)
+    - Accès planning (dropdown : lecture_seul, ecriture_equipe, ecriture_tout)
+    - Date départ (date)
+  → Export JSON : dump complet base de données
   → Import JSON : restauration complète config
 ```
 
@@ -174,70 +184,87 @@
 
 ```
 [Admin] → [Types horaire]
-  → CRUD : code, nom, couleur, utilisable_dans_roulement (bool)
-  → Exemples : JT, JTC, AS, NUIT, REPOS, CONGE, FORMATION, RC, CP, MALADIE
+  → Table : code, nom, couleur, utilisable_dans_roulement
+  → CRUD complet
 ```
 
 ### 3.4 Gestion plans de roulement journalier
 
 ```
 [Admin] → [Plans roulement journalier]
-  → CRUD : nom, description, type horaire, heure début, heure fin, période validité
-  → Exemple : "Journée travaillée standard" type JT 07:00-19:00
+  → Table : nom, description, type horaire, heure début, heure fin
+  → CRUD : nom, description, type horaire (dropdown), heure début (défaut 07:00), heure fin (défaut 19:00)
 ```
 
 ### 3.5 Gestion plans de roulement
 
 ```
 [Admin] → [Plans roulement]
-  → CRUD : nom, description, durée semaines, séquence (plans journaliers par jour), période validité
-  → Aperçu : calendrier type sur un cycle
+  → Table : nom, type (journee/quart), temps pause, durée semaines
+  → CRUD : nom, description, type, temps pause (minutes), durée semaines, séquence (éditeur)
 ```
 
-### 3.6 Gestion sites, départements, équipes, postes
+### 3.6 Gestion départements
 
 ```
-[Admin] → [Sites] / [Départements] / [Équipes] / [Postes]
-  → CRUD standard
-  → Équipe : nom, description, département, couleur, manager
-  → Poste : nom, équipe, description
+[Admin] → [Départements]
+  → Table : nom, couleur, date clôture
+  → CRUD : nom, couleur (color picker), date clôture
+  → Défaut : Encadrement, Exploitation, Maintenance, Support
 ```
 
-### 3.7 Affectations périodiques
+### 3.7 Gestion équipes
+
+```
+[Admin] → [Équipes]
+  → Table : nom, description, département, couleur, date clôture
+  → CRUD : nom, description, département (dropdown), couleur, date clôture
+```
+
+### 3.8 Gestion postes
+
+```
+[Admin] → [Postes]
+  → Table : nom, description, couleur, date clôture
+  → CRUD : nom, description, couleur, date clôture
+```
+
+### 3.9 Affectations périodiques
 
 ```
 [Admin] → [Affectations]
-  → Agent → Poste : sélection agent, poste, date début, date fin
-  → Plan roulement → Poste : sélection plan, poste, date début, date fin
+  → Agent → Poste + Équipe : sélection agent, poste, équipe, date début, date fin
+  → Plan roulement → Poste + Équipe : sélection plan, poste, équipe, date début, date fin
   → Agent → Arrêt navette : sélection agent, arrêt, date début, date fin
   → Agent → Chambre : sélection agent, chambre, date début, date fin
 ```
 
-### 3.8 Gestion jours fériés
+### 3.10 Gestion jours fériés
 
 ```
 [Admin] → [Jours fériés]
-  → CRUD : date, nom, type (daté annuel / chômé spécifique), poste concerné
-  → Import : liste jours fériés NC
+  → Table : nom, date, type (daté annuel / chômé spécifique)
+  → CRUD : nom, date
 ```
 
-### 3.9 Gestion transport (optionnel)
+### 3.11 Gestion transport (optionnel)
 
 ```
 [Admin] → [Transport]
-  → Arrêts de navette : CRUD (nom, adresse, site)
-  → Trajets : CRUD (nom, type aller/retour, arrêts ordonnés avec heures estimées)
-  → Email notifications : configuration email transporteur
+  → Arrêts : CRUD (nom, adresse)
+  → Trajets : CRUD (nom, direction vers_domicile/vers_centrale, arrêts ordonnés)
+  → Emails transporteur : configuration adresses diffusion
+  → Emails interne : configuration adresses copie
 ```
 
-### 3.10 Gestion base vie (optionnel)
+### 3.12 Gestion base vie (optionnel)
 
 ```
 [Admin] → [Base Vie]
-  → Chambres : CRUD (numéro, bâtiment, étage, site)
+  → Chambres : CRUD (nom)
 ```
 
-### 3.11 Journal des actions
+### 3.13 Journal des actions
 
 ```
 [Admin] → [Journal]
@@ -247,7 +274,7 @@
 
 ## 4. Composants UI réutilisables
 
-### 4.1 TopBar (nouveau)
+### 4.1 TopBar
 
 - Barre de navigation horizontale en haut (réductible)
 - Contient : logo, menu principal (Planning, Transport, Base Vie, Admin), filtres, options affichage, navigation période
@@ -258,7 +285,7 @@
 - Grille CSS Grid : colonnes fixes (département, équipe, agent, chambre, navette) + colonnes jours
 - Chaque jour = 2 cellules (07:00-19:00 et 19:00-07:00)
 - Cellule : couleur type d'horaire, code shift
-- Click cellule → popup modification (manager/cadre)
+- Click cellule → popup modification (selon droits)
 - Responsive : scroll horizontal, sticky colonnes gauche
 - Indicateur transport : icône sur jours avec transport
 
@@ -304,11 +331,10 @@
 | Base Vie | Tous (optionnel) | /base-vie |
 | Mon équipe | Manager+ | /team |
 | Demandes | Manager+ | /requests (badge) |
-| Utilisateurs | Admin | /admin/users |
+| Agents | Admin | /admin/agents |
 | Types horaire | Admin | /admin/types-horaire |
 | Plans roulement journalier | Admin | /admin/plans-journalier |
 | Plans roulement | Admin | /admin/plans-roulement |
-| Sites | Admin | /admin/sites |
 | Départements | Admin | /admin/departements |
 | Équipes | Admin | /admin/equipes |
 | Postes | Admin | /admin/postes |

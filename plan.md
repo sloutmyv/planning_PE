@@ -79,29 +79,29 @@ Site
 
 | Entité | Description |
 |--------|-------------|
-| `User` | Matricule, nom, prénom, email, rôle (admin/manager/cadre/user), site, flag cadre, n° chambre, arrêt navette |
-| `Departement` | Département (regroupement organisationnel) |
-| `Team` | Équipe, département, manager, couleur |
-| `Poste` | Poste au sein d'une équipe |
-| `ShiftType` | Type d'horaire (JT, JTC, AS, NUIT, REPOS, CONGE, FORMATION, RC, CP, MALADIE) |
-| `PlanRoulementJournalier` | Plan journalier (type horaire + heures début/fin + période validité) |
-| `PlanRoulement` | Cycle de roulement (succession plans journaliers sur N semaines) |
+| `User` | Matricule, nom, prénom, email, statut (encadrant/maitrise/executant), type (enercal/externe), manager, cadre, accès planning, date départ, photo, téléphone, n° chambre, arrêt navette |
+| `Departement` | Département (Encadrement, Exploitation, Maintenance, Support), couleur, date clôture |
+| `Team` | Équipe, département, description, couleur, date clôture, manager |
+| `Poste` | Poste, description, couleur, date clôture |
+| `ShiftType` | Type d'horaire (25 types : JT, JTC, AS_SITE, AS_DOM, CP, RC, etc.) |
+| `PlanRoulementJournalier` | Plan journalier (nom, description, type horaire, heures début/fin) |
+| `PlanRoulement` | Cycle de roulement (nom, type journee/quart, temps pause, durée semaines, séquence) |
 | `Assignment` | Affectation user/shift/date/demi-journée, statut (planifié/confirmé/absent) |
 | `Site` | Site géographique, fuseau horaire |
 | `RCCounter` | Compteur RC par user (heures accumulées, jours transformés, solde CP) |
-| `ArretNavette` | Arrêt de navette (optionnel Prony) |
-| `Trajet` | Trajet navette (optionnel Prony) |
-| `Transport` | Transport planifié (optionnel Prony) |
-| `Chambre` | Chambre base vie (optionnel Prony) |
-| `MiseABlanc` | Mise à blanc chambre (optionnel Prony) |
-| `JourFerie` | Jour férié par poste (daté annuel ou chômé spécifique) |
+| `ArretNavette` | Arrêt de navette (nom, adresse) |
+| `Trajet` | Trajet navette (nom, direction, arrêts ordonnés) |
+| `Transport` | Transport planifié (user, date, type aller/retour, arrêt, trajet, heure) |
+| `Chambre` | Chambre base vie (nom) |
+| `MiseABlanc` | Mise à blanc chambre (date, statut) |
+| `JourFerie` | Jour férié (nom, date) |
 
 ### Affectations périodiques
 
 | Relation | Description |
 |----------|-------------|
-| Agent → Poste | Affectation agent à un poste sur période |
-| PlanRoulement → Poste | Affectation plan roulement à un poste sur période |
+| Agent → Poste + Équipe | Affectation agent à un poste dans une équipe sur période |
+| PlanRoulement → Poste + Équipe | Affectation plan roulement à un poste dans une équipe sur période |
 | Agent → ArrêtNavette | Affectation agent à un arrêt sur période |
 | Agent → Chambre | Affectation agent à une chambre sur période |
 
@@ -109,13 +109,13 @@ Site
 
 ### Phase 1 — MVP (Semaines 1-4)
 - [ ] Auth LDAP (matricule + mdp Windows)
-- [ ] CRUD Sites, Departements, Teams, Postes, ShiftTypes, PlansRoulementJournalier, PlansRoulement
-- [ ] Affectations périodiques (agent→poste, plan→poste)
+- [ ] CRUD Agents, Types horaire, Plans roulement journalier, Plans roulement, Départements, Équipes, Postes
+- [ ] Affectations périodiques (agent→poste+équipe, plan→poste+équipe)
 - [ ] Génération planning auto (application plans roulement)
 - [ ] Calendrier département (vue multi-équipes, 1 mois par défaut, demi-journées)
 - [ ] Modification manuelle demi-journée (click cellule)
 - [ ] Gestion des conflits (double affectation, repos minimum)
-- [ ] Suivi heures travaillées, congés, formation
+- [ ] Suivi heures travaillées par type horaire
 - [ ] Gestion RC (compteur, transformation CP)
 - [ ] Indicateurs déviations règles métier
 - [ ] Export/Import JSON config
