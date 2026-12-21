@@ -484,7 +484,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 1 | 1.3 Interface admin | Validé | 2026-12-21 | 2026-12-21 | a3d782e |
 | 2 | 2.1 Sites/Dept | Validé | 2026-12-21 | 2026-12-21 | cbcfb0d |
 | 2 | 2.2 Équipes/Postes | Validé | 2026-12-21 | 2026-12-21 | 4036a9c |
-| 2 | 2.3 Agents | Validé | 2026-12-21 | 2026-12-21 | — |
+| 2 | 2.3 Agents | Validé | 2026-12-21 | 2026-12-21 | 6b2fb71 |
 | 2 | 2.4 Types/Plans J | À faire | — | — | — |
 | 2 | 2.5 Plans R | À faire | — | — | — |
 | 3 | 3.1 Affectations | À faire | — | — | — |
