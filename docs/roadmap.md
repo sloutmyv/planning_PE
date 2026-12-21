@@ -48,7 +48,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Objectif** : Modèles SQLAlchemy pour entités principales.
 
 **Livrables** :
-- [x] Modèle `Site`
+- [x] Modèle `Service` (initialement `Site`)
 - [x] Modèle `Departement`
 - [x] Modèle `Team` (équipe)
 - [x] Modèle `Poste`
@@ -115,12 +115,12 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 
 ## Phase 2 — Référentiels (Semaines 3-4)
 
-### Bloc 2.1 — CRUD Sites et Départements
+### Bloc 2.1 — CRUD Services et Départements
 
 **Objectif** : Endpoints CRUD + UI admin.
 
 **Livrables** :
-- [x] Endpoints CRUD /admin/sites
+- [x] Endpoints CRUD /admin/services (initialement /admin/sites)
 - [x] Endpoints CRUD /admin/departements
 - [x] Page admin liste + formulaire (dans interface admin)
 
@@ -149,11 +149,11 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 
 ### Bloc 2.3 — CRUD Agents
 
-**Objectif** : Gestion agents avec tous les champs.
+**Objectif** : Gestion agents simplifiée.
 
 **Livrables** :
 - [x] Endpoints CRUD /admin/agents
-- [x] Champs : matricule, nom, prénom, email, statut, type_agent, manager, cadre, acces_planning, eligible_derogation_60h, quotite, contrat_heures, flags validateurs, date_depart
+- [x] Champs : matricule, nom, prénom, email, statut, type_agent, `role` (`admin` / `cadre` / `manager` / `agent`), `service_id`, `departement_id`, `equipe_id`, `date_depart` (`acces_planning` dérivé en lecture seule)
 - [x] Masquage agents partis (date_depart)
 - [x] Page admin avec filtres
 
@@ -193,6 +193,26 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 - Séquence définie par semaine et jour
 - Plans journalier sélectionnables (filtrés utilisable_dans_roulement)
 - Durée cycle configurable (1-52 semaines)
+
+---
+
+### Bloc 2.6 — Raffinements référentiels (Service, rôles, composition équipe, parcours admin, verrouillage suppressions, multi-semaines)
+
+**Objectif** : Aligner les référentiels sur les décisions métier validées.
+
+**Livrables** :
+- [ ] Renommage complet `Site` → `Service` (tables `services`, `service_id`, `service_nom`, routes `/admin/services`, URLs `/admin/services`)
+- [ ] Simplification des rôles (`admin` / `cadre` / `manager` / `agent`, `acces_planning` dérivé lecture seule, cloisonnement planning par service) et retrait des champs supprimés (`manager`, `cadre`, `eligible_derogation_60h`, `quotite`, `contrat_heures`, validateurs métier, temps partiel)
+- [ ] Table `EquipePoste` (`equipe_postes`) + `AffectationAgentPoste` (`affectations_agent_poste`) et vue **Composition** dans `/admin/equipes`
+- [ ] Page **Parcours démarrage** (`/admin/parcours`, `GET /api/v1/admin/setup-status`) + prérequis bloquants/guidés
+- [ ] Verrouillage strict des suppressions (`RESTRICT`, `409 CONFLICT_IN_USE` enrichi avec `context.links`, endpoints `POST /admin/{services,departements,equipes,postes,agents}/{id}/detach-links` et boîte d'avertissement UX)
+- [ ] Éditeur plans de roulement multi-semaines (`+ Ajouter une semaine`, `Dupliquer`, `Supprimer`, badge `Cycle de N semaine(s)`)
+
+**Critères d'acceptation** :
+- Aucune occurrence métier résiduelle `Site`/`/admin/sites` (hors `AS_SITE`, `FORM_SITE`, « sur site »)
+- `acces_planning` est strictement dérivé du `role`
+- Suppression d'une entité liée retourne `409 CONFLICT_IN_USE` avec `context.links`
+- Un plan de roulement de 16 semaines est éditable facilement dans l'UI
 
 ---
 
@@ -439,13 +459,13 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 
 ---
 
-### Bloc 7.4 — Multi-sites
+### Bloc 7.4 — Multi-services
 
-**Objectif** : Gestion multi-sites, multi-fuseaux.
+**Objectif** : Gestion multi-services, multi-fuseaux.
 
 **Livrables** :
-- [ ] Config sites multiples
-- [ ] Scope données par site
+- [ ] Config services multiples
+- [ ] Scope données par service
 - [ ] Fuseaux horaires
 
 ---
@@ -482,11 +502,12 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 1 | 1.1 Modèles DB | Validé | 2026-12-21 | 2026-12-21 | 1c6cc88 |
 | 1 | 1.2 Auth | Validé | 2026-12-21 | 2026-12-21 | 5945493 |
 | 1 | 1.3 Interface admin | Validé | 2026-12-21 | 2026-12-21 | a3d782e |
-| 2 | 2.1 Sites/Dept | Validé | 2026-12-21 | 2026-12-21 | cbcfb0d |
+| 2 | 2.1 Services/Dept | Validé | 2026-12-21 | 2026-12-21 | cbcfb0d |
 | 2 | 2.2 Équipes/Postes | Validé | 2026-12-21 | 2026-12-21 | 4036a9c |
 | 2 | 2.3 Agents | Validé | 2026-12-21 | 2026-12-21 | 6b2fb71 |
 | 2 | 2.4 Types/Plans J | Validé | 2026-12-21 | 2026-12-21 | 67ab104 |
 | 2 | 2.5 Plans R | Validé | 2026-12-21 | 2026-12-21 | 30b143c |
+| 2 | 2.6 Raffinements ref | À faire | — | — | — |
 | 3 | 3.1 Affectations | À faire | — | — | — |
 | 3 | 3.2 Génération | À faire | — | — | — |
 | 3 | 3.3 Régénération | À faire | — | — | — |
@@ -503,7 +524,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 7 | 7.1 Échanges | À faire | — | — | — |
 | 7 | 7.2 Absences | À faire | — | — | — |
 | 7 | 7.3 RC/CP | À faire | — | — | — |
-| 7 | 7.4 Multi-sites | À faire | — | — | — |
+| 7 | 7.4 Multi-services | À faire | — | — | — |
 | 8 | 8.1 Tests E2E | À faire | — | — | — |
 | 8 | 8.2 Prod | À faire | — | — | — |
 

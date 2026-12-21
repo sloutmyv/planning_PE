@@ -68,33 +68,34 @@ Application web de planning d'équipes pour entreprises industrielles et tertiai
 ### Hiérarchie organisationnelle
 
 ```
-Site
+Service
 └── Département
     └── Équipe
-        └── Poste (indépendant, réutilisable entre équipes)
-            └── Agent (affecté sur période via table Affectation)
+        ↔ Poste (indépendant, réutilisable entre équipes via EquipePoste)
+            ↔ Agent (affecté sur période via AffectationAgentPoste)
 ```
 
-**Note** : Un poste n'appartient pas à une équipe. Il est référencé dans une équipe via une affectation périodique (agent→poste+équipe, plan→poste+équipe). Le schéma ci-dessus est une vue logique, pas une relation FK directe.
+**Note** : Un poste n'appartient pas à une équipe par FK directe. Il est rattaché aux équipes via la table d'association `EquipePoste` (`equipe_postes`) et lié aux agents via la table d'affectation périodique `AffectationAgentPoste` (`affectations_agent_poste`). Les plans de roulement sont liés via `AffectationPlanPoste`. Le schéma ci-dessus est une vue logique.
 
 ### Entités principales
 
 | Entité | Description |
 |--------|-------------|
-| `User` | Matricule, nom, prénom, email, statut, type_agent, manager, cadre, acces_planning, date_depart, eligible_derogation_60h, quotite, contrat_heures |
-| `Departement` | Département, couleur, date_cloture |
+| `User` | Matricule, nom, prénom, email, statut, type_agent, `role` (`admin` / `cadre` / `manager` / `agent`), `service_id`, `departement_id`, `equipe_id`, `date_depart` (`acces_planning` exposé en propriété dérivée lecture seule) |
+| `Service` | Service organisationnel (table `services`), code, nom, fuseau horaire, adresse |
+| `Departement` | Département, `service_id`, couleur, date_cloture |
 | `Team` | Équipe, département, description, couleur, date_cloture, manager, effectif_cible |
-| `Poste` | Poste indépendant, description, couleur, date_cloture |
+| `Poste` | Poste indépendant et réutilisable entre équipes, description, couleur, date_cloture |
+| `EquipePoste` | Association réutilisable Équipe ↔ Poste (table `equipe_postes` : `id`, `equipe_id`, `poste_id`, unique `(equipe_id, poste_id)`) |
 | `ShiftType` | Type d'horaire (25 types : JT, JTC, AS_SITE, AS_DOM, CP, RC, FERIE, REPOS, etc.) |
-| `PlanRoulementJournalier` | Plan journalier (nom, description, type horaire, heures début/fin) |
-| `PlanRoulement` | Cycle de roulement (nom, type, temps_pause, duree_semaines, sequence) |
+| `PlanRoulementJournalier` | Plan journalier (nom, description, type horaire, heures début/fin, `service_id`) |
+| `PlanRoulement` | Cycle de roulement multi-semaines 1–52 (nom, type, temps_pause, duree_semaines, sequence, `service_id`) |
 | `Assignment` | Affectation user/type_horaire/date/demi_journee, statut |
-| `Site` | Site géographique, fuseau horaire |
 | `RCCounter` | Compteur RC par user |
-| `ArretNavette` | Arrêt de navette (nom, adresse) |
-| `Trajet` | Trajet navette (nom, direction, arrets_ordonnes) |
+| `ArretNavette` | Arrêt de navette (nom, adresse, `service_id`) |
+| `Trajet` | Trajet navette (nom, direction, arrets_ordonnes, `service_id`) |
 | `Transport` | Transport planifié |
-| `Chambre` | Chambre base vie (nom) |
+| `Chambre` | Chambre base vie (nom, `service_id`) |
 | `MiseABlanc` | Mise à blanc chambre |
 | `JourFerie` | Jour férié (nom, date, type: date_annuel / chome_specifique, poste_id nullable) |
 
@@ -102,7 +103,8 @@ Site
 
 | Relation | Table | Description |
 |----------|-------|-------------|
-| Agent → Poste + Équipe | `AffectationAgentPoste` | Affectation agent à un poste dans une équipe sur période |
+| Équipe ↔ Poste | `equipe_postes` (`EquipePoste`) | Rattachement réutilisable d'un poste à une équipe (`unique (equipe_id, poste_id)`) |
+| Agent → Poste + Équipe | `affectations_agent_poste` (`AffectationAgentPoste`) | Affectation agent à un poste dans une équipe sur période (sans chevauchement pour un même agent) |
 | PlanRoulement → Poste + Équipe | `AffectationPlanPoste` | Affectation plan roulement à un poste dans une équipe sur période |
 | Agent → ArrêtNavette | `AffectationAgentArret` | Affectation agent à un arrêt sur période |
 | Agent → Chambre | `AffectationAgentChambre` | Affectation agent à une chambre sur période |
@@ -119,10 +121,10 @@ Site
 | 4 | Vue planning (grille, modif, filtres) | Sem 7-8 |
 | 5 | Suivi + exports | Sem 9-10 |
 | 6 | Modules Prony (transport, base vie) | Sem 11-12 |
-| 7 | Avancé (échanges, absences, RC, multi-sites) | Sem 13-16 |
+| 7 | Avancé (échanges, absences, RC, multi-services) | Sem 13-16 |
 | 8 | Production (E2E, déploiement) | Sem 17-18 |
 
-**Détail** : Voir `docs/roadmap.md` pour les 26 blocs vérifiables.
+**Détail** : Voir `docs/roadmap.md` pour les blocs vérifiables.
 
 ## 7. Concurrence et intégrité DB
 
@@ -130,6 +132,7 @@ Site
 - **Isolation level** : `READ COMMITTED` (défaut) ou `REPEATABLE READ` pour rapports
 - **Verrous** : `SELECT FOR UPDATE` sur affectations conflictuelles
 - **Contraintes** : `UNIQUE(user_id, date, demi_journee)` pour éviter double booking
+- **Verrouillage référentiel** : FKs `users.service_id`, `users.departement_id`, `users.equipe_id` en `RESTRICT` (plus de `SET NULL` silencieux). Toute suppression bloquée renvoie `409 CONFLICT_IN_USE` enrichi avec les liaisons actives et permet un détachement explicite (`detach-links`).
 - **Retry** : backoff exponentiel sur deadlock (SQLAlchemy)
 
 ### Pool de connexions
@@ -140,7 +143,12 @@ Site
 ## 8. Sécurité
 
 - **Auth** : LDAPS (TLS) obligatoire pour LDAP, session JWT courte durée (15min) + refresh
-- **Autorisation** : RBAC (admin > manager > cadre > user), scopes par département
+- **Autorisation** : RBAC (`admin > cadre > manager > agent`) déterminant automatiquement `acces_planning` :
+  - `admin` : accès administration multi-services + `ecriture_tout`
+  - `cadre` : modification de tous les plannings de **son service** (`ecriture_service`)
+  - `manager` : modification de tous les plannings de **son équipe** (`ecriture_equipe`)
+  - `agent` : lecture seule sur le planning de **son service** (`lecture_seul`)
+- **Cloisonnement par service** : sur le planning, les profils `cadre`, `manager` et `agent` ne voient que le service auquel ils sont rattachés ; l'interface d'administration reste multi-services.
 - **CORS** : restreint au domaine de déploiement
 - **Rate limiting** : 100 req/min par IP sur /api
 - **Audit** : log toutes modifications planning (qui, quand, quoi)

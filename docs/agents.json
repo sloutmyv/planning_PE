@@ -1,0 +1,433 @@
+{
+  "version": 1,
+  "description": "Référentiel des agents (import initial) — statut: encadrant/maitrise/executant",
+  "agents": [
+    {
+      "matricule": "E2271",
+      "nom": "ABDELKADER",
+      "prenom": "Bruno",
+      "statut": "maitrise",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2449",
+      "nom": "AOURIGNA",
+      "prenom": "Fabien",
+      "statut": "executant",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2325",
+      "nom": "ATTI",
+      "prenom": "Florient",
+      "statut": "maitrise",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2926",
+      "nom": "ATUFELE",
+      "prenom": "Maurane",
+      "statut": "executant",
+      "date_depart": "2099-12-31"
+    },
+    {
+      "matricule": "E2412",
+      "nom": "AUVAO",
+      "prenom": "Nathanael",
+      "statut": "executant",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2881",
+      "nom": "BALY",
+      "prenom": "Kevin",
+      "statut": "executant",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2940",
+      "nom": "BERTHOLOM",
+      "prenom": "Eric",
+      "statut": "maitrise",
+      "date_depart": null
+    },
+    {
+      "matricule": "E3036",
+      "nom": "BOEWA",
+      "prenom": "Axel",
+      "statut": "executant",
+      "date_depart": "2099-12-31"
+    },
+    {
+      "matricule": "E3053",
+      "nom": "BRUMOERE",
+      "prenom": "Christophan",
+      "statut": "encadrant",
+      "date_depart": null
+    },
+    {
+      "matricule": "x043",
+      "nom": "CARLIER",
+      "prenom": "Lionel",
+      "statut": "maitrise",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2308",
+      "nom": "CASERTA",
+      "prenom": "Loic",
+      "statut": "maitrise",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2884",
+      "nom": "CLERC",
+      "prenom": "Sylvain",
+      "statut": "encadrant",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2312",
+      "nom": "DEPREZ",
+      "prenom": "Gilles",
+      "statut": "maitrise",
+      "date_depart": null
+    },
+    {
+      "matricule": "x396",
+      "nom": "FERNANDES",
+      "prenom": "Raoul",
+      "statut": "maitrise",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2327",
+      "nom": "GERMAIN",
+      "prenom": "Sébastien",
+      "statut": "maitrise",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2098",
+      "nom": "GOPE",
+      "prenom": "Edouard",
+      "statut": "executant",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2628",
+      "nom": "GOWET",
+      "prenom": "Jacques",
+      "statut": "executant",
+      "date_depart": null
+    },
+    {
+      "matricule": "E3008",
+      "nom": "HAOCAS",
+      "prenom": "Gilda",
+      "statut": "executant",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2845",
+      "nom": "INEA",
+      "prenom": "Gerard",
+      "statut": "executant",
+      "date_depart": null
+    },
+    {
+      "matricule": "ZX385",
+      "nom": "JOUANNO",
+      "prenom": "Jonathan",
+      "statut": "executant",
+      "date_depart": "2099-12-31"
+    },
+    {
+      "matricule": "E2151",
+      "nom": "KUTRAN",
+      "prenom": "Pascal",
+      "statut": "maitrise",
+      "date_depart": null
+    },
+    {
+      "matricule": "x303",
+      "nom": "LAMY",
+      "prenom": "Kévin",
+      "statut": "maitrise",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2970",
+      "nom": "LAPORTE",
+      "prenom": "Simon",
+      "statut": "encadrant",
+      "date_depart": "2099-04-01"
+    },
+    {
+      "matricule": "x194",
+      "nom": "LEFEVRE",
+      "prenom": "Théodore",
+      "statut": "maitrise",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2599",
+      "nom": "MADJO",
+      "prenom": "Etienne",
+      "statut": "executant",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2796",
+      "nom": "MERLEAU",
+      "prenom": "Xavier",
+      "statut": "encadrant",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2978",
+      "nom": "MEUREUREU",
+      "prenom": "Leroy",
+      "statut": "executant",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2336",
+      "nom": "NAAOUTCHOUE",
+      "prenom": "Edouard",
+      "statut": "executant",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2996",
+      "nom": "NAU",
+      "prenom": "Alikiamo",
+      "statut": "maitrise",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2911",
+      "nom": "NAVITI-BAOU",
+      "prenom": "Jean-stéphane",
+      "statut": "executant",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2680",
+      "nom": "OUASSETTE",
+      "prenom": "Joshua",
+      "statut": "executant",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2339",
+      "nom": "PALENE",
+      "prenom": "Triama",
+      "statut": "executant",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2774",
+      "nom": "PAYANDI-ROLLAND",
+      "prenom": "Kevin",
+      "statut": "executant",
+      "date_depart": null
+    },
+    {
+      "matricule": "x138",
+      "nom": "PERDEREAU",
+      "prenom": "Patrick",
+      "statut": "maitrise",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2343",
+      "nom": "PEU",
+      "prenom": "Wilson",
+      "statut": "maitrise",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2678",
+      "nom": "PIDJOT",
+      "prenom": "Yankel",
+      "statut": "executant",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2771",
+      "nom": "PROUTEAU",
+      "prenom": "Laurence",
+      "statut": "encadrant",
+      "date_depart": null
+    },
+    {
+      "matricule": "E1736",
+      "nom": "ROBLEDO GARCIA",
+      "prenom": "Ricardo",
+      "statut": "maitrise",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2346",
+      "nom": "ROLLAND",
+      "prenom": "Christian",
+      "statut": "maitrise",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2989",
+      "nom": "RUSIECKI",
+      "prenom": "Olivier",
+      "statut": "maitrise",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2285",
+      "nom": "SAKOUMORY",
+      "prenom": "Kevin",
+      "statut": "maitrise",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2348",
+      "nom": "SAMEKE",
+      "prenom": "Richard",
+      "statut": "executant",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2952",
+      "nom": "SECHI",
+      "prenom": "Richard",
+      "statut": "maitrise",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2823",
+      "nom": "SIOREMU",
+      "prenom": "Elie",
+      "statut": "maitrise",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2968",
+      "nom": "SIOREMU",
+      "prenom": "Joël",
+      "statut": "executant",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2918",
+      "nom": "STUART",
+      "prenom": "Jérôme",
+      "statut": "maitrise",
+      "date_depart": null
+    },
+    {
+      "matricule": "x163",
+      "nom": "TESSIER",
+      "prenom": "Stanley",
+      "statut": "encadrant",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2352",
+      "nom": "TUI",
+      "prenom": "Lolesio",
+      "statut": "maitrise",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2353",
+      "nom": "TUISEKA",
+      "prenom": "Toa",
+      "statut": "maitrise",
+      "date_depart": null
+    },
+    {
+      "matricule": "E3010",
+      "nom": "VAIADIMOIN",
+      "prenom": "Grégory",
+      "statut": "executant",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2962",
+      "nom": "VAKALEPU",
+      "prenom": "Paulo",
+      "statut": "maitrise",
+      "date_depart": "2099-12-31"
+    },
+    {
+      "matricule": "E2572",
+      "nom": "VINCENT",
+      "prenom": "Nicolas",
+      "statut": "encadrant",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2355",
+      "nom": "VONITISHI-ZENOKI",
+      "prenom": "David",
+      "statut": "executant",
+      "date_depart": "2026-12-24"
+    },
+    {
+      "matricule": "E3066",
+      "nom": "WADRIAKO",
+      "prenom": "Yohann",
+      "statut": "encadrant",
+      "date_depart": null
+    },
+    {
+      "matricule": "3029",
+      "nom": "WAMALO",
+      "prenom": "Bryane",
+      "statut": "maitrise",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2586",
+      "nom": "WAMO",
+      "prenom": "Angélique",
+      "statut": "executant",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2265",
+      "nom": "WAMO",
+      "prenom": "Josée",
+      "statut": "executant",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2559",
+      "nom": "WEA",
+      "prenom": "Josué",
+      "statut": "maitrise",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2902",
+      "nom": "WENISSO",
+      "prenom": "Charles",
+      "statut": "executant",
+      "date_depart": "2099-12-31"
+    },
+    {
+      "matricule": "E2477",
+      "nom": "XOLAWAWA",
+      "prenom": "Warren",
+      "statut": "executant",
+      "date_depart": null
+    },
+    {
+      "matricule": "E2874",
+      "nom": "YENGO",
+      "prenom": "Jean-marc",
+      "statut": "executant",
+      "date_depart": null
+    }
+  ]
+}

@@ -20,13 +20,25 @@
 | 429 | Rate limit |
 | 500 | Erreur serveur |
 
-Format erreur :
+Format erreur `409 CONFLICT_IN_USE` enrichi (verrouillage strict des suppressions) :
 ```json
 {
-  "detail": "Message explicite",
-  "code": "CONFLICT_DOUBLE_ASSIGNMENT",
-  "field": "date",
-  "context": {}
+  "detail": "Suppression impossible : des enregistrements sont liés.",
+  "code": "CONFLICT_IN_USE",
+  "field": "equipe_id",
+  "context": {
+    "entity": "equipe",
+    "entity_id": 5,
+    "can_close": true,
+    "links": [
+      {
+        "type": "postes",
+        "label": "Postes rattachés",
+        "count": 2,
+        "items": [{"id": 1, "label": "Opérateur"}]
+      }
+    ]
+  }
 }
 ```
 
@@ -73,24 +85,17 @@ Login LDAP (matricule + mot de passe Windows).
     "email": "j.dupont@entreprise.com",
     "statut": "encadrant",
     "type_agent": "enercal",
-    "manager": true,
-    "cadre": false,
+    "role": "manager",
     "acces_planning": "ecriture_equipe",
     "equipe_id": 5,
     "departement_id": 2,
-    "site_id": 1,
-    "eligible_derogation_60h": false,
-    "quotite": 100,
-    "contrat_heures": 2100,
-    "is_cadre_astreinte": false,
-    "is_chef_centrale": false,
-    "is_delegataire_chef": false,
-    "is_top5": false
+    "service_id": 1,
+    "service_nom": "Centrale Prony"
   }
 }
 ```
 
-**Note** : Le refresh token est renvoyé dans un **cookie httpOnly** (`Set-Cookie: refresh_token=...; HttpOnly; Secure; SameSite=Strict`), jamais dans le body JSON.
+**Note** : Dans `UserAuthOut`, `acces_planning` est une **propriété dérivée lecture seule** calculée depuis `role` (`admin` → `ecriture_tout`, `cadre` → `ecriture_service`, `manager` → `ecriture_equipe`, `agent` → `lecture_seul`). Le refresh token est renvoyé dans un **cookie httpOnly** (`Set-Cookie: refresh_token=...; HttpOnly; Secure; SameSite=Strict`), jamais dans le body JSON.
 
 **Response 401**
 ```json
@@ -284,27 +289,41 @@ Supprimer (soft delete).
 
 ## 4. Administration — Référentiels
 
-### CRUD /admin/sites
+### GET /admin/setup-status
 
-Gestion sites.
+État d'avancement du parcours administrateur (`/admin/parcours`) et vérification des prérequis des chaînes **Organisation** (`Service → Département → Équipe → Postes → Agents`) et **Roulements** (`Types d'horaire → Plans journaliers → Plans de roulement`).
+
+**Note dashboard** : L'objet `AdminDashboardCounts` expose le compteur `services` (remplace `sites`).
+
+### CRUD /admin/services
+
+Gestion services (table `services`).
 
 **Champs** : code, nom, fuseau_horaire, adresse
 
 ### CRUD /admin/departements
 
-Gestion départements.
+Gestion départements. **Prérequis** : ≥ 1 Service.
 
-**Champs** : code, nom, site_id, couleur, date_cloture
+**Champs** : code, nom, service_id, couleur, date_cloture
 
 ### CRUD /admin/equipes
 
-Gestion équipes.
+Gestion équipes. **Prérequis** : ≥ 1 Département.
 
 **Champs** : code, nom, description, departement_id, couleur, date_cloture, manager_id, effectif_cible
 
+#### Composition d'équipe (`EquipePoste` + `AffectationAgentPoste`)
+
+- `GET /admin/equipes/{id}/composition` — liste des postes rattachés (`equipe_postes`) et des agents affectés à chaque poste (`affectations_agent_poste`)
+- `POST /admin/equipes/{id}/postes` — rattacher un poste existant à l'équipe (`{"poste_id": 10}`)
+- `DELETE /admin/equipes/{id}/postes/{poste_id}` — détacher un poste de l'équipe
+- `POST /admin/equipes/{id}/postes/{poste_id}/agents` — affecter un agent à un poste de l'équipe (`user_id`, `date_debut`, `date_fin` nullable)
+- `DELETE /admin/equipes/{id}/affectations/{affectation_id}` — retirer / supprimer une affectation agent↔poste d'équipe
+
 ### CRUD /admin/postes
 
-Gestion postes.
+Gestion postes (indépendants et réutilisables entre équipes).
 
 **Champs** : code, nom, description, couleur, date_cloture
 
@@ -312,9 +331,22 @@ Gestion postes.
 
 Gestion agents.
 
-**Champs** : matricule, nom, prenom, email, statut, type_agent, manager, cadre, acces_planning, eligible_derogation_60h, quotite, contrat_heures, is_cadre_astreinte, is_chef_centrale, is_delegataire_chef, is_top5, date_depart
+**Champs** : matricule, nom, prenom, email, statut, type_agent, `role` (`admin` / `cadre` / `manager` / `agent`), `service_id`, `departement_id`, `equipe_id`, `date_depart`
 
-**Note** : `n_chambre` et `arret_navette` ne sont PAS sur Agent. Utiliser les affectations périodiques.
+**Propriétés lecture seule en réponse** : `service_nom`, `acces_planning` (dérivé automatiquement du `role`).
+
+**Note** : Les champs `manager` (bool), `cadre` (bool), `eligible_derogation_60h`, `quotite`, `contrat_heures`, `is_cadre_astreinte`, `is_chef_centrale`, `is_delegataire_chef`, `is_top5`, `n_chambre` et `arret_navette` ne sont PAS présents sur Agent.
+
+### Verrouillage des suppressions & détachement de liaisons
+
+Les FKs `users.service_id`, `users.departement_id` et `users.equipe_id` sont en `RESTRICT` (plus de `SET NULL` silencieux). En cas de liaison active, `DELETE` retourne `409 CONFLICT_IN_USE` enrichi (`context.entity`, `context.entity_id`, `context.can_close`, `context.links`).
+
+Endpoints de détachement / réaffectation préalable :
+- `POST /admin/services/{id}/detach-links`
+- `POST /admin/departements/{id}/detach-links`
+- `POST /admin/equipes/{id}/detach-links`
+- `POST /admin/postes/{id}/detach-links`
+- `POST /admin/agents/{id}/detach-links`
 
 ### CRUD /admin/types-horaire
 
@@ -324,15 +356,15 @@ Gestion types horaire.
 
 ### CRUD /admin/plans-journalier
 
-Gestion plans roulement journalier.
+Gestion plans roulement journalier. **Prérequis** : ≥ 1 Service et ≥ 1 Type d'horaire.
 
-**Champs** : nom, description, type_horaire_id, heure_debut, heure_fin, site_id
+**Champs** : nom, description, type_horaire_id, heure_debut, heure_fin, service_id
 
 ### CRUD /admin/plans-roulement
 
-Gestion plans roulement.
+Gestion plans roulement (multi-semaines `1–52`). **Prérequis** : ≥ 1 Service et ≥ 1 Plan journalier éligible roulement.
 
-**Champs** : nom, description, type, temps_pause, duree_semaines, sequence, site_id
+**Champs** : nom, description, type, temps_pause, duree_semaines, sequence, service_id
 
 ---
 
@@ -397,13 +429,13 @@ Gestion jours fériés.
 
 Gestion arrêts.
 
-**Champs** : nom, adresse, site_id, actif
+**Champs** : nom, adresse, service_id, actif
 
 ### CRUD /admin/trajets
 
 Gestion trajets.
 
-**Champs** : nom, direction, arrets_ordonnes, site_id
+**Champs** : nom, direction, arrets_ordonnes, service_id
 
 ### GET /transport
 
@@ -423,7 +455,7 @@ Générer transports selon roulement.
 
 Gestion chambres.
 
-**Champs** : nom, site_id, actif
+**Champs** : nom, service_id, actif
 
 ### GET /base-vie/mises-a-blanc
 
@@ -528,7 +560,7 @@ Compteurs heures.
     {"type_horaire": "RC", "heures": 8, "jours": 1}
   ],
   "total_heures": 200,
-  "hs": {"normal": 8, "derogation_60h": 0}
+  "hs": {"normal": 8}
 }
 ```
 

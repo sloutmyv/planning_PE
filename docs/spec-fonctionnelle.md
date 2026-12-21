@@ -4,38 +4,20 @@
 
 ### 1.1 Hiérarchie
 
-| Rôle | Périmètre | Droits |
-|------|-----------|--------|
-| `admin` | Tous sites | Tout : config, users, rotations, validation |
-| `manager` | Son département | Planning département, validation échanges, exports |
-| `cadre` | Variable | Droits étendus selon affectation |
-| `user` | Soi-même | Consultation planning, demande congé, demande échange |
+Un seul champ `role` détermine automatiquement le niveau d'accès au planning (`acces_planning`, exposé en propriété dérivée lecture seule).
 
-### 1.2 Validateurs métier (rôles fonctionnels)
+| Rôle | Périmètre | `acces_planning` dérivé | Droits |
+|------|-----------|-------------------------|--------|
+| `admin` | Tous les services | `ecriture_tout` | Interface d'administration multi-services + modification de tous les plannings |
+| `cadre` | Son service | `ecriture_service` | Modification de tous les plannings de son service |
+| `manager` | Son équipe | `ecriture_equipe` | Modification de tous les plannings de son équipe |
+| `agent` | Son service | `lecture_seul` | Consultation en lecture seule du planning de son service |
 
-Ces rôles ne sont pas des rôles système mais des fonctions métier attribuées à des users existants :
+### 1.2 Cloisonnement par Service
 
-| Fonction | Attribut User | Responsabilité |
-|----------|---------------|----------------|
-| Cadre d'Astreinte | `is_cadre_astreinte` (bool) | Validation HS jusqu'à 12h/jour |
-| Chef de Centrale | `is_chef_centrale` (bool) | Validation dérogation 60h/sem |
-| Délégataire Chef Centrale | `is_delegataire_chef` (bool) | Suppléance Chef Centrale |
-| TOP 5 | `is_top5` (bool) | Validation dépassement 12h/jour |
-
-### 1.3 Accès planning par agent
-
-| Niveau | Description |
-|--------|-------------|
-| `lecture_seul` | Consultation planning uniquement |
-| `ecriture_equipe` | Modification planning de son équipe |
-| `ecriture_tout` | Modification planning de tout le département |
-
-### 1.4 Règles d'accès
-
-- Un `user` voit le planning de son département (toutes équipes) en lecture seule
-- Un `manager` peut modifier les affectations de son département
-- Un `cadre` peut avoir des droits en écriture même sans manager une équipe
-- Les modifications sont auditées : qui, quand, ancienne valeur, nouvelle valeur
+- L'interface d'administration (`/admin/*`) est **multi-services** (réservée à `admin`).
+- Sur le planning, les autres profils (`cadre`, `manager`, `agent`) sont strictement cloisonnés : ils ne voient que le **Service** auquel ils sont rattachés.
+- Les modifications sont auditées : qui, quand, ancienne valeur, nouvelle valeur.
 
 ## 2. Gestion des utilisateurs
 
@@ -62,37 +44,37 @@ Ces rôles ne sont pas des rôles système mais des fonctions métier attribuée
 | Email professionnel | string | Email |
 | Statut | enum | `encadrant` / `maitrise` / `executant` |
 | Type agent | enum | `enercal` / `externe` |
-| Manager | bool | Flag manager |
-| Cadre | bool | Flag cadre |
-| Accès planning | enum | `lecture_seul` / `ecriture_equipe` / `ecriture_tout` |
-| Éligible dérogation 60h | bool | Liste Inspection du Travail |
-| Quotité | int (%) | Temps partiel (100 = temps plein) |
-| Contrat heures | int (minutes/sem) | Base calcul HS |
-| is_cadre_astreinte | bool | Validateur HS ≤12h |
-| is_chef_centrale | bool | Validateur dérogation 60h |
-| is_delegataire_chef | bool | Délégataire Chef Centrale |
-| is_top5 | bool | Validateur dépassement 12h |
+| Rôle | enum | `admin` / `cadre` / `manager` / `agent` (détermine automatiquement `acces_planning`) |
+| Service | FK (`service_id`) | Service de rattachement (`ON DELETE RESTRICT`) |
+| Département | FK (`departement_id`) | Département de rattachement (`ON DELETE RESTRICT`) |
+| Équipe | FK (`equipe_id`) | Équipe de rattachement (`ON DELETE RESTRICT`) |
 | Date départ | date | Masqué si renseigné |
 | Photo | file | Photo profil |
 | Téléphone | string | Téléphone |
 
-**Note** : Les chambres et arrêts navette ne sont PAS sur User. Voir §7.5 et §8.3 (affectations périodiques).
+**Note** : `acces_planning` n'est pas un champ saisi : il est exposé uniquement en **propriété dérivée lecture seule** (`ecriture_tout`, `ecriture_service`, `ecriture_equipe`, `lecture_seul`). Les champs `manager` (bool), `cadre` (bool), `eligible_derogation_60h`, `quotite`, `contrat_heures`, `is_cadre_astreinte`, `is_chef_centrale`, `is_delegataire_chef` et `is_top5` sont supprimés. Les chambres et arrêts navette ne sont PAS sur User. Voir §7.5 et §8.3 (affectations périodiques).
 
 ## 3. Structure organisationnelle
 
 ### 3.1 Hiérarchie complète
 
 ```
-Site
+Service
 └── Département
     └── Équipe
-        └── Poste (indépendant, réutilisable entre équipes)
-            └── Agent (affecté sur période via AffectationAgentPoste)
+        ↔ Poste (indépendant, réutilisable entre équipes via EquipePoste)
+            ↔ Agent (affecté sur période via AffectationAgentPoste)
 ```
 
-**Note** : Un poste n'appartient pas à une équipe par FK. Il est lié via `AffectationAgentPoste` et `AffectationPlanPoste` (période + équipe).
+**Note** : Un poste n'appartient pas à une équipe par FK directe. Il est rattaché aux équipes via `EquipePoste` (`equipe_postes`) et lié aux agents via `AffectationAgentPoste` (`affectations_agent_poste`) et aux plans via `AffectationPlanPoste` (période + équipe).
 
-### 3.2 Sites
+**Ordre de création recommandé (et prérequis)** :
+- **Chaîne Organisation** : `Service` → `Département` (exige ≥ 1 Service) → `Équipe` (exige ≥ 1 Département) → `Postes` (associés aux équipes) → `Agents` (affectés aux postes d'équipe).
+- **Chaîne Roulements** : `Types d'horaire` → `Plans journaliers` (exige ≥ 1 Service et ≥ 1 Type d'horaire) → `Plans de roulement` (exige ≥ 1 Service et ≥ 1 Plan journalier éligible roulement).
+
+### 3.2 Services
+
+Table `services` (`service_id`).
 
 | Attribut | Type | Obligatoire |
 |----------|------|-------------|
@@ -107,7 +89,7 @@ Site
 |----------|------|-------------|
 | Code | string(20) | Oui |
 | Nom | string(100) | Oui |
-| Site | FK | Oui |
+| Service | FK (`service_id`) | Oui |
 | Couleur | hex | Non |
 | Date clôture | date | Non |
 
@@ -126,7 +108,7 @@ Site
 | Manager | FK User | Oui |
 | Effectif cible | int | Non |
 
-### 3.5 Postes
+### 3.5 Postes et composition d'équipe (`EquipePoste`)
 
 Un poste = une fonction. Indépendant, réutilisable entre équipes.
 
@@ -138,9 +120,19 @@ Un poste = une fonction. Indépendant, réutilisable entre équipes.
 | Couleur | hex | Non |
 | Date clôture | date | Non |
 
-### 3.6 Affectation agent → poste + équipe (période)
+Table de composition **`equipe_postes` (`EquipePoste`)** :
 
-Un agent = un poste max sur période, une équipe max sur période.
+| Champ | Type | Contrainte |
+|-------|------|------------|
+| id | int | PK |
+| equipe_id | FK (`teams.id`) | Oui |
+| poste_id | FK (`postes.id`) | Oui |
+
+Contrainte d'unicité : `UNIQUE(equipe_id, poste_id)`. Permet de gérer directement la composition d'une équipe (postes rattachés et agents affectés à chaque poste).
+
+### 3.6 Affectation agent → poste + équipe (`AffectationAgentPoste`)
+
+Table `affectations_agent_poste`. Un agent = un poste max sur période, une équipe max sur période (sans chevauchement pour un même agent).
 
 | Champ | Type | Description |
 |-------|------|-------------|
@@ -209,7 +201,7 @@ Un seul plan valable sur une période pour un poste dans une équipe.
 | type_horaire_id | FK | Type horaire |
 | heure_debut | time | Début (défaut 07:00) |
 | heure_fin | time | Fin (défaut 19:00) |
-| site_id | FK | Site |
+| service_id | FK | Service |
 
 **Note sur les heures** : Les heures début/fin définissent la durée théorique du plan journalier (pour calcul heures). L'affichage planning est toujours en demi-journées fixes 07-19 / 19-07. Un plan journalier avec heures différentes (ex: 06:00-14:00) est affiché dans la demi-journée correspondante mais sa durée réelle est utilisée pour les calculs d'heures.
 
@@ -224,9 +216,9 @@ Un seul plan valable sur une période pour un poste dans une équipe.
 | description | text | Description |
 | type | enum | `journee` / `quart` |
 | temps_pause | int (minutes) | Pause |
-| duree_semaines | int | Cycle en semaines |
+| duree_semaines | int | Cycle en semaines (1–52, ex. 16 semaines) |
 | sequence | JSON | Plans journaliers par semaine/jour |
-| site_id | FK | Site |
+| service_id | FK | Service |
 
 ## 4. Génération et modification du planning
 
@@ -259,23 +251,19 @@ Un seul plan valable sur une période pour un poste dans une équipe.
 
 ## 5. Règles métier et déviations
 
-### 5.1 Règles légales / conventionnelles
+### 5.1 Seuils globaux
 
-| Règle | Valeur | Dérogation | Validateur |
-|-------|--------|------------|------------|
-| Durée max/jour | 12h | Oui | TOP 5 (`is_top5`) |
-| Repos journalier | 10h min dont 8h consécutives | Non | — |
-| Durée max/semaine | 48h | Oui, jusqu'à 60h | Chef Centrale (`is_chef_centrale` ou `is_delegataire_chef`) |
-| Jours consécutifs max | 6 jours | Non | — |
-| Repos hebdomadaire | 24h consécutives | Non | — |
+Les règles ci-dessous définissent uniquement les **seuils globaux** utilisés pour signaler **visuellement** les dépassements sur le planning (aucun workflow de validateur métier ni dérogation 60h).
 
-### 5.2 Gestion des heures supplémentaires (HS)
+| Règle | Seuil global |
+|-------|--------------|
+| Durée max/jour | 12h |
+| Repos journalier | 10h min dont 8h consécutives |
+| Durée max/semaine | 48h |
+| Jours consécutifs max | 6 jours |
+| Repos hebdomadaire | 24h consécutives |
 
-- HS jusqu'à 12h/jour : sur décision du Cadre d'Astreinte (`is_cadre_astreinte`)
-- Dépassement 48h/sem jusqu'à 60h/sem : validation Chef de Centrale, agents avec `eligible_derogation_60h` = true
-- Dépassement 12h/jour : validation écrite TOP 5 (`is_top5`)
-
-### 5.3 Exemple de calcul complexe (astreinte fractionnée)
+### 5.2 Exemple de calcul complexe (astreinte fractionnée)
 
 ```
 Agent appelé à 2h du matin (astreinte).
@@ -297,18 +285,12 @@ Il manque des heures dans le PHI.
 | heure_fin | datetime | Fin intervention |
 | duree_minutes | int | Durée calculée |
 
-### 5.4 Détection de déviations
+### 5.3 Détection visuelle de déviations
 
 - Indicateur rouge sur l'agent si écart
 - Indicateur rouge sur la semaine ou la journée
-- Détail de la règle violée au click
+- Détail du seuil dépassé au click
 - Export rapport non-conformité
-
-### 5.5 Dérogation 60h
-
-- Case à cocher en cas de dépassement 48h/sem
-- Validation par `is_chef_centrale` ou `is_delegataire_chef`
-- Liste agents éligibles : `eligible_derogation_60h` = true
 
 ## 6. Repos Compensateur (RC)
 
@@ -372,7 +354,7 @@ Il manque des heures dans le PHI.
 | id | int | Identifiant |
 | nom | string | Nom |
 | adresse | text | Adresse |
-| site_id | FK | Site |
+| service_id | FK | Service |
 | actif | bool | Actif |
 
 ### 7.5 Affectation agent → arrêt (période)
@@ -395,7 +377,7 @@ Il manque des heures dans le PHI.
 | nom | string | Nom |
 | direction | enum | `vers_domicile` / `vers_centrale` |
 | arrets_ordonnes | JSON | Arrêts ordonnés |
-| site_id | FK | Site |
+| service_id | FK | Service |
 
 ### 7.7 Notifications transport
 
@@ -417,7 +399,7 @@ Il manque des heures dans le PHI.
 |-------|------|-------------|
 | id | int | Identifiant |
 | nom | string | Nom |
-| site_id | FK | Site |
+| service_id | FK | Service |
 | actif | bool | Actif |
 
 ### 8.3 Affectation agent → chambre (période)
@@ -506,9 +488,10 @@ User A demande → User B accepte → Manager valide → Effectif
 
 ## 11. Vues calendrier
 
-### 11.1 Vue département (accueil)
+### 11.1 Vue service / département (accueil)
 
-- Planning département, toutes équipes, 1 mois par défaut
+- **Cloisonnement par Service** : les profils `cadre`, `manager` et `agent` ne voient que le **Service** auquel ils sont rattachés ; `admin` peut consulter tous les services.
+- Planning du service/département, toutes équipes, 1 mois par défaut
 - Topbar réductible
 - Filtres : département, équipe, poste, type horaire
 - Affichage : 1j / 1w / 1m / 3m
@@ -527,7 +510,7 @@ User A demande → User B accepte → Manager valide → Effectif
 ### 12.1 Compteurs
 
 - Heures travaillées (par user, équipe, type horaire)
-- HS avec paliers dérogation
+- HS au-delà du seuil hebdomadaire global
 - Congés, formation, absence
 - RC acquis/consommés
 - Compteur RC → CP
@@ -567,7 +550,7 @@ User A demande → User B accepte → Manager valide → Effectif
 ### 15.1 Calcul des heures
 
 - Heures travaillées = somme durée effective des shifts `realise`
-- HS = au-delà du `contrat_heures` (défini par user)
+- HS = au-delà du seuil hebdomadaire global
 - Nuit = shift >50% entre 21h et 6h (configurable)
 - Journée = minuit à minuit
 - Semaine = lundi à dimanche
@@ -579,16 +562,11 @@ User A demande → User B accepte → Manager valide → Effectif
 - Global si `poste_id` = null, spécifique poste sinon.
 - Majoration auto si shift férié (taux configurable)
 
-### 15.3 Temps partiel
-
-- `quotite` < 100% : affectation proportionnelle
-- Vérification : heures planifiées ≤ quotité × heures max
-
-### 15.4 Astreintes
+### 15.3 Astreintes
 
 - Types `AS_SITE` et `AS_DOM` (pas de type générique `ASTREINTE`)
 - Périodes planifiées en avance
-- Interventions réelles dans `InterventionAstreinte` (§5.3)
+- Interventions réelles dans `InterventionAstreinte` (§5.2)
 - Lien avec règles repos et HS
 
 ## 16. Audit et historique

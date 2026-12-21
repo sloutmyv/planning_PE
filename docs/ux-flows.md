@@ -1,6 +1,6 @@
 # UX Flows — Planning PE
 
-## 1. Parcours utilisateur : User (consultation)
+## 1. Parcours utilisateur : Agent (consultation)
 
 ### 1.1 Login
 
@@ -140,6 +140,22 @@
 
 ## 3. Parcours utilisateur : Admin
 
+### 3.0 Parcours démarrage (`/admin/parcours`)
+
+```
+[Admin] → [Parcours démarrage] (/admin/parcours)
+  → Alimenté par GET /api/v1/admin/setup-status
+  → Chaîne Organisation : Service → Département → Équipe → Postes (associés aux équipes) → Agents (affectés aux postes d'équipe)
+  → Chaîne Roulements : Types d'horaire → Plans journaliers → Plans de roulement
+  → Indicateurs de complétion + accès direct à chaque étape
+```
+
+**Prérequis bloquants / guidés** :
+- **Département** : exige ≥ 1 Service
+- **Équipe** : exige ≥ 1 Département
+- **Plan journalier** : exige ≥ 1 Service et ≥ 1 Type d'horaire
+- **Plan de roulement** : exige ≥ 1 Service et ≥ 1 Plan journalier éligible roulement
+
 ### 3.1 Configuration LDAP
 
 ```
@@ -153,16 +169,12 @@
 
 ```
 [Admin] → [Agents]
-  → Table : matricule, nom, prénom, email, statut, type_agent, manager, cadre, acces_planning, eligible_60h, quotite, contrat_heures, flags validateurs, date_depart
+  → Table : matricule, nom, prénom, email, statut, type_agent, role, acces_planning (lecture seule), service, département, équipe, date_depart
   → Actions : créer, modifier, supprimer, masquer
   → Export/Import JSON (admin uniquement)
 ```
 
-**Champs validateurs**
-- `is_cadre_astreinte` : validation HS ≤12h
-- `is_chef_centrale` : validation dérogation 60h
-- `is_delegataire_chef` : suppléance
-- `is_top5` : validation dépassement 12h
+Fiche Agent simplifiée (sans les sections 3 & 4 dédiées aux anciens droits/temps partiel/validateurs) : un seul sélecteur **`role`** (`admin`, `cadre`, `manager`, `agent`) qui calcule automatiquement **`acces_planning`** affiché en lecture seule.
 
 ### 3.3 Gestion types horaire
 
@@ -176,33 +188,46 @@
 
 ```
 [Admin] → [Plans roulement journalier]
-  → Table : nom, description, type horaire, heure début, heure fin
-  → CRUD : nom, description, type (dropdown), heures (défaut 07:00-19:00)
+  → Prérequis : ≥ 1 Service et ≥ 1 Type d'horaire
+  → Table : nom, description, type horaire, heure début, heure fin, service
+  → CRUD : nom, description, type (dropdown), heures (défaut 07:00-19:00), service
 ```
 
 ### 3.5 Gestion plans roulement
 
 ```
 [Admin] → [Plans roulement]
-  → Table : nom, type (journee/quart), temps pause, durée semaines
-  → CRUD : nom, description, type, temps_pause, duree_semaines, séquence (éditeur)
+  → Prérequis : ≥ 1 Service et ≥ 1 Plan journalier éligible roulement
+  → Table : nom, type (journee/quart), temps pause, durée semaines, service
+  → CRUD : nom, description, type, temps_pause, duree_semaines (1–52, ex. 16 semaines), service, séquence (éditeur multi-semaines)
 ```
 
-### 3.6 Gestion départements
+**Éditeur multi-semaines** :
+- Badge `Cycle de N semaine(s)`
+- Boutons explicites **`+ Ajouter une semaine`**, **`Dupliquer`** et **`Supprimer`** par semaine (en plus du champ numérique `1–52`)
+
+### 3.6 Gestion services et départements
 
 ```
+[Admin] → [Services] (/admin/services)
+  → Table : code, nom, fuseau_horaire, adresse
+  → CRUD : tous champs
+
 [Admin] → [Départements]
-  → Table : code, nom, site, couleur, date_cloture
-  → CRUD : code, nom, site (dropdown), couleur, date_cloture
+  → Prérequis : ≥ 1 Service
+  → Table : code, nom, service, couleur, date_cloture
+  → CRUD : code, nom, service (dropdown), couleur, date_cloture
   → Défaut : Encadrement, Exploitation, Maintenance, Support
 ```
 
-### 3.7 Gestion équipes
+### 3.7 Gestion équipes et composition
 
 ```
-[Admin] → [Équipes]
+[Admin] → [Équipes] (/admin/equipes)
+  → Prérequis : ≥ 1 Département
   → Table : code, nom, description, département, couleur, date_cloture, manager, effectif_cible
   → CRUD : tous champs
+  → Vue **Composition** : liste les postes rattachés (`EquipePoste`) et les agents affectés à chaque poste (`AffectationAgentPoste`), avec rattachement / détachement direct
 ```
 
 ### 3.8 Gestion postes
@@ -211,8 +236,17 @@
 [Admin] → [Postes]
   → Table : code, nom, description, couleur, date_cloture
   → CRUD : tous champs
-  → Note : poste indépendant, réutilisable entre équipes
+  → Note : poste indépendant, réutilisable entre équipes via `EquipePoste`
 ```
+
+### 3.9 Suppression avec avertissement et gestion des liaisons
+
+Lorsqu'une suppression est bloquée par `409 CONFLICT_IN_USE` (`context.links`), une boîte d'avertissement affiche :
+- la liste des liaisons actives (type, libellé, nombre, éléments liés) ;
+- les actions proposées selon le contexte :
+  - **Clôturer aujourd'hui** (si `can_close` est vrai) ;
+  - **Réaffecter vers [cible] et supprimer** ;
+  - **Détacher toutes les liaisons et supprimer** (appelle `POST /admin/{entity}/{id}/detach-links` avant suppression).
 
 ### 3.9 Affectations périodiques
 
@@ -237,8 +271,8 @@
 
 ```
 [Admin] → [Transport]
-  → Arrêts : CRUD (nom, adresse, site)
-  → Trajets : CRUD (nom, direction, arrêts ordonnés)
+  → Arrêts : CRUD (nom, adresse, service)
+  → Trajets : CRUD (nom, direction, arrêts ordonnés, service)
   → Emails : transporteur + interne
 ```
 
@@ -246,7 +280,7 @@
 
 ```
 [Admin] → [Base Vie]
-  → Chambres : CRUD (nom, site)
+  → Chambres : CRUD (nom, service)
 ```
 
 ### 3.13 Journal des actions
@@ -305,11 +339,12 @@
 | Base Vie | Tous (optionnel) | /base-vie |
 | Mon équipe | Manager+ | /team |
 | Demandes | Manager+ | /requests |
+| Parcours démarrage | Admin | /admin/parcours |
 | Agents | Admin | /admin/agents |
 | Types horaire | Admin | /admin/types-horaire |
 | Plans journalier | Admin | /admin/plans-journalier |
 | Plans roulement | Admin | /admin/plans-roulement |
-| Sites | Admin | /admin/sites |
+| Services | Admin | /admin/services |
 | Départements | Admin | /admin/departements |
 | Équipes | Admin | /admin/equipes |
 | Postes | Admin | /admin/postes |
