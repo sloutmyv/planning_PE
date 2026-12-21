@@ -1,34 +1,21 @@
-# Stage 1 : build frontend
+# Stage 1 — build frontend
 FROM node:20-alpine AS frontend
 WORKDIR /frontend
 COPY frontend/package*.json ./
-RUN npm ci
+RUN npm install --no-audit --no-fund
 COPY frontend/ ./
 RUN npm run build
 
-# Stage 2 : backend dependencies
-FROM python:3.12-slim AS backend-deps
+# Stage 2 — runtime backend + static
+FROM python:3.12-slim AS runtime
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends gcc libpq-dev && rm -rf /var/lib/apt/lists/*
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+
 COPY backend/pyproject.toml ./
 RUN pip install --no-cache-dir --upgrade pip && pip install --no-cache-dir .
 
-# Stage 3 : runtime
-FROM python:3.12-slim
-WORKDIR /app
+COPY backend/app ./app
+COPY --from=frontend /frontend/dist ./static
 
-RUN apt-get update && apt-get install -y --no-install-recommends nginx supervisor curl libpq5 && rm -rf /var/lib/apt/lists/*
-
-COPY --from=backend-deps /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
-COPY --from=backend-deps /usr/local/bin /usr/local/bin
-COPY backend/ /app/
-COPY --from=frontend /frontend/dist /usr/share/nginx/html
-
-COPY deploy/nginx.conf /etc/nginx/nginx.conf
-COPY deploy/supervisord.conf /etc/supervisor/conf.d/supervisord.conf
-COPY deploy/entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
-
-EXPOSE 80 443
-
-ENTRYPOINT ["/entrypoint.sh"]
+EXPOSE 8080
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080"]

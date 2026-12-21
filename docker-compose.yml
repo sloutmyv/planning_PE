@@ -1,43 +1,34 @@
-version: "3.9"
-
 services:
   app:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: planning-pe:latest
+    build: .
+    image: planning-pe:dev
     restart: unless-stopped
     ports:
-      - "80:80"
-      - "443:443"
-    env_file:
-      - .env
-    volumes:
-      - app-static:/app/static
-      - app-logs:/app/logs
-      - ./certs:/etc/nginx/certs:ro
+      - "8080:8080"
+    environment:
+      - APP_ENV=development
     depends_on:
       db:
         condition: service_healthy
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost/health"]
-      interval: 30s
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/api/v1/health')"]
+      interval: 15s
       timeout: 5s
-      retries: 3
+      retries: 5
 
   db:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
-      - POSTGRES_USER=${POSTGRES_USER}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
-      - POSTGRES_DB=${POSTGRES_DB}
+      - POSTGRES_USER=planning
+      - POSTGRES_PASSWORD=${DB_PASSWORD:-planning}
+      - POSTGRES_DB=planning_pe
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      test: ["CMD-SHELL", "pg_isready -U planning"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -45,7 +36,6 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
-    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
     volumes:
       - redisdata:/data
     healthcheck:
@@ -54,21 +44,6 @@ services:
       timeout: 3s
       retries: 5
 
-  worker:
-    build: .
-    command: celery -A app.worker worker --loglevel=info
-    restart: unless-stopped
-    env_file: .env
-    depends_on:
-      - db
-      - redis
-
 volumes:
   pgdata:
   redisdata:
-  app-static:
-  app-logs:
-
-networks:
-  default:
-    name: planning-pe
