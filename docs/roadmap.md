@@ -13,31 +13,37 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 
 ---
 
-## Phase 1 — Fondations (Semaines 1-2)
+## Phase 0 — Hello World (Semaine 0)
 
-### Bloc 1.1 — Setup projet
+### Bloc 0.1 — Setup minimal + page Hello World
 
-**Objectif** : Repo initialisé, structure backend/frontend, Docker Compose dev fonctionnel.
+**Objectif** : Repo initialisé, page "Hello World" accessible sur VM112, preuve de concept immédiate.
 
 **Livrables** :
-- [ ] Structure repo (backend/, frontend/, docs/, deploy/)
+- [ ] Structure repo minimale (backend/, frontend/, docs/)
+- [ ] Backend FastAPI minimal avec route `/` retournant "Hello World"
+- [ ] Frontend React minimal avec page "Hello World"
 - [ ] Dockerfile multi-stage (Python + Node)
 - [ ] docker-compose.yml (app + db + redis)
 - [ ] .env.example
-- [ ] README.md mis à jour
+- [ ] Port exposé sur VM112 (ex: 8080)
 
 **Critères d'acceptation** :
 - `docker compose up` démarre sans erreur
-- Page blanche accessible sur localhost
-- DB connectée, Redis connecté
+- `curl http://localhost:8080` retourne "Hello World" (backend)
+- `curl http://localhost:8080/api/v1/health` retourne `{"status":"ok"}`
+- Page React "Hello World" visible sur http://VM112:8080
 
 **Tests** :
 - `docker compose ps` : 3 services running
-- `curl localhost/api/v1/health` : `{"status":"ok"}`
+- `curl localhost:8080/api/v1/health` : OK
+- Navigateur : http://10.0.60.188:8080 affiche "Hello World"
 
 ---
 
-### Bloc 1.2 — Modèles DB de base
+## Phase 1 — Fondations (Semaines 1-2)
+
+### Bloc 1.1 — Modèles DB de base
 
 **Objectif** : Modèles SQLAlchemy pour entités principales.
 
@@ -60,14 +66,14 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 
 ---
 
-### Bloc 1.3 — Auth LDAP + JWT
+### Bloc 1.2 — Auth LDAP + JWT
 
 **Objectif** : Login LDAP, génération JWT, middleware auth.
 
 **Livrables** :
 - [ ] Service LDAP (bind, recherche user)
 - [ ] Endpoint POST /auth/login
-- [ ] Génération access_token + refresh_token
+- [ ] Génération access_token + refresh_token (cookie httpOnly)
 - [ ] Middleware JWT (vérification, expiration)
 - [ ] Endpoint POST /auth/refresh
 - [ ] Endpoint POST /auth/logout
@@ -77,6 +83,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 - Login avec mdp invalide retourne 401
 - Token expiré retourne 401
 - Refresh génère nouveau access_token
+- Refresh token dans cookie httpOnly, pas body JSON
 
 **Tests** :
 - `pytest backend/tests/test_auth.py` : login succès/échec, refresh, logout
@@ -84,16 +91,38 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 
 ---
 
+### Bloc 1.3 — Interface administration (base)
+
+**Objectif** : Interface admin accessible par user avec droits admin.
+
+**Livrables** :
+- [ ] Middleware vérification rôle admin
+- [ ] Layout admin (sidebar/topbar distinct)
+- [ ] Page dashboard admin (placeholder)
+- [ ] Protection routes /admin/* (403 si non admin)
+- [ ] Compte admin initial créable via CLI
+
+**Critères d'acceptation** :
+- User non admin ne peut pas accéder /admin (403)
+- User admin voit interface admin
+- CLI `create-admin` fonctionne
+
+**Tests** :
+- `pytest backend/tests/test_admin.py` : accès autorisé/refusé
+- E2E : login admin → dashboard visible
+
+---
+
 ## Phase 2 — Référentiels (Semaines 3-4)
 
 ### Bloc 2.1 — CRUD Sites et Départements
 
-**Objectif** : Endpoints CRUD + UI basique.
+**Objectif** : Endpoints CRUD + UI admin.
 
 **Livrables** :
 - [ ] Endpoints CRUD /admin/sites
 - [ ] Endpoints CRUD /admin/departements
-- [ ] Page admin liste + formulaire
+- [ ] Page admin liste + formulaire (dans interface admin)
 
 **Critères d'acceptation** :
 - Création/lecture/modification/suppression fonctionne
@@ -104,7 +133,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 
 ### Bloc 2.2 — CRUD Équipes et Postes
 
-**Objectif** : Endpoints CRUD + UI.
+**Objectif** : Endpoints CRUD + UI admin.
 
 **Livrables** :
 - [ ] Endpoints CRUD /admin/equipes
@@ -113,7 +142,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 
 **Critères d'acceptation** :
 - Équipe liée à département (dropdown)
-- Poste créable indépendamment (réutilisable)
+- Poste indépendant (réutilisable entre équipes)
 - Couleur sélectionnable (color picker)
 
 ---
@@ -124,13 +153,13 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 
 **Livrables** :
 - [ ] Endpoints CRUD /admin/agents
-- [ ] Champs : matricule, nom, prénom, email, statut, type_agent, manager, cadre, acces_planning, date_depart
+- [ ] Champs : matricule, nom, prénom, email, statut, type_agent, manager, cadre, acces_planning, eligible_derogation_60h, quotite, contrat_heures, flags validateurs, date_depart
 - [ ] Masquage agents partis (date_depart)
 - [ ] Page admin avec filtres
 
 **Critères d'acceptation** :
 - Tous les champs éditables
-- Agent avec date_depart masqué des listes par défaut
+- Agent avec date_depart masqué par défaut
 - Option "afficher masqués"
 
 ---
@@ -177,7 +206,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 - [ ] Modèle affectation agent→poste+équipe (période)
 - [ ] Modèle affectation plan→poste+équipe (période)
 - [ ] Endpoints CRUD /admin/affectations
-- [ ] UI gestion affectations
+- [ ] UI gestion affectations (dans interface admin)
 
 **Critères d'acceptation** :
 - Un agent = un poste max sur période
@@ -250,7 +279,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Critères d'acceptation** :
 - Click ouvre popup avec types horaire
 - Sauvegarde met à jour cellule immédiatement
-- Conflit affiche message explicite
+- Conflit affiche message + override possible
 
 ---
 
@@ -331,9 +360,10 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 - [ ] Validation format
 
 **Critères d'acceptation** :
-- Export contient toutes entités
+- Export contient toutes entités (admin uniquement)
 - Import restaure config complète
 - Gestion erreurs format
+- Exclusion secrets LDAP
 
 ---
 
@@ -356,7 +386,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Objectif** : Génération selon roulement.
 
 **Livrables** :
-- [ ] Service règles génération (JT précédé rien → navette, etc.)
+- [ ] Service règles génération
 - [ ] Endpoint POST /transport/generate
 - [ ] Vue liste transports + indicateur planning
 
@@ -383,7 +413,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Livrables** :
 - [ ] Modèle demande échange
 - [ ] Workflow : demande → acceptation → validation
-- [ ] Notifications (Phase 2)
+- [ ] Notifications (Phase 2+)
 
 ---
 
@@ -448,9 +478,10 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 
 | Phase | Bloc | Statut | Date début | Date fin | Commit |
 |-------|------|--------|------------|----------|--------|
-| 1 | 1.1 Setup | À faire | — | — | — |
-| 1 | 1.2 Modèles DB | À faire | — | — | — |
-| 1 | 1.3 Auth | À faire | — | — | — |
+| 0 | 0.1 Hello World | À faire | — | — | — |
+| 1 | 1.1 Modèles DB | À faire | — | — | — |
+| 1 | 1.2 Auth | À faire | — | — | — |
+| 1 | 1.3 Interface admin | À faire | — | — | — |
 | 2 | 2.1 Sites/Dept | À faire | — | — | — |
 | 2 | 2.2 Équipes/Postes | À faire | — | — | — |
 | 2 | 2.3 Agents | À faire | — | — | — |
