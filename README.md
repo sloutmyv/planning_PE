@@ -5,12 +5,13 @@ Application web de planning d'équipes pour entreprises industrielles et tertiai
 ## Fonctionnalités
 
 - Planning d'équipes postées (jour/nuit/week-end)
-- Rotations cycliques configurables (3x8, 2x12, etc.)
+- Rotations cycliques configurables via plans de roulement journaliers
 - Gestion des conflits et contraintes (repos minimum, heures max)
 - Échanges de shifts entre utilisateurs
 - Validation manager
 - Authentification LDAP/AD (matricule + mot de passe Windows)
-- Export PDF, Excel, ICS
+- Export PDF, Excel, ICS, JSON (dump/restauration DB)
+- Modules optionnels : transport navettes, base vie (Prony Energies)
 - Multi-sites, multi-fuseaux
 
 ## Stack technique
@@ -30,7 +31,10 @@ nano .env
 # 2. Lancer
 docker compose up -d
 
-# 3. Accéder
+# 3. Migrer
+docker compose exec app alembic upgrade head
+
+# 4. Accéder
 # http://localhost
 ```
 
@@ -38,12 +42,13 @@ docker compose up -d
 
 ```
 planning_pe/
-├── plan.md                 # Cadrage projet
+├── plan.md                 # Vision et cadrage projet
 ├── docs/                   # Spécifications
 │   ├── spec-fonctionnelle.md
 │   ├── ux-flows.md
 │   ├── api.md
-│   └── deployment.md
+│   ├── deployment.md
+│   └── roadmap.md          # Feuille de route agile
 ├── backend/                # FastAPI + SQLAlchemy
 │   ├── app/
 │   ├── alembic/
@@ -57,10 +62,11 @@ planning_pe/
 ## Documentation
 
 - [plan.md](plan.md) — Vision, stack, phases
-- [docs/spec-fonctionnelle.md](docs/spec-fonctionnelle.md) — Règles métier
-- [docs/ux-flows.md](docs/ux-flows.md) — Parcours utilisateurs
+- [docs/spec-fonctionnelle.md](docs/spec-fonctionnelle.md) — Règles métier, entités
+- [docs/ux-flows.md](docs/ux-flows.md) — Parcours utilisateurs, UI
 - [docs/api.md](docs/api.md) — Contrats d'API
 - [docs/deployment.md](docs/deployment.md) — Ops, backup, monitoring
+- [docs/roadmap.md](docs/roadmap.md) — Feuille de route implémentation
 
 ## Développement
 

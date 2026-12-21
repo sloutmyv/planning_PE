@@ -1,0 +1,483 @@
+# Feuille de route — Planning PE
+
+Développement par blocs vérifiables et testés, avancement incrémental. Chaque bloc = une fonctionnalité testable, avec critères d'acceptation clairs.
+
+## Principes
+
+- Un bloc à la fois
+- Spec écrite avant implémentation
+- Tests obligatoires (unit + intégration)
+- Preuve de commande (résultat réel, pas de simulation)
+- Commit après chaque bloc validé
+- Revue avant merge
+
+---
+
+## Phase 1 — Fondations (Semaines 1-2)
+
+### Bloc 1.1 — Setup projet
+
+**Objectif** : Repo initialisé, structure backend/frontend, Docker Compose dev fonctionnel.
+
+**Livrables** :
+- [ ] Structure repo (backend/, frontend/, docs/, deploy/)
+- [ ] Dockerfile multi-stage (Python + Node)
+- [ ] docker-compose.yml (app + db + redis)
+- [ ] .env.example
+- [ ] README.md mis à jour
+
+**Critères d'acceptation** :
+- `docker compose up` démarre sans erreur
+- Page blanche accessible sur localhost
+- DB connectée, Redis connecté
+
+**Tests** :
+- `docker compose ps` : 3 services running
+- `curl localhost/api/v1/health` : `{"status":"ok"}`
+
+---
+
+### Bloc 1.2 — Modèles DB de base
+
+**Objectif** : Modèles SQLAlchemy pour entités principales.
+
+**Livrables** :
+- [ ] Modèle `Site`
+- [ ] Modèle `Departement`
+- [ ] Modèle `Team` (équipe)
+- [ ] Modèle `Poste`
+- [ ] Modèle `User` (agent)
+- [ ] Modèle `ShiftType` (type horaire)
+- [ ] Migration Alembic initiale
+
+**Critères d'acceptation** :
+- `alembic upgrade head` sans erreur
+- Tables créées avec bonnes contraintes (FK, unique)
+- `alembic downgrade -1` fonctionne
+
+**Tests** :
+- `pytest backend/tests/test_models.py` : création/lecture chaque entité
+
+---
+
+### Bloc 1.3 — Auth LDAP + JWT
+
+**Objectif** : Login LDAP, génération JWT, middleware auth.
+
+**Livrables** :
+- [ ] Service LDAP (bind, recherche user)
+- [ ] Endpoint POST /auth/login
+- [ ] Génération access_token + refresh_token
+- [ ] Middleware JWT (vérification, expiration)
+- [ ] Endpoint POST /auth/refresh
+- [ ] Endpoint POST /auth/logout
+
+**Critères d'acceptation** :
+- Login avec matricule/mdp valide retourne tokens
+- Login avec mdp invalide retourne 401
+- Token expiré retourne 401
+- Refresh génère nouveau access_token
+
+**Tests** :
+- `pytest backend/tests/test_auth.py` : login succès/échec, refresh, logout
+- Mock LDAP pour tests
+
+---
+
+## Phase 2 — Référentiels (Semaines 3-4)
+
+### Bloc 2.1 — CRUD Sites et Départements
+
+**Objectif** : Endpoints CRUD + UI basique.
+
+**Livrables** :
+- [ ] Endpoints CRUD /admin/sites
+- [ ] Endpoints CRUD /admin/departements
+- [ ] Page admin liste + formulaire
+
+**Critères d'acceptation** :
+- Création/lecture/modification/suppression fonctionne
+- Validation champs obligatoires
+- Pagination liste
+
+---
+
+### Bloc 2.2 — CRUD Équipes et Postes
+
+**Objectif** : Endpoints CRUD + UI.
+
+**Livrables** :
+- [ ] Endpoints CRUD /admin/equipes
+- [ ] Endpoints CRUD /admin/postes
+- [ ] Page admin liste + formulaire
+
+**Critères d'acceptation** :
+- Équipe liée à département (dropdown)
+- Poste créable indépendamment (réutilisable)
+- Couleur sélectionnable (color picker)
+
+---
+
+### Bloc 2.3 — CRUD Agents
+
+**Objectif** : Gestion agents avec tous les champs.
+
+**Livrables** :
+- [ ] Endpoints CRUD /admin/agents
+- [ ] Champs : matricule, nom, prénom, email, statut, type_agent, manager, cadre, acces_planning, date_depart
+- [ ] Masquage agents partis (date_depart)
+- [ ] Page admin avec filtres
+
+**Critères d'acceptation** :
+- Tous les champs éditables
+- Agent avec date_depart masqué des listes par défaut
+- Option "afficher masqués"
+
+---
+
+### Bloc 2.4 — CRUD Types horaire et Plans journalier
+
+**Objectif** : Référentiels pour roulements.
+
+**Livrables** :
+- [ ] Endpoints CRUD /admin/types-horaire
+- [ ] Endpoints CRUD /admin/plans-journalier
+- [ ] UI avec sélection type horaire (dropdown filtré)
+
+**Critères d'acceptation** :
+- Type horaire a flag `utilisable_dans_roulement`
+- Plan journalier lié à type horaire
+- Heures début/fin par défaut 07:00-19:00
+
+---
+
+### Bloc 2.5 — CRUD Plans roulement
+
+**Objectif** : Composition cycles.
+
+**Livrables** :
+- [ ] Endpoints CRUD /admin/plans-roulement
+- [ ] Éditeur séquence (semaines × jours)
+- [ ] Aperçu calendrier type
+
+**Critères d'acceptation** :
+- Séquence définie par semaine et jour
+- Plans journalier sélectionnables (filtrés utilisable_dans_roulement)
+- Durée cycle configurable (1-52 semaines)
+
+---
+
+## Phase 3 — Affectations et génération (Semaines 5-6)
+
+### Bloc 3.1 — Affectations périodiques
+
+**Objectif** : Affectation agents et plans roulement à postes/équipes.
+
+**Livrables** :
+- [ ] Modèle affectation agent→poste+équipe (période)
+- [ ] Modèle affectation plan→poste+équipe (période)
+- [ ] Endpoints CRUD /admin/affectations
+- [ ] UI gestion affectations
+
+**Critères d'acceptation** :
+- Un agent = un poste max sur période
+- Un poste = un plan max sur période (par équipe)
+- Contraintes DB (exclusion période)
+
+---
+
+### Bloc 3.2 — Génération planning
+
+**Objectif** : Application plans roulement sur période.
+
+**Livrables** :
+- [ ] Service génération assignments
+- [ ] Décalage cycle par date début période
+- [ ] Gestion jours fériés (remplacement type horaire)
+- [ ] Endpoint POST /planning/generate
+
+**Critères d'acceptation** :
+- Assignments générés pour chaque agent selon son plan
+- Demi-journées 07-19 et 19-07
+- Jour férié remplace type horaire du cycle
+
+---
+
+### Bloc 3.3 — Régénération planning
+
+**Objectif** : Régénérer à partir d'une date sans toucher passé.
+
+**Livrables** :
+- [ ] Endpoint POST /planning/regenerate
+- [ ] Option conserver modifications manuelles
+- [ ] Aperçu impact avant application
+
+**Critères d'acceptation** :
+- Passé inchangé
+- Modifications manuelles préservées si option cochée
+- Nouveau planning généré à partir date
+
+---
+
+## Phase 4 — Vue planning (Semaines 7-8)
+
+### Bloc 4.1 — Grille planning basique
+
+**Objectif** : Affichage planning département.
+
+**Livrables** :
+- [ ] Composant CalendarGrid (React)
+- [ ] Colonnes fixes : département, équipe, agent
+- [ ] Colonnes jours (2 demi-journées)
+- [ ] Couleurs par type horaire
+
+**Critères d'acceptation** :
+- Affichage 1 mois par défaut
+- Scroll horizontal
+- Sticky colonnes gauche
+
+---
+
+### Bloc 4.2 — Modification demi-journée
+
+**Objectif** : Click cellule → modification type horaire.
+
+**Livrables** :
+- [ ] Popup modification (sélection type horaire)
+- [ ] Vérification conflits en temps réel
+- [ ] Endpoint POST/PUT /assignments
+
+**Critères d'acceptation** :
+- Click ouvre popup avec types horaire
+- Sauvegarde met à jour cellule immédiatement
+- Conflit affiche message explicite
+
+---
+
+### Bloc 4.3 — Filtres et navigation
+
+**Objectif** : Filtres période/équipe/poste/type + navigation.
+
+**Livrables** :
+- [ ] Sélecteur période (1j/1w/1m/3m)
+- [ ] Filtres département, équipe, poste, type horaire
+- [ ] Flèches navigation période
+- [ ] Bouton aujourd'hui
+
+**Critères d'acceptation** :
+- Filtres mettent à jour grille
+- Navigation conserve filtres
+- URL avec paramètres (deep link)
+
+---
+
+### Bloc 4.4 — Indicateurs déviation
+
+**Objectif** : Affichage écarts règles métier.
+
+**Livrables** :
+- [ ] Service détection déviations (repos min, heures max, jours consécutifs)
+- [ ] Indicateur rouge sur agent/journée
+- [ ] Tooltip détail déviation
+
+**Critères d'acceptation** :
+- Détection automatique après modification
+- Indicateur visible sans rechargement
+- Détail règle violée au survol
+
+---
+
+## Phase 5 — Suivi et exports (Semaines 9-10)
+
+### Bloc 5.1 — Compteurs heures
+
+**Objectif** : Calcul heures par type horaire.
+
+**Livrables** :
+- [ ] Service calcul compteurs
+- [ ] Endpoint GET /suivi/heures
+- [ ] Page suivi avec filtres
+
+**Critères d'acceptation** :
+- Heures par user, équipe, type horaire
+- Période configurable
+- Total heures + HS
+
+---
+
+### Bloc 5.2 — Export PDF
+
+**Objectif** : Export planning et listings.
+
+**Livrables** :
+- [ ] Service génération PDF (planning, transport, base-vie)
+- [ ] Endpoint GET /export/pdf
+- [ ] Templates PDF
+
+**Critères d'acceptation** :
+- Planning PDF : tableau agents × jours
+- Listing transport : date, agent, arrêt, heure
+- Listing base-vie : date, chambre, statut
+
+---
+
+### Bloc 5.3 — Export/Import JSON
+
+**Objectif** : Dump et restauration DB.
+
+**Livrables** :
+- [ ] Endpoint GET /export/json (dump complet)
+- [ ] Endpoint POST /export/json/import
+- [ ] Validation format
+
+**Critères d'acceptation** :
+- Export contient toutes entités
+- Import restaure config complète
+- Gestion erreurs format
+
+---
+
+## Phase 6 — Modules Prony (Semaines 11-12)
+
+### Bloc 6.1 — Transport : référentiels
+
+**Objectif** : Arrêts, trajets, affectations.
+
+**Livrables** :
+- [ ] CRUD arrêts navette
+- [ ] CRUD trajets (direction, arrêts ordonnés)
+- [ ] Affectation agent→arrêt période
+- [ ] Config emails transporteur/interne
+
+---
+
+### Bloc 6.2 — Transport : génération auto
+
+**Objectif** : Génération selon roulement.
+
+**Livrables** :
+- [ ] Service règles génération (JT précédé rien → navette, etc.)
+- [ ] Endpoint POST /transport/generate
+- [ ] Vue liste transports + indicateur planning
+
+---
+
+### Bloc 6.3 — Base Vie : référentiels + génération
+
+**Objectif** : Chambres, affectations, mises à blanc auto.
+
+**Livrables** :
+- [ ] CRUD chambres
+- [ ] Affectation agent→chambre période
+- [ ] Service génération mises à blanc (veille arrivée)
+- [ ] Vue liste + planning
+
+---
+
+## Phase 7 — Fonctionnalités avancées (Semaines 13-16)
+
+### Bloc 7.1 — Échanges shifts
+
+**Objectif** : Workflow demande/validation échange.
+
+**Livrables** :
+- [ ] Modèle demande échange
+- [ ] Workflow : demande → acceptation → validation
+- [ ] Notifications (Phase 2)
+
+---
+
+### Bloc 7.2 — Demandes congés/absences
+
+**Objectif** : Workflow validation absences.
+
+**Livrables** :
+- [ ] Modèle absence
+- [ ] Validation manager
+- [ ] Proposition remplaçants
+
+---
+
+### Bloc 7.3 — RC et compteur CP
+
+**Objectif** : Gestion RC → CP automatique.
+
+**Livrables** :
+- [ ] Compteur RC par agent
+- [ ] Transformation auto CP quand seuil
+- [ ] Suivi solde CP
+
+---
+
+### Bloc 7.4 — Multi-sites
+
+**Objectif** : Gestion multi-sites, multi-fuseaux.
+
+**Livrables** :
+- [ ] Config sites multiples
+- [ ] Scope données par site
+- [ ] Fuseaux horaires
+
+---
+
+## Phase 8 — Production (Semaines 17-18)
+
+### Bloc 8.1 — Tests E2E
+
+**Objectif** : Tests bout en bout parcours critiques.
+
+**Livrables** :
+- [ ] Playwright : login → planning → modification → export
+- [ ] Tests charge (Locust) : 500 users
+
+---
+
+### Bloc 8.2 — Déploiement prod
+
+**Objectif** : Mise en production.
+
+**Livrables** :
+- [ ] VM test validée
+- [ ] Backup automatique
+- [ ] Monitoring health check
+- [ ] Documentation ops
+
+---
+
+## Suivi d'avancement
+
+| Phase | Bloc | Statut | Date début | Date fin | Commit |
+|-------|------|--------|------------|----------|--------|
+| 1 | 1.1 Setup | À faire | — | — | — |
+| 1 | 1.2 Modèles DB | À faire | — | — | — |
+| 1 | 1.3 Auth | À faire | — | — | — |
+| 2 | 2.1 Sites/Dept | À faire | — | — | — |
+| 2 | 2.2 Équipes/Postes | À faire | — | — | — |
+| 2 | 2.3 Agents | À faire | — | — | — |
+| 2 | 2.4 Types/Plans J | À faire | — | — | — |
+| 2 | 2.5 Plans R | À faire | — | — | — |
+| 3 | 3.1 Affectations | À faire | — | — | — |
+| 3 | 3.2 Génération | À faire | — | — | — |
+| 3 | 3.3 Régénération | À faire | — | — | — |
+| 4 | 4.1 Grille | À faire | — | — | — |
+| 4 | 4.2 Modif demi-j | À faire | — | — | — |
+| 4 | 4.3 Filtres | À faire | — | — | — |
+| 4 | 4.4 Indicateurs | À faire | — | — | — |
+| 5 | 5.1 Compteurs | À faire | — | — | — |
+| 5 | 5.2 Export PDF | À faire | — | — | — |
+| 5 | 5.3 Export JSON | À faire | — | — | — |
+| 6 | 6.1 Transport ref | À faire | — | — | — |
+| 6 | 6.2 Transport gen | À faire | — | — | — |
+| 6 | 6.3 Base Vie | À faire | — | — | — |
+| 7 | 7.1 Échanges | À faire | — | — | — |
+| 7 | 7.2 Absences | À faire | — | — | — |
+| 7 | 7.3 RC/CP | À faire | — | — | — |
+| 7 | 7.4 Multi-sites | À faire | — | — | — |
+| 8 | 8.1 Tests E2E | À faire | — | — | — |
+| 8 | 8.2 Prod | À faire | — | — | — |
+
+**Légende statuts** : À faire / En cours / Review / Validé / Bloqué
+
+---
+
+*Dernière mise à jour : 2026-12-21*

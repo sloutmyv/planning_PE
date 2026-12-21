@@ -59,9 +59,13 @@ Login LDAP (matricule + mot de passe Windows).
     "nom": "Dupont",
     "prenom": "Jean",
     "email": "j.dupont@entreprise.com",
-    "role": "user",
-    "team_id": 5,
-    "service_id": 2,
+    "statut": "encadrant",
+    "type_agent": "enercal",
+    "manager": true,
+    "cadre": false,
+    "acces_planning": "ecriture_equipe",
+    "equipe_id": 5,
+    "departement_id": 2,
     "site_id": 1
   }
 }
@@ -79,15 +83,6 @@ Login LDAP (matricule + mot de passe Windows).
 
 Refresh access token.
 
-**Request**
-```json
-{
-  "refresh_token": "eyJ..."
-}
-```
-
-**Response 200** : nouveau access_token
-
 ### POST /auth/logout
 
 Invalide les tokens (blacklist Redis).
@@ -96,60 +91,59 @@ Invalide les tokens (blacklist Redis).
 
 ## 2. Planning
 
-### GET /planning/service
+### GET /planning/departement
 
-Vue service (page d'accueil) : toutes les équipes d'un service.
+Vue département (page d'accueil) : toutes les équipes d'un département.
 
 **Query params**
 | Param | Type | Défaut | Description |
 |-------|------|--------|-------------|
 | date | date | aujourd'hui | N'importe quel jour de la période cible |
-| service_id | int | user.service_id | Service |
-| period | string | `1m` | `1w`, `2w`, `1m`, `3m`, `1y` |
-| team_id | int | — | Filtre équipe optionnel |
-| shift_type_id | int | — | Filtre type d'horaire optionnel |
+| departement_id | int | user.departement_id | Département |
+| period | string | `1m` | `1j`, `1w`, `1m`, `3m` |
+| equipe_id | int | — | Filtre équipe optionnel |
+| poste_id | int | — | Filtre poste optionnel |
+| type_horaire_id | int | — | Filtre type horaire optionnel |
 
 **Response 200**
 ```json
 {
   "period_start": "2026-12-01",
   "period_end": "2026-12-31",
-  "service": {"id": 2, "nom": "Production", "code": "PROD"},
-  "teams": [
+  "departement": {"id": 2, "nom": "Exploitation", "code": "EXP"},
+  "equipes": [
     {
       "id": 5,
       "nom": "Équipe A",
       "code": "EA",
-      "users": [
+      "couleur": "#3B82F6",
+      "postes": [
         {
-          "id": 1,
-          "matricule": "E2884",
-          "nom": "Dupont",
-          "prenom": "Jean",
-          "assignments": [
-            {"date": "2026-12-01", "shift_id": 1, "shift_code": "MAT", "shift_type_code": "JOUR", "shift_type_color": "#3B82F6", "statut": "confirme"}
+          "id": 10,
+          "nom": "Opérateur",
+          "agents": [
+            {
+              "id": 1,
+              "matricule": "E2884",
+              "nom": "Dupont",
+              "prenom": "Jean",
+              "n_chambre": "B204",
+              "arret_navette": "Centre-ville",
+              "assignments": [
+                {"date": "2026-12-01", "demi_journee": "07-19", "type_horaire_code": "JT", "type_horaire_nom": "Jour travaillé", "type_horaire_couleur": "#3B82F6", "statut": "confirme"},
+                {"date": "2026-12-01", "demi_journee": "19-07", "type_horaire_code": "REPOS", "type_horaire_nom": "Repos", "type_horaire_couleur": "#6B7280", "statut": "planifie"}
+              ]
+            }
           ]
         }
       ]
     }
   ],
-  "coverage": {
-    "2026-12-01": {"MAT": {"present": 3, "cible": 4}, "SOI": {"present": 2, "cible": 3}}
-  }
+  "deviations": [
+    {"user_id": 1, "date": "2026-12-05", "regle": "REPOS_MIN", "detail": "Repos 10h non respecté"}
+  ]
 }
 ```
-
-### GET /planning/week
-
-Vue hebdomadaire (alias /planning/service avec period=1w).
-
-### GET /planning/month
-
-Vue mensuelle condensée.
-
-**Query params** : `year`, `month`, `team_id`
-
-**Response** : similaire mais format condensé (pastilles par jour)
 
 ### GET /planning/user/{user_id}
 
@@ -157,22 +151,45 @@ Planning individuel.
 
 **Query params** : `start_date`, `end_date`
 
-**Response** : liste assignments avec détails shifts
+**Response** : liste assignments avec détails types horaire
+
+### POST /planning/regenerate
+
+Régénérer planning à partir d'une date.
+
+**Request**
+```json
+{
+  "equipe_id": 5,
+  "date_debut": "2026-12-21",
+  "conserver_modifications": true
+}
+```
+
+**Response 200**
+```json
+{
+  "regenerated": 180,
+  "preserved": 12,
+  "conflicts": []
+}
+```
 
 ---
 
-## 3. Affectations
+## 3. Affectations (Assignments)
 
 ### POST /assignments
 
-Créer une affectation.
+Créer/modifier une affectation (demi-journée).
 
 **Request**
 ```json
 {
   "user_id": 1,
-  "shift_id": 2,
   "date": "2026-12-22",
+  "demi_journee": "07-19",
+  "type_horaire_id": 3,
   "statut": "planifie"
 }
 ```
@@ -182,8 +199,9 @@ Créer une affectation.
 {
   "id": 102,
   "user_id": 1,
-  "shift_id": 2,
   "date": "2026-12-22",
+  "demi_journee": "07-19",
+  "type_horaire": {"id": 3, "code": "JT", "nom": "Jour travaillé", "couleur": "#3B82F6"},
   "statut": "planifie",
   "created_by": 5,
   "created_at": "2026-12-20T10:30:00Z"
@@ -193,271 +211,234 @@ Créer une affectation.
 **Response 409**
 ```json
 {
-  "detail": "Conflit : repos minimum 11h non respecté (shift précédent finit à 23:00)",
+  "detail": "Conflit : repos minimum 10h non respecté",
   "code": "CONFLICT_REST_MIN",
   "context": {
-    "previous_shift_end": "2026-12-21T23:00:00",
-    "new_shift_start": "2026-12-22T06:00:00",
-    "rest_hours": 7
+    "previous_end": "2026-12-21T23:00:00",
+    "new_start": "2026-12-22T07:00:00",
+    "rest_hours": 8
   }
 }
 ```
 
 ### PUT /assignments/{id}
 
-Modifier une affectation (changement shift, date, statut).
-
-**Request** : champs modifiables uniquement
+Modifier une affectation.
 
 ### DELETE /assignments/{id}
 
-Supprimer une affectation (soft delete : statut `annule`).
+Supprimer une affectation (soft delete).
 
 ---
 
-## 4. Rotations
+## 4. Administration — Référentiels
 
-### GET /rotations
+### CRUD /admin/agents
 
-Liste des rotations.
+Gestion agents.
 
-**Response 200**
-```json
-[
-  {
-    "id": 1,
-    "nom": "3x8 continu",
-    "cycle_jours": 8,
-    "sequence": [
-      {"shift_id": 1, "jour_debut": 1, "jour_fin": 2},
-      {"shift_id": 2, "jour_debut": 3, "jour_fin": 4},
-      {"shift_id": 3, "jour_debut": 5, "jour_fin": 6},
-      {"shift_id": null, "jour_debut": 7, "jour_fin": 8}
-    ],
-    "contraintes": {
-      "repos_min_heures": 11,
-      "max_shifts_consecutifs": 6,
-      "max_nuits_consecutives": 4
-    }
-  }
-]
-```
+**Champs** : matricule, nom, prenom, email, statut, type_agent, manager, cadre, acces_planning, date_depart, n_chambre_id, arret_navette_id
 
-### POST /rotations/{id}/apply
+### CRUD /admin/departements
 
-Appliquer une rotation à une équipe.
+Gestion départements.
 
-**Request**
-```json
-{
-  "team_id": 5,
-  "date_debut": "2026-01-01",
-  "date_fin": "2026-03-31",
-  "decalages": {"1": 0, "2": 2, "3": 4},
-  "force": false
-}
-```
+**Champs** : nom, couleur, date_cloture
 
-**Response 200**
-```json
-{
-  "created": 180,
-  "conflicts": [
-    {
-      "user_id": 2,
-      "date": "2026-01-15",
-      "reason": "Repos minimum non respecté",
-      "resolution": "override_possible"
-    }
-  ],
-  "assignments": [...]
-}
-```
+### CRUD /admin/equipes
 
-**Response 422** (si force=false et conflits bloquants)
+Gestion équipes.
+
+**Champs** : nom, description, departement_id, couleur, date_cloture, manager_id
+
+### CRUD /admin/postes
+
+Gestion postes.
+
+**Champs** : nom, description, couleur, date_cloture
+
+### CRUD /admin/types-horaire
+
+Gestion types horaire.
+
+**Champs** : code, nom, couleur, utilisable_dans_roulement
+
+### CRUD /admin/plans-journalier
+
+Gestion plans roulement journalier.
+
+**Champs** : nom, description, type_horaire_id, heure_debut, heure_fin
+
+### CRUD /admin/plans-roulement
+
+Gestion plans roulement.
+
+**Champs** : nom, description, type, temps_pause, duree_semaines, sequence
 
 ---
 
-## 5. Échanges
+## 5. Affectations périodiques
 
-### POST /exchanges
+### POST /admin/affectations/agent-poste
 
-Créer une demande d'échange.
-
-**Request**
-```json
-{
-  "assignment_id_a": 101,
-  "user_id_b": 3,
-  "message": "Dispo pour échange ?"
-}
-```
-
-**Response 201**
-```json
-{
-  "id": 55,
-  "assignment_a": {"id": 101, "date": "2026-12-22", "shift": "MAT"},
-  "user_a": {"id": 1, "nom": "Dupont"},
-  "user_b": {"id": 3, "nom": "Martin"},
-  "statut": "en_attente_b",
-  "created_at": "..."
-}
-```
-
-### POST /exchanges/{id}/accept
-
-User B accepte.
-
-**Response 200** : statut passe `en_attente_manager`
-
-### POST /exchanges/{id}/reject
-
-User B refuse.
-
-### POST /exchanges/{id}/validate
-
-Manager valide.
-
-**Response 200** : échange effectué, deux assignments modifiés
-
-### POST /exchanges/{id}/cancel
-
-Annulation (par A ou B tant que pas validé).
-
----
-
-## 6. Absences / Congés
-
-### POST /absences
-
-Déclarer une absence.
+Affecter agent à poste + équipe.
 
 **Request**
 ```json
 {
   "user_id": 1,
-  "type": "conge",
-  "date_debut": "2026-12-25",
-  "date_fin": "2026-12-26",
-  "commentaire": "Congé Noël"
+  "poste_id": 10,
+  "equipe_id": 5,
+  "date_debut": "2026-01-01",
+  "date_fin": null
 }
 ```
 
-**Response 201**
+### POST /admin/affectations/plan-poste
+
+Affecter plan roulement à poste + équipe.
+
+**Request**
 ```json
 {
-  "id": 12,
-  "statut": "en_attente",
-  "assignments_affected": [103, 104]
+  "plan_roulement_id": 3,
+  "poste_id": 10,
+  "equipe_id": 5,
+  "date_debut": "2026-01-01",
+  "date_fin": null
 }
 ```
 
-### POST /absences/{id}/validate
+### GET /admin/affectations
 
-Manager valide → assignments passent `absent`.
+Liste affectations avec filtres.
 
-### GET /absences/{id}/replacements
+---
 
-Proposition remplaçants pour une absence.
+## 6. Transport (optionnel)
 
-**Response 200**
+### CRUD /admin/arrets-navette
+
+Gestion arrêts.
+
+**Champs** : nom, adresse
+
+### CRUD /admin/trajets
+
+Gestion trajets.
+
+**Champs** : nom, direction, arrets_ordonnes
+
+### GET /transport
+
+Liste transports planifiés.
+
+**Query params** : `date_debut`, `date_fin`, `user_id`
+
+### POST /transport/generate
+
+Générer transports selon roulement.
+
+**Request**
 ```json
 {
-  "absence": {...},
-  "shifts_to_cover": [
-    {
-      "date": "2026-12-25",
-      "shift": {"code": "MAT", "cible": 4, "presents": 2},
-      "candidats": [
-        {"user_id": 5, "nom": "Bernard", "heures_planifiees_semaine": 32, "dispo": true}
-      ]
-    }
-  ]
+  "date_debut": "2026-12-01",
+  "date_fin": "2026-12-31"
 }
 ```
 
 ---
 
-## 7. Exports
+## 7. Base Vie (optionnel)
+
+### CRUD /admin/chambres
+
+Gestion chambres.
+
+**Champs** : nom
+
+### GET /base-vie/mises-a-blanc
+
+Liste mises à blanc.
+
+**Query params** : `date_debut`, `date_fin`
+
+### POST /base-vie/generate
+
+Générer mises à blanc selon roulement.
+
+---
+
+## 8. Exports
 
 ### GET /export/pdf
 
-**Query params** : `team_id`, `start_date`, `end_date`, `format` (hebdo/mensuel)
+**Query params** : `type` (planning/transport/base-vie), `equipe_id`, `start_date`, `end_date`
 
-**Response** : PDF binaire (Content-Type: application/pdf)
+**Response** : PDF binaire
 
 ### GET /export/excel
 
-**Query params** : `team_id`, `start_date`, `end_date`
+**Query params** : `equipe_id`, `start_date`, `end_date`
 
 **Response** : XLSX binaire
 
 ### GET /export/ics
 
-**Query params** : `user_id` (ou self)
+**Query params** : `user_id`
 
 **Response** : ICS text/calendar
 
+### GET /export/json
+
+Dump complet base de données.
+
+**Response** : JSON avec toutes les entités
+
+### POST /export/json/import
+
+Restaurer depuis dump JSON.
+
 ---
 
-## 8. Administration
+## 9. Suivi activité
 
-### GET /admin/users
+### GET /suivi/heures
 
-Liste users (pagination, filtres).
+Compteurs heures par user/équipe/type horaire.
 
-### PUT /admin/users/{id}
-
-Modifier rôle, équipe, site.
-
-### GET /admin/ldap/test
-
-Tester connexion LDAP.
+**Query params** : `user_id`, `equipe_id`, `type_horaire_id`, `start_date`, `end_date`
 
 **Response 200**
 ```json
 {
-  "connected": true,
-  "users_found": 142,
-  "server": "ldaps://ad.entreprise.local:636"
+  "user_id": 1,
+  "periode": {"start": "2026-12-01", "end": "2026-12-31"},
+  "compteurs": [
+    {"type_horaire": "JT", "heures": 168, "jours": 14},
+    {"type_horaire": "CP", "heures": 24, "jours": 2},
+    {"type_horaire": "RC", "heures": 8, "jours": 1}
+  ],
+  "total_heures": 200,
+  "hs": {"normal": 8, "derogation_60h": 0}
 }
 ```
 
-### GET /admin/audit
+### GET /suivi/deviations
 
-Logs d'audit (filtres : user, date, action).
+Liste déviations règles métier.
+
+**Query params** : `user_id`, `equipe_id`, `start_date`, `end_date`
 
 ---
 
-## 9. Webhooks (Phase 3)
+## 10. Journal
 
-### POST /webhooks
+### GET /admin/journal
 
-Enregistrer un webhook.
+Logs d'audit.
 
-**Request**
-```json
-{
-  "url": "https://erp.entreprise.com/hooks/planning",
-  "events": ["assignment.created", "assignment.updated", "exchange.validated"],
-  "secret": "whsec_..."
-}
-```
-
-**Payload exemple** (assignment.created)
-```json
-{
-  "event": "assignment.created",
-  "timestamp": "2026-12-20T10:30:00Z",
-  "data": {
-    "assignment_id": 102,
-    "user_matricule": "E2884",
-    "date": "2026-12-22",
-    "shift_code": "MAT"
-  }
-}
-```
+**Query params** : `user_id`, `date_debut`, `date_fin`, `action`
 
 ---
 
