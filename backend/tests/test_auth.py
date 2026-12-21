@@ -222,7 +222,7 @@ async def test_login_local_fallback_admin_only(
         nom="User",
         prenom="Local",
         email="user@enercal.nc",
-        role=UserRole.user,
+        role=UserRole.agent,
         is_local_account=True,
         password_hash=hash_password("user-local-pass"),
     )
@@ -264,6 +264,8 @@ async def test_me_endpoint_token_validation(
     )
     assert me_resp.status_code == 200
     assert me_resp.json()["matricule"] == "E5000"
+    assert me_resp.json()["role"] == "agent"
+    assert me_resp.json()["acces_planning"] == "lecture_seul"
 
     # Sans token -> 401
     no_token_resp = await async_client.get("/api/v1/auth/me")

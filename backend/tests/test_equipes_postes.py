@@ -9,7 +9,7 @@ from app.models.user import User, UserRole
 
 
 async def _user_headers(db_session: AsyncSession, matricule: str) -> dict[str, str]:
-    user = User(matricule=matricule, nom="Agent", prenom="Simple", role=UserRole.user)
+    user = User(matricule=matricule, nom="Agent", prenom="Simple", role=UserRole.agent)
     db_session.add(user)
     await db_session.commit()
     await db_session.refresh(user)
@@ -17,32 +17,32 @@ async def _user_headers(db_session: AsyncSession, matricule: str) -> dict[str, s
     return {"Authorization": f"Bearer {token}"}
 
 
-async def _create_site_and_departements(
+async def _create_service_and_departements(
     api_client: httpx.AsyncClient,
     admin_auth_headers: dict[str, str],
 ) -> tuple[dict, dict, dict]:
-    site = (
+    service = (
         await api_client.post(
-            "/api/v1/admin/sites",
+            "/api/v1/admin/services",
             headers=admin_auth_headers,
-            json={"code": "S_EQ", "nom": "Site Équipes"},
+            json={"code": "S_EQ", "nom": "Service Équipes"},
         )
     ).json()
     d1 = (
         await api_client.post(
             "/api/v1/admin/departements",
             headers=admin_auth_headers,
-            json={"code": "D1", "nom": "Exploitation", "site_id": site["id"]},
+            json={"code": "D1", "nom": "Exploitation", "service_id": service["id"]},
         )
     ).json()
     d2 = (
         await api_client.post(
             "/api/v1/admin/departements",
             headers=admin_auth_headers,
-            json={"code": "D2", "nom": "Maintenance", "site_id": site["id"]},
+            json={"code": "D2", "nom": "Maintenance", "service_id": service["id"]},
         )
     ).json()
-    return site, d1, d2
+    return service, d1, d2
 
 
 async def test_equipes_crud_lifecycle_and_managers(
@@ -50,7 +50,7 @@ async def test_equipes_crud_lifecycle_and_managers(
     admin_auth_headers: dict[str, str],
     db_session: AsyncSession,
 ) -> None:
-    _, d1, d2 = await _create_site_and_departements(api_client, admin_auth_headers)
+    _, d1, d2 = await _create_service_and_departements(api_client, admin_auth_headers)
 
     active_mgr = User(
         matricule="MGR_ACT",
@@ -116,6 +116,8 @@ async def test_equipes_crud_lifecycle_and_managers(
     assert created["manager_id"] == active_mgr.id
     assert created["manager_nom"] == "Claire Dupont"
     assert created["effectif_cible"] == 12
+    assert created["postes_count"] == 0
+    assert created["agents_count"] == 0
     team_id = created["id"]
 
     # Get
@@ -174,7 +176,7 @@ async def test_equipes_constraints_filters_and_pagination(
     api_client: httpx.AsyncClient,
     admin_auth_headers: dict[str, str],
 ) -> None:
-    _, d1, d2 = await _create_site_and_departements(api_client, admin_auth_headers)
+    _, d1, d2 = await _create_service_and_departements(api_client, admin_auth_headers)
 
     # departement_id inexistant -> 404
     bad_dept = await api_client.post(

@@ -21,7 +21,7 @@ class PlanJournalierBase(BaseModel):
     type_horaire_id: int
     heure_debut: time = time(7, 0)
     heure_fin: time = time(19, 0)
-    site_id: int
+    service_id: int
 
     @field_validator("nom", mode="before")
     @classmethod
@@ -52,7 +52,7 @@ class PlanJournalierUpdate(BaseModel):
     type_horaire_id: int | None = None
     heure_debut: time | None = None
     heure_fin: time | None = None
-    site_id: int | None = None
+    service_id: int | None = None
 
     @field_validator("nom", mode="before")
     @classmethod
@@ -73,7 +73,7 @@ class PlanJournalierUpdate(BaseModel):
             "type_horaire_id",
             "heure_debut",
             "heure_fin",
-            "site_id",
+            "service_id",
         ):
             if field_name in self.model_fields_set and getattr(self, field_name) is None:
                 raise ValueError(f"Le champ '{field_name}' ne peut pas être nul")
@@ -101,7 +101,7 @@ class PlanJournalierOut(BaseModel):
     type_horaire_utilisable_dans_roulement: bool
     heure_debut: time
     heure_fin: time
-    site_id: int
-    site_nom: str
+    service_id: int
+    service_nom: str
     created_at: datetime
     updated_at: datetime

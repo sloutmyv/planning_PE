@@ -7,9 +7,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.deps import require_admin
 from app.core.exceptions import AppError
+from app.models.plan_roulement_journalier import PlanRoulementJournalier
 from app.models.shift_type import ShiftType
 from app.schemas.common import PaginatedResponse, build_paginated
 from app.schemas.shift_type import ShiftTypeCreate, ShiftTypeOut, ShiftTypeUpdate
+from app.services.deletion_guard import build_link_group, raise_conflict_in_use
 
 router = APIRouter(
     prefix="/types-horaire",
@@ -140,6 +142,41 @@ async def delete_type_horaire(
 ) -> Response:
     """Supprime un type d'horaire s'il n'est référencé par aucun enregistrement."""
     shift_type = await _get_shift_type_or_404(db, type_horaire_id)
+
+    pj_count = int(
+        (
+            await db.execute(
+                select(func.count(PlanRoulementJournalier.id)).where(
+                    PlanRoulementJournalier.type_horaire_id == type_horaire_id
+                )
+            )
+        ).scalar_one()
+    )
+    pj_rows = [
+        (row.id, row.nom)
+        for row in (
+            await db.execute(
+                select(PlanRoulementJournalier.id, PlanRoulementJournalier.nom)
+                .where(PlanRoulementJournalier.type_horaire_id == type_horaire_id)
+                .order_by(PlanRoulementJournalier.nom, PlanRoulementJournalier.id)
+                .limit(10)
+            )
+        ).all()
+    ]
+
+    raise_conflict_in_use(
+        entity="type_horaire",
+        entity_id=type_horaire_id,
+        field="type_horaire_id",
+        can_close=False,
+        links=[
+            build_link_group(
+                "plans_journalier", "Plans journaliers", pj_rows, pj_count
+            )
+        ],
+        detail="Impossible de supprimer ce type d'horaire car il est référencé par d'autres enregistrements",
+    )
+
     await db.delete(shift_type)
     try:
         await db.commit()

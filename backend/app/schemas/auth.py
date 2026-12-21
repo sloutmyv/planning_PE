@@ -21,19 +21,10 @@ class UserAuthOut(BaseModel):
     role: UserRole
     statut: UserStatut
     type_agent: TypeAgent
-    manager: bool
-    cadre: bool
     acces_planning: AccesPlanning
     equipe_id: int | None
     departement_id: int | None
-    site_id: int | None
-    eligible_derogation_60h: bool
-    quotite: int
-    contrat_heures: int
-    is_cadre_astreinte: bool
-    is_chef_centrale: bool
-    is_delegataire_chef: bool
-    is_top5: bool
+    service_id: int | None
 
 
 class TokenResponse(BaseModel):

@@ -1,19 +1,22 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { AlertCircle, Loader2, Pencil, Plus, Search, Trash2 } from "lucide-react";
+import { Link } from "react-router-dom";
+import { AlertCircle, AlertTriangle, Loader2, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import ConfirmDialog from "../../components/admin/ConfirmDialog";
 import Modal from "../../components/admin/Modal";
 import Pagination from "../../components/admin/Pagination";
 import {
   createPlanJournalier,
   deletePlanJournalier,
+  extractDeletionBlockContext,
   listPlansJournalier,
-  listSites,
+  listServices,
   listTypesHoraire,
   updatePlanJournalier,
+  type DeletionBlockContext,
   type PlanJournalier,
   type PlanJournalierPayload,
+  type Service,
   type ShiftType,
-  type Site,
 } from "../../lib/adminApi";
 import { ApiError } from "../../lib/api";
 
@@ -23,7 +26,7 @@ const DEFAULT_HEURE_FIN = "19:00";
 
 interface PlanJournalierFormState {
   nom: string;
-  site_id: string;
+  service_id: string;
   type_horaire_id: string;
   heure_debut: string;
   heure_fin: string;
@@ -32,7 +35,7 @@ interface PlanJournalierFormState {
 
 const INITIAL_FORM_STATE: PlanJournalierFormState = {
   nom: "",
-  site_id: "",
+  service_id: "",
   type_horaire_id: "",
   heure_debut: DEFAULT_HEURE_DEBUT,
   heure_fin: DEFAULT_HEURE_FIN,
@@ -58,14 +61,15 @@ function getErrorMessage(err: unknown, fallback: string): string {
 
 export default function PlansJournalierPage() {
   const [plans, setPlans] = useState<PlanJournalier[]>([]);
-  const [sites, setSites] = useState<Site[]>([]);
+  const [services, setServices] = useState<Service[]>([]);
   const [shiftTypes, setShiftTypes] = useState<ShiftType[]>([]);
+  const [refsLoaded, setRefsLoaded] = useState(false);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [pages, setPages] = useState(1);
 
   const [search, setSearch] = useState("");
-  const [siteFilter, setSiteFilter] = useState<string>("");
+  const [serviceFilter, setServiceFilter] = useState<string>("");
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -79,6 +83,7 @@ export default function PlansJournalierPage() {
 
   const [deletingPlan, setDeletingPlan] = useState<PlanJournalier | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [blockedContext, setBlockedContext] = useState<DeletionBlockContext | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
   useEffect(() => {
@@ -86,16 +91,20 @@ export default function PlansJournalierPage() {
 
     async function loadOptions() {
       try {
-        const [sitesRes, typesRes] = await Promise.all([
-          listSites({ page: 1, page_size: 200 }),
+        const [servicesRes, typesRes] = await Promise.all([
+          listServices({ page: 1, page_size: 200 }),
           listTypesHoraire({ page: 1, page_size: 200 }),
         ]);
         if (active) {
-          setSites(sitesRes.items);
+          setServices(servicesRes.items);
           setShiftTypes(typesRes.items);
         }
       } catch {
         // Les erreurs de liste principale sont gérées séparément
+      } finally {
+        if (active) {
+          setRefsLoaded(true);
+        }
       }
     }
 
@@ -114,7 +123,7 @@ export default function PlansJournalierPage() {
         page,
         page_size: PAGE_SIZE,
         search: search.trim() || undefined,
-        site_id: siteFilter ? Number(siteFilter) : undefined,
+        service_id: serviceFilter ? Number(serviceFilter) : undefined,
       });
       setPlans(response.items);
       setTotal(response.total);
@@ -124,11 +133,15 @@ export default function PlansJournalierPage() {
     } finally {
       setLoading(false);
     }
-  }, [page, search, siteFilter]);
+  }, [page, search, serviceFilter]);
 
   useEffect(() => {
     void fetchPlans();
   }, [fetchPlans]);
+
+  const missingServices = refsLoaded && services.length === 0;
+  const missingShiftTypes = refsLoaded && shiftTypes.length === 0;
+  const missingPrerequisite = missingServices || missingShiftTypes;
 
   const availableShiftTypes = useMemo(() => {
     if (!onlyRoulement) {
@@ -142,8 +155,8 @@ export default function PlansJournalierPage() {
     setPage(1);
   };
 
-  const handleSiteFilterChange = (value: string) => {
-    setSiteFilter(value);
+  const handleServiceFilterChange = (value: string) => {
+    setServiceFilter(value);
     setPage(1);
   };
 
@@ -158,11 +171,14 @@ export default function PlansJournalierPage() {
   };
 
   const openCreateModal = () => {
+    if (missingPrerequisite) {
+      return;
+    }
     setEditingPlan(null);
     setOnlyRoulement(false);
     setForm({
       ...INITIAL_FORM_STATE,
-      site_id: siteFilter || "",
+      service_id: serviceFilter || "",
     });
     setFormError(null);
     setIsModalOpen(true);
@@ -173,7 +189,7 @@ export default function PlansJournalierPage() {
     setOnlyRoulement(false);
     setForm({
       nom: plan.nom,
-      site_id: String(plan.site_id),
+      service_id: String(plan.service_id),
       type_horaire_id: String(plan.type_horaire_id),
       heure_debut: formatTime(plan.heure_debut),
       heure_fin: formatTime(plan.heure_fin),
@@ -197,13 +213,13 @@ export default function PlansJournalierPage() {
     setFormError(null);
 
     const trimmedNom = form.nom.trim();
-    const siteId = Number(form.site_id);
+    const serviceId = Number(form.service_id);
     const typeHoraireId = Number(form.type_horaire_id);
     const heureDebut = formatTime(form.heure_debut.trim());
     const heureFin = formatTime(form.heure_fin.trim());
 
-    if (!trimmedNom || !form.site_id || Number.isNaN(siteId)) {
-      setFormError("Veuillez renseigner le nom et le site.");
+    if (!trimmedNom || !form.service_id || Number.isNaN(serviceId)) {
+      setFormError("Veuillez renseigner le nom et le service.");
       return;
     }
 
@@ -228,7 +244,7 @@ export default function PlansJournalierPage() {
       type_horaire_id: typeHoraireId,
       heure_debut: heureDebut,
       heure_fin: heureFin,
-      site_id: siteId,
+      service_id: serviceId,
     };
 
     setIsSubmitting(true);
@@ -251,6 +267,7 @@ export default function PlansJournalierPage() {
   const openDeleteDialog = (plan: PlanJournalier) => {
     setDeletingPlan(plan);
     setDeleteError(null);
+    setBlockedContext(null);
   };
 
   const closeDeleteDialog = () => {
@@ -259,6 +276,7 @@ export default function PlansJournalierPage() {
     }
     setDeletingPlan(null);
     setDeleteError(null);
+    setBlockedContext(null);
   };
 
   const handleConfirmDelete = async () => {
@@ -267,15 +285,21 @@ export default function PlansJournalierPage() {
     }
     setIsDeleting(true);
     setDeleteError(null);
+    setBlockedContext(null);
     try {
       await deletePlanJournalier(deletingPlan.id);
       setDeletingPlan(null);
+      setBlockedContext(null);
       if (plans.length === 1 && page > 1) {
         setPage(page - 1);
       } else {
         await fetchPlans();
       }
     } catch (err) {
+      const ctx = extractDeletionBlockContext(err);
+      if (ctx) {
+        setBlockedContext(ctx);
+      }
       setDeleteError(getErrorMessage(err, "Impossible de supprimer ce plan journalier."));
     } finally {
       setIsDeleting(false);
@@ -288,18 +312,58 @@ export default function PlansJournalierPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">Plans journalier</h1>
           <p className="mt-1 text-sm text-slate-600">
-            Modèles de journées associant un type horaire, un site et des plages horaires.
+            Modèles de journées associant un type horaire, un service et des plages horaires.
           </p>
         </div>
         <button
           type="button"
           onClick={openCreateModal}
-          className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:ring-offset-2 transition-colors"
+          disabled={missingPrerequisite}
+          className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:ring-offset-2 transition-colors disabled:cursor-not-allowed disabled:opacity-50"
         >
           <Plus className="h-4 w-4" aria-hidden="true" />
           <span>Nouveau plan journalier</span>
         </button>
       </div>
+
+      {missingPrerequisite && (
+        <div
+          role="alert"
+          className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle
+              className="h-4 w-4 mt-0.5 shrink-0 text-amber-600"
+              aria-hidden="true"
+            />
+            <span>
+              {missingServices && missingShiftTypes
+                ? "Aucun service ni type d'horaire n'est configuré. Créez-les avant d'ajouter un plan journalier."
+                : missingServices
+                  ? "Aucun service n'est encore configuré. Créez d'abord un service."
+                  : "Aucun type d'horaire n'est encore configuré. Créez d'abord un type d'horaire."}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            {missingServices && (
+              <Link
+                to="/admin/services"
+                className="font-semibold text-amber-950 underline hover:text-amber-700"
+              >
+                Créer un service
+              </Link>
+            )}
+            {missingShiftTypes && (
+              <Link
+                to="/admin/types-horaire"
+                className="font-semibold text-amber-950 underline hover:text-amber-700"
+              >
+                Créer un type horaire
+              </Link>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Barre de filtres */}
       <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -320,15 +384,15 @@ export default function PlansJournalierPage() {
           </div>
 
           <select
-            value={siteFilter}
-            onChange={(event) => handleSiteFilterChange(event.target.value)}
-            aria-label="Filtrer par site"
+            value={serviceFilter}
+            onChange={(event) => handleServiceFilterChange(event.target.value)}
+            aria-label="Filtrer par service"
             className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
           >
-            <option value="">Tous les sites</option>
-            {sites.map((site) => (
-              <option key={site.id} value={site.id}>
-                {site.nom} ({site.code})
+            <option value="">Tous les services</option>
+            {services.map((service) => (
+              <option key={service.id} value={service.id}>
+                {service.nom} ({service.code})
               </option>
             ))}
           </select>
@@ -361,7 +425,7 @@ export default function PlansJournalierPage() {
                   scope="col"
                   className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
                 >
-                  Site
+                  Service
                 </th>
                 <th
                   scope="col"
@@ -416,7 +480,7 @@ export default function PlansJournalierPage() {
                         {plan.nom}
                       </td>
                       <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
-                        {plan.site_nom ?? `Site #${plan.site_id}`}
+                        {plan.service_nom ?? `Service #${plan.service_id}`}
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
                         <span className="inline-flex items-center gap-2 text-slate-700">
@@ -521,20 +585,20 @@ export default function PlansJournalierPage() {
           </div>
 
           <div className="space-y-1.5">
-            <label htmlFor="plan-site" className="block text-sm font-medium text-slate-700">
-              Site <span className="text-red-600">*</span>
+            <label htmlFor="plan-service" className="block text-sm font-medium text-slate-700">
+              Service <span className="text-red-600">*</span>
             </label>
             <select
-              id="plan-site"
+              id="plan-service"
               required
-              value={form.site_id}
-              onChange={(event) => setForm((prev) => ({ ...prev, site_id: event.target.value }))}
+              value={form.service_id}
+              onChange={(event) => setForm((prev) => ({ ...prev, service_id: event.target.value }))}
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
             >
-              <option value="">Sélectionner un site...</option>
-              {sites.map((site) => (
-                <option key={site.id} value={site.id}>
-                  {site.nom} ({site.code})
+              <option value="">Sélectionner un service...</option>
+              {services.map((service) => (
+                <option key={service.id} value={service.id}>
+                  {service.nom} ({service.code})
                 </option>
               ))}
             </select>
@@ -663,6 +727,11 @@ export default function PlansJournalierPage() {
         confirmLabel="Supprimer"
         isLoading={isDeleting}
         error={deleteError}
+        blockedContext={blockedContext}
+        blockedHint={{
+          label: "Voir les plans de roulement",
+          to: "/admin/plans-roulement",
+        }}
         onConfirm={handleConfirmDelete}
         onCancel={closeDeleteDialog}
       />

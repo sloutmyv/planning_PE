@@ -1,15 +1,20 @@
 """Endpoints CRUD d'administration pour les Postes (indépendants des équipes)."""
 from fastapi import APIRouter, Depends, Query, Response, status
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.deps import require_admin
 from app.core.exceptions import AppError
+from app.models.affectation_agent_poste import AffectationAgentPoste
+from app.models.equipe_poste import EquipePoste
 from app.models.poste import Poste
+from app.models.team import Team
+from app.models.user import User
 from app.schemas.common import PaginatedResponse, build_paginated
 from app.schemas.poste import PosteCreate, PosteOut, PosteUpdate
+from app.services.deletion_guard import build_link_group, raise_conflict_in_use
 
 router = APIRouter(
     prefix="/postes",
@@ -126,6 +131,73 @@ async def delete_poste(
 ) -> Response:
     """Supprime un poste s'il n'est référencé par aucun enregistrement."""
     poste = await _get_poste_or_404(db, poste_id)
+
+    ep_count = int(
+        (
+            await db.execute(
+                select(func.count(EquipePoste.id)).where(
+                    EquipePoste.poste_id == poste_id
+                )
+            )
+        ).scalar_one()
+    )
+    ep_rows = [
+        (row.id, f"{row.code} — {row.nom}")
+        for row in (
+            await db.execute(
+                select(Team.id, Team.code, Team.nom)
+                .join(EquipePoste, EquipePoste.equipe_id == Team.id)
+                .where(EquipePoste.poste_id == poste_id)
+                .order_by(Team.nom, Team.id)
+                .limit(10)
+            )
+        ).all()
+    ]
+
+    aff_count = int(
+        (
+            await db.execute(
+                select(func.count(AffectationAgentPoste.id)).where(
+                    AffectationAgentPoste.poste_id == poste_id
+                )
+            )
+        ).scalar_one()
+    )
+    aff_rows = [
+        (row.id, f"{row.matricule} — {row.prenom} {row.nom}")
+        for row in (
+            await db.execute(
+                select(
+                    AffectationAgentPoste.id,
+                    User.matricule,
+                    User.prenom,
+                    User.nom,
+                )
+                .join(User, AffectationAgentPoste.user_id == User.id)
+                .where(AffectationAgentPoste.poste_id == poste_id)
+                .order_by(User.nom, User.prenom, AffectationAgentPoste.id)
+                .limit(10)
+            )
+        ).all()
+    ]
+
+    raise_conflict_in_use(
+        entity="poste",
+        entity_id=poste_id,
+        field="poste_id",
+        can_close=True,
+        links=[
+            build_link_group("equipe_postes", "Équipes associées", ep_rows, ep_count),
+            build_link_group(
+                "affectations_agent_poste",
+                "Affectations agent-poste",
+                aff_rows,
+                aff_count,
+            ),
+        ],
+        detail="Impossible de supprimer ce poste car il est référencé par d'autres enregistrements",
+    )
+
     await db.delete(poste)
     try:
         await db.commit()
@@ -138,3 +210,29 @@ async def delete_poste(
             field="poste_id",
         ) from exc
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/{poste_id}/detach-links")
+async def detach_poste_links(
+    poste_id: int,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, dict[str, int]]:
+    """Supprime toutes les liaisons équipes et affectations d'un poste."""
+    await _get_poste_or_404(db, poste_id)
+
+    aff_res = await db.execute(
+        delete(AffectationAgentPoste).where(
+            AffectationAgentPoste.poste_id == poste_id
+        )
+    )
+    ep_res = await db.execute(
+        delete(EquipePoste).where(EquipePoste.poste_id == poste_id)
+    )
+    await db.commit()
+
+    return {
+        "detached": {
+            "affectations_agent_poste": int(aff_res.rowcount or 0),
+            "equipe_postes": int(ep_res.rowcount or 0),
+        }
+    }

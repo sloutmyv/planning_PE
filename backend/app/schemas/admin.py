@@ -5,7 +5,7 @@ from app.schemas.auth import UserAuthOut
 
 
 class AdminDashboardCounts(BaseModel):
-    sites: int
+    services: int
     departements: int
     teams: int
     postes: int
@@ -16,3 +16,18 @@ class AdminDashboardCounts(BaseModel):
 class AdminDashboardOut(BaseModel):
     counts: AdminDashboardCounts
     admin: UserAuthOut
+
+
+class SetupStatusOut(BaseModel):
+    services: int
+    departements: int
+    equipes: int
+    postes: int
+    equipe_postes: int
+    agents: int
+    affectations_agent_poste: int
+    types_horaire: int
+    types_horaire_roulement: int
+    plans_journalier: int
+    plans_journalier_roulement: int
+    plans_roulement: int

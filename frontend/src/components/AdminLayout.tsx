@@ -7,6 +7,7 @@ import {
   CalendarRange,
   ClipboardList,
   Clock,
+  Compass,
   FileText,
   Layers,
   LayoutDashboard,
@@ -30,7 +31,8 @@ interface NavItem {
 
 const ADMIN_NAV_ITEMS: NavItem[] = [
   { label: "Tableau de bord", to: "/admin", icon: LayoutDashboard },
-  { label: "Sites", to: "/admin/sites", icon: Building2 },
+  { label: "Parcours démarrage", to: "/admin/parcours", icon: Compass },
+  { label: "Services", to: "/admin/services", icon: Building2 },
   { label: "Départements", to: "/admin/departements", icon: Layers },
   { label: "Équipes", to: "/admin/equipes", icon: Users },
   { label: "Postes", to: "/admin/postes", icon: ClipboardList },

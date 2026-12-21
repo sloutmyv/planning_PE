@@ -10,7 +10,7 @@ from app.models.user import User, UserRole
 
 
 async def _user_headers(db_session: AsyncSession, matricule: str) -> dict[str, str]:
-    user = User(matricule=matricule, nom="Agent", prenom="Simple", role=UserRole.user)
+    user = User(matricule=matricule, nom="Agent", prenom="Simple", role=UserRole.agent)
     db_session.add(user)
     await db_session.commit()
     await db_session.refresh(user)
@@ -135,9 +135,9 @@ async def test_plans_journalier_crud_night_shift_and_constraints(
     api_client: httpx.AsyncClient,
     admin_auth_headers: dict[str, str],
 ) -> None:
-    site = (
+    service = (
         await api_client.post(
-            "/api/v1/admin/sites",
+            "/api/v1/admin/services",
             headers=admin_auth_headers,
             json={"code": "DON", "nom": "Doniambo"},
         )
@@ -167,18 +167,18 @@ async def test_plans_journalier_crud_night_shift_and_constraints(
         )
     ).json()
 
-    # site_id inexistant -> 404
-    bad_site = await api_client.post(
+    # service_id inexistant -> 404
+    bad_service = await api_client.post(
         "/api/v1/admin/plans-journalier",
         headers=admin_auth_headers,
         json={
             "nom": "Plan X",
             "type_horaire_id": t_jour["id"],
-            "site_id": 99999,
+            "service_id": 99999,
         },
     )
-    assert bad_site.status_code == 404
-    assert bad_site.json()["code"] == "NOT_FOUND"
+    assert bad_service.status_code == 404
+    assert bad_service.json()["code"] == "NOT_FOUND"
 
     # type_horaire_id inexistant -> 404
     bad_type = await api_client.post(
@@ -187,7 +187,7 @@ async def test_plans_journalier_crud_night_shift_and_constraints(
         json={
             "nom": "Plan Y",
             "type_horaire_id": 99999,
-            "site_id": site["id"],
+            "service_id": service["id"],
         },
     )
     assert bad_type.status_code == 404
@@ -200,7 +200,7 @@ async def test_plans_journalier_crud_night_shift_and_constraints(
         json={
             "nom": "Plan Egal",
             "type_horaire_id": t_jour["id"],
-            "site_id": site["id"],
+            "service_id": service["id"],
             "heure_debut": "07:00:00",
             "heure_fin": "07:00:00",
         },
@@ -215,14 +215,14 @@ async def test_plans_journalier_crud_night_shift_and_constraints(
             "nom": "Jour standard",
             "description": "Quart de jour",
             "type_horaire_id": t_jour["id"],
-            "site_id": site["id"],
+            "service_id": service["id"],
         },
     )
     assert c_default.status_code == 201
     p_jour = c_default.json()
     assert p_jour["heure_debut"] == "07:00:00"
     assert p_jour["heure_fin"] == "19:00:00"
-    assert p_jour["site_nom"] == "Doniambo"
+    assert p_jour["service_nom"] == "Doniambo"
     assert p_jour["type_horaire_code"] == "JTC"
     assert p_jour["type_horaire_utilisable_dans_roulement"] is True
 
@@ -233,7 +233,7 @@ async def test_plans_journalier_crud_night_shift_and_constraints(
         json={
             "nom": "Nuit conduite",
             "type_horaire_id": t_jour["id"],
-            "site_id": site["id"],
+            "service_id": service["id"],
             "heure_debut": "19:00:00",
             "heure_fin": "07:00:00",
         },
@@ -250,19 +250,19 @@ async def test_plans_journalier_crud_night_shift_and_constraints(
         json={
             "nom": "Plan CP",
             "type_horaire_id": t_abs["id"],
-            "site_id": site["id"],
+            "service_id": service["id"],
         },
     )
     assert c_abs.status_code == 201
 
-    # Doublon (site_id, nom) -> 409 CONFLICT_DUPLICATE
+    # Doublon (service_id, nom) -> 409 CONFLICT_DUPLICATE
     dup = await api_client.post(
         "/api/v1/admin/plans-journalier",
         headers=admin_auth_headers,
         json={
             "nom": "Jour standard",
             "type_horaire_id": t_jour["id"],
-            "site_id": site["id"],
+            "service_id": service["id"],
         },
     )
     assert dup.status_code == 409

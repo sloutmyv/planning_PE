@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import AsyncSessionLocal
 from app.core.security import hash_password
 from app.core.seed import seed_default_shift_types
-from app.models.user import AccesPlanning, TypeAgent, User, UserRole, UserStatut
+from app.models.user import TypeAgent, User, UserRole, UserStatut
 
 _MIN_PASSWORD_LENGTH = 8
 
@@ -74,9 +74,6 @@ async def create_or_update_admin(
             role=UserRole.admin,
             statut=UserStatut.encadrant,
             type_agent=TypeAgent.enercal,
-            manager=True,
-            cadre=True,
-            acces_planning=AccesPlanning.ecriture_tout,
             is_local_account=True,
             is_active=True,
             password_hash=hash_password(password),

@@ -21,8 +21,8 @@ from app.core.security import create_access_token, create_refresh_token
 from app.main import app
 from app.models.departement import Departement
 from app.models.poste import Poste
+from app.models.service import Service
 from app.models.shift_type import ShiftType
-from app.models.site import Site
 from app.models.team import Team
 from app.models.user import AccesPlanning, TypeAgent, User, UserRole, UserStatut
 
@@ -70,7 +70,7 @@ async def async_client(
 async def _create_user(
     db_session: AsyncSession,
     matricule: str,
-    role: UserRole = UserRole.user,
+    role: UserRole = UserRole.agent,
     nom: str = "Test",
     prenom: str = "Agent",
 ) -> User:
@@ -158,7 +158,7 @@ async def test_admin_dashboard_expired_and_revoked_tokens_return_401(
 
 @pytest.mark.parametrize(
     "role",
-    [UserRole.user, UserRole.manager, UserRole.cadre],
+    [UserRole.agent, UserRole.manager, UserRole.cadre],
 )
 async def test_admin_dashboard_non_admin_roles_return_403(
     async_client: httpx.AsyncClient,
@@ -190,7 +190,7 @@ async def test_admin_unknown_route_guarded_for_non_admin_and_anonymous(
     assert anon_resp.status_code == 401
     assert anon_resp.json()["code"] == "AUTH_REQUIRED"
 
-    user = await _create_user(db_session, "U_GUARD", role=UserRole.user)
+    user = await _create_user(db_session, "U_GUARD", role=UserRole.agent)
     access_token, _, _ = create_access_token(user.id, user.matricule, user.role.value)
 
     user_resp = await async_client.get(
@@ -208,11 +208,11 @@ async def test_admin_dashboard_returns_exact_counts_and_admin_profile(
     admin = await _create_user(
         db_session, "ADM001", role=UserRole.admin, nom="Root", prenom="Super"
     )
-    site = Site(code="DON", nom="Doniambo")
-    db_session.add(site)
+    service = Service(code="DON", nom="Doniambo")
+    db_session.add(service)
     await db_session.flush()
 
-    dept = Departement(code="EXP", nom="Exploitation", site_id=site.id)
+    dept = Departement(code="EXP", nom="Exploitation", service_id=service.id)
     db_session.add(dept)
     await db_session.flush()
 
@@ -234,7 +234,7 @@ async def test_admin_dashboard_returns_exact_counts_and_admin_profile(
     assert resp.status_code == 200
     body = resp.json()
     assert body["counts"] == {
-        "sites": 1,
+        "services": 1,
         "departements": 1,
         "teams": 1,
         "postes": 1,
@@ -299,8 +299,6 @@ async def test_cli_create_and_update_admin_then_login_and_access_dashboard(
     assert created.role == UserRole.admin
     assert created.statut == UserStatut.encadrant
     assert created.type_agent == TypeAgent.enercal
-    assert created.manager is True
-    assert created.cadre is True
     assert created.acces_planning == AccesPlanning.ecriture_tout
     assert created.is_active is True
 

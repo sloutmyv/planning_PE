@@ -63,7 +63,7 @@ class PlanRoulementCreate(BaseModel):
     temps_pause: int = Field(default=0, ge=0)
     duree_semaines: int = Field(default=1, ge=1, le=52)
     sequence: list[SequenceSemaine] = Field(default_factory=list)
-    site_id: int
+    service_id: int
 
     @field_validator("nom", mode="before")
     @classmethod
@@ -88,7 +88,7 @@ class PlanRoulementUpdate(BaseModel):
     temps_pause: int | None = Field(default=None, ge=0)
     duree_semaines: int | None = Field(default=None, ge=1, le=52)
     sequence: list[SequenceSemaine] | None = None
-    site_id: int | None = None
+    service_id: int | None = None
 
     @field_validator("nom", mode="before")
     @classmethod
@@ -110,7 +110,7 @@ class PlanRoulementUpdate(BaseModel):
             "temps_pause",
             "duree_semaines",
             "sequence",
-            "site_id",
+            "service_id",
         ):
             if field_name in self.model_fields_set and getattr(self, field_name) is None:
                 raise ValueError(f"Le champ '{field_name}' ne peut pas être nul")
@@ -127,7 +127,7 @@ class PlanRoulementOut(BaseModel):
     temps_pause: int
     duree_semaines: int
     sequence: list[SequenceSemaine]
-    site_id: int
-    site_nom: str | None = None
+    service_id: int
+    service_nom: str | None = None
     created_at: datetime
     updated_at: datetime

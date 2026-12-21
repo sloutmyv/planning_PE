@@ -28,7 +28,7 @@
       "nom": "ATUFELE",
       "prenom": "Maurane",
       "statut": "executant",
-      "date_depart": "2099-12-31"
+      "date_depart": null
     },
     {
       "matricule": "E2412",
@@ -56,7 +56,7 @@
       "nom": "BOEWA",
       "prenom": "Axel",
       "statut": "executant",
-      "date_depart": "2099-12-31"
+      "date_depart": null
     },
     {
       "matricule": "E3053",
@@ -140,7 +140,7 @@
       "nom": "JOUANNO",
       "prenom": "Jonathan",
       "statut": "executant",
-      "date_depart": "2099-12-31"
+      "date_depart": null
     },
     {
       "matricule": "E2151",
@@ -161,7 +161,7 @@
       "nom": "LAPORTE",
       "prenom": "Simon",
       "statut": "encadrant",
-      "date_depart": "2099-04-01"
+      "date_depart": null
     },
     {
       "matricule": "x194",
@@ -357,7 +357,7 @@
       "nom": "VAKALEPU",
       "prenom": "Paulo",
       "statut": "maitrise",
-      "date_depart": "2099-12-31"
+      "date_depart": null
     },
     {
       "matricule": "E2572",
@@ -371,7 +371,7 @@
       "nom": "VONITISHI-ZENOKI",
       "prenom": "David",
       "statut": "executant",
-      "date_depart": "2026-12-24"
+      "date_depart": null
     },
     {
       "matricule": "E3066",
@@ -413,7 +413,7 @@
       "nom": "WENISSO",
       "prenom": "Charles",
       "statut": "executant",
-      "date_depart": "2099-12-31"
+      "date_depart": null
     },
     {
       "matricule": "E2477",

@@ -1,4 +1,4 @@
-"""Modèle PlanRoulementJournalier (plan journalier rattaché à un site et un type d'horaire)."""
+"""Modèle PlanRoulementJournalier (plan journalier rattaché à un service et un type d'horaire)."""
 from datetime import time
 from typing import TYPE_CHECKING
 
@@ -8,14 +8,14 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base, TimestampMixin
 
 if TYPE_CHECKING:
+    from app.models.service import Service
     from app.models.shift_type import ShiftType
-    from app.models.site import Site
 
 
 class PlanRoulementJournalier(TimestampMixin, Base):
     __tablename__ = "plans_roulement_journalier"
     __table_args__ = (
-        UniqueConstraint("site_id", "nom", name="uq_plans_journalier_site_nom"),
+        UniqueConstraint("service_id", "nom", name="uq_plans_journalier_service_nom"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -32,11 +32,11 @@ class PlanRoulementJournalier(TimestampMixin, Base):
     heure_fin: Mapped[time] = mapped_column(
         Time, nullable=False, default=time(19, 0)
     )
-    site_id: Mapped[int] = mapped_column(
-        ForeignKey("sites.id", ondelete="RESTRICT"),
+    service_id: Mapped[int] = mapped_column(
+        ForeignKey("services.id", ondelete="RESTRICT"),
         nullable=False,
         index=True,
     )
 
     type_horaire: Mapped["ShiftType"] = relationship("ShiftType")
-    site: Mapped["Site"] = relationship("Site")
+    service: Mapped["Service"] = relationship("Service")

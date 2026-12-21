@@ -7,8 +7,11 @@ import Pagination from "../../components/admin/Pagination";
 import {
   createPoste,
   deletePoste,
+  detachPosteLinks,
+  extractDeletionBlockContext,
   listPostes,
   updatePoste,
+  type DeletionBlockContext,
   type Poste,
   type PostePayload,
 } from "../../lib/adminApi";
@@ -31,6 +34,10 @@ const INITIAL_FORM_STATE: PosteFormState = {
   couleur: null,
   date_cloture: "",
 };
+
+function getTodayIso(): string {
+  return new Date().toISOString().slice(0, 10);
+}
 
 function getErrorMessage(err: unknown, fallback: string): string {
   if (err instanceof ApiError) {
@@ -59,6 +66,7 @@ export default function PostesPage() {
 
   const [deletingPoste, setDeletingPoste] = useState<Poste | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [blockedContext, setBlockedContext] = useState<DeletionBlockContext | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
   const fetchPostes = useCallback(async () => {
@@ -164,6 +172,7 @@ export default function PostesPage() {
   const openDeleteDialog = (poste: Poste) => {
     setDeletingPoste(poste);
     setDeleteError(null);
+    setBlockedContext(null);
   };
 
   const closeDeleteDialog = () => {
@@ -172,6 +181,18 @@ export default function PostesPage() {
     }
     setDeletingPoste(null);
     setDeleteError(null);
+    setBlockedContext(null);
+  };
+
+  const handleAfterDelete = async () => {
+    setDeletingPoste(null);
+    setBlockedContext(null);
+    setDeleteError(null);
+    if (postes.length === 1 && page > 1) {
+      setPage(page - 1);
+    } else {
+      await fetchPostes();
+    }
   };
 
   const handleConfirmDelete = async () => {
@@ -180,16 +201,59 @@ export default function PostesPage() {
     }
     setIsDeleting(true);
     setDeleteError(null);
+    setBlockedContext(null);
     try {
       await deletePoste(deletingPoste.id);
-      setDeletingPoste(null);
-      if (postes.length === 1 && page > 1) {
-        setPage(page - 1);
-      } else {
-        await fetchPostes();
-      }
+      await handleAfterDelete();
     } catch (err) {
+      const ctx = extractDeletionBlockContext(err);
+      if (ctx) {
+        setBlockedContext(ctx);
+      }
       setDeleteError(getErrorMessage(err, "Impossible de supprimer ce poste."));
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  const handleClosePoste = async () => {
+    if (!deletingPoste) {
+      return;
+    }
+    setIsDeleting(true);
+    setDeleteError(null);
+    try {
+      await updatePoste(deletingPoste.id, {
+        code: deletingPoste.code,
+        nom: deletingPoste.nom,
+        description: deletingPoste.description,
+        couleur: deletingPoste.couleur,
+        date_cloture: getTodayIso(),
+      });
+      await handleAfterDelete();
+    } catch (err) {
+      setDeleteError(getErrorMessage(err, "Impossible de clôturer ce poste."));
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  const handleDetachAndDelete = async (_targetId: number | null) => {
+    if (!deletingPoste) {
+      return;
+    }
+    setIsDeleting(true);
+    setDeleteError(null);
+    try {
+      await detachPosteLinks(deletingPoste.id);
+      await deletePoste(deletingPoste.id);
+      await handleAfterDelete();
+    } catch (err) {
+      const ctx = extractDeletionBlockContext(err);
+      if (ctx) {
+        setBlockedContext(ctx);
+      }
+      setDeleteError(getErrorMessage(err, "Impossible de détacher les liens et supprimer ce poste."));
     } finally {
       setIsDeleting(false);
     }
@@ -498,8 +562,12 @@ export default function PostesPage() {
         confirmLabel="Supprimer"
         isLoading={isDeleting}
         error={deleteError}
+        blockedContext={blockedContext}
+        allowDetachWithoutTarget
         onConfirm={handleConfirmDelete}
         onCancel={closeDeleteDialog}
+        onCloseEntity={handleClosePoste}
+        onDetachAndDelete={handleDetachAndDelete}
       />
     </div>
   );

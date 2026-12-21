@@ -1,20 +1,33 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { AlertCircle, Info, Loader2, Pencil, Plus, Search, Trash2 } from "lucide-react";
+import { Link } from "react-router-dom";
+import {
+  AlertCircle,
+  AlertTriangle,
+  Copy,
+  Info,
+  Loader2,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+} from "lucide-react";
 import ConfirmDialog from "../../components/admin/ConfirmDialog";
 import Modal from "../../components/admin/Modal";
 import Pagination from "../../components/admin/Pagination";
 import {
   createPlanRoulement,
   deletePlanRoulement,
+  extractDeletionBlockContext,
   listPlansJournalier,
   listPlansRoulement,
-  listSites,
+  listServices,
   updatePlanRoulement,
+  type DeletionBlockContext,
   type PlanJournalier,
   type PlanRoulement,
   type PlanRoulementPayload,
   type SequenceSemaine,
-  type Site,
+  type Service,
   type TypePlanRoulement,
 } from "../../lib/adminApi";
 import { ApiError } from "../../lib/api";
@@ -40,7 +53,7 @@ const TYPE_LABELS: Record<TypePlanRoulement, string> = {
 
 interface PlanRoulementFormState {
   nom: string;
-  site_id: string;
+  service_id: string;
   type: TypePlanRoulement;
   temps_pause: string;
   duree_semaines: string;
@@ -52,6 +65,13 @@ function createEmptyWeek(semaine: number): SequenceSemaine {
     semaine,
     jours: JOURS_SEMAINE.map(({ jour }) => ({ jour, plan_journalier_id: null })),
   };
+}
+
+function renumberWeeks(weeks: SequenceSemaine[]): SequenceSemaine[] {
+  return weeks.map((week, idx) => ({
+    semaine: idx + 1,
+    jours: week.jours.map((day) => ({ ...day })),
+  }));
 }
 
 function normalizeSequence(
@@ -119,7 +139,7 @@ function getContrastTextColor(hexColor: string | null): string {
 
 const INITIAL_FORM_STATE: PlanRoulementFormState = {
   nom: "",
-  site_id: "",
+  service_id: "",
   type: "journee",
   temps_pause: "0",
   duree_semaines: "1",
@@ -128,13 +148,15 @@ const INITIAL_FORM_STATE: PlanRoulementFormState = {
 
 export default function PlansRoulementPage() {
   const [plans, setPlans] = useState<PlanRoulement[]>([]);
-  const [sites, setSites] = useState<Site[]>([]);
+  const [services, setServices] = useState<Service[]>([]);
+  const [globalEligibleCount, setGlobalEligibleCount] = useState(0);
+  const [prereqsLoaded, setPrereqsLoaded] = useState(false);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [pages, setPages] = useState(1);
 
   const [search, setSearch] = useState("");
-  const [siteFilter, setSiteFilter] = useState<string>("");
+  const [serviceFilter, setServiceFilter] = useState<string>("");
   const [typeFilter, setTypeFilter] = useState<string>("");
 
   const [loading, setLoading] = useState(true);
@@ -151,23 +173,36 @@ export default function PlansRoulementPage() {
 
   const [deletingPlan, setDeletingPlan] = useState<PlanRoulement | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [blockedContext, setBlockedContext] = useState<DeletionBlockContext | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
   useEffect(() => {
     let active = true;
 
-    async function loadSites() {
+    async function loadPrerequisites() {
       try {
-        const sitesRes = await listSites({ page: 1, page_size: 200 });
+        const [servicesRes, eligibleRes] = await Promise.all([
+          listServices({ page: 1, page_size: 200 }),
+          listPlansJournalier({
+            utilisable_dans_roulement: true,
+            page: 1,
+            page_size: 200,
+          }),
+        ]);
         if (active) {
-          setSites(sitesRes.items);
+          setServices(servicesRes.items);
+          setGlobalEligibleCount(eligibleRes.items.length);
         }
       } catch {
         // Les erreurs de liste principale sont gérées séparément
+      } finally {
+        if (active) {
+          setPrereqsLoaded(true);
+        }
       }
     }
 
-    void loadSites();
+    void loadPrerequisites();
 
     return () => {
       active = false;
@@ -182,11 +217,9 @@ export default function PlansRoulementPage() {
         page,
         page_size: PAGE_SIZE,
         search: search.trim() || undefined,
-        site_id: siteFilter ? Number(siteFilter) : undefined,
+        service_id: serviceFilter ? Number(serviceFilter) : undefined,
         type:
-          typeFilter === "journee" || typeFilter === "quart"
-            ? typeFilter
-            : undefined,
+          typeFilter === "journee" || typeFilter === "quart" ? typeFilter : undefined,
       });
       setPlans(response.items);
       setTotal(response.total);
@@ -196,20 +229,20 @@ export default function PlansRoulementPage() {
     } finally {
       setLoading(false);
     }
-  }, [page, search, siteFilter, typeFilter]);
+  }, [page, search, serviceFilter, typeFilter]);
 
   useEffect(() => {
     void fetchPlans();
   }, [fetchPlans]);
 
-  // Charger les plans journaliers éligibles pour le site sélectionné dans la modal
+  // Charger les plans journaliers éligibles pour le service sélectionné dans la modal
   useEffect(() => {
     if (!isModalOpen) {
       return;
     }
 
-    const siteId = Number(form.site_id);
-    if (!form.site_id || Number.isNaN(siteId)) {
+    const serviceId = Number(form.service_id);
+    if (!form.service_id || Number.isNaN(serviceId)) {
       setEligiblePlans([]);
       setLoadingEligiblePlans(false);
       return;
@@ -221,7 +254,7 @@ export default function PlansRoulementPage() {
     async function loadEligiblePlans() {
       try {
         const response = await listPlansJournalier({
-          site_id: siteId,
+          service_id: serviceId,
           utilisable_dans_roulement: true,
           page: 1,
           page_size: 200,
@@ -259,7 +292,11 @@ export default function PlansRoulementPage() {
     return () => {
       active = false;
     };
-  }, [isModalOpen, form.site_id]);
+  }, [isModalOpen, form.service_id]);
+
+  const missingServices = prereqsLoaded && services.length === 0;
+  const missingEligiblePlans = prereqsLoaded && globalEligibleCount === 0;
+  const missingPrerequisite = missingServices || missingEligiblePlans;
 
   const eligiblePlansById = useMemo(() => {
     const map = new Map<number, PlanJournalier>();
@@ -274,8 +311,8 @@ export default function PlansRoulementPage() {
     setPage(1);
   };
 
-  const handleSiteFilterChange = (value: string) => {
-    setSiteFilter(value);
+  const handleServiceFilterChange = (value: string) => {
+    setServiceFilter(value);
     setPage(1);
   };
 
@@ -290,6 +327,47 @@ export default function PlansRoulementPage() {
     if (!Number.isNaN(parsed) && parsed >= MIN_SEMAINES && parsed <= MAX_SEMAINES) {
       setSequence((prev) => normalizeSequence(prev, parsed));
     }
+  };
+
+  const handleAddWeek = () => {
+    setSequence((prev) => {
+      if (prev.length >= MAX_SEMAINES) {
+        return prev;
+      }
+      const next = [...prev, createEmptyWeek(prev.length + 1)];
+      setForm((f) => ({ ...f, duree_semaines: String(next.length) }));
+      return next;
+    });
+  };
+
+  const handleDuplicateWeek = (weekNumber: number) => {
+    setSequence((prev) => {
+      if (prev.length >= MAX_SEMAINES) {
+        return prev;
+      }
+      const source = prev.find((w) => w.semaine === weekNumber);
+      if (!source) {
+        return prev;
+      }
+      const copy: SequenceSemaine = {
+        semaine: prev.length + 1,
+        jours: source.jours.map((day) => ({ ...day })),
+      };
+      const next = [...prev, copy];
+      setForm((f) => ({ ...f, duree_semaines: String(next.length) }));
+      return next;
+    });
+  };
+
+  const handleRemoveWeek = (weekNumber: number) => {
+    setSequence((prev) => {
+      if (prev.length <= MIN_SEMAINES) {
+        return prev;
+      }
+      const next = renumberWeeks(prev.filter((w) => w.semaine !== weekNumber));
+      setForm((f) => ({ ...f, duree_semaines: String(next.length) }));
+      return next;
+    });
   };
 
   const handleSequenceCellChange = (
@@ -315,10 +393,13 @@ export default function PlansRoulementPage() {
   };
 
   const openCreateModal = () => {
+    if (missingPrerequisite) {
+      return;
+    }
     setEditingPlan(null);
     setForm({
       ...INITIAL_FORM_STATE,
-      site_id: siteFilter || "",
+      service_id: serviceFilter || "",
     });
     setSequence([createEmptyWeek(1)]);
     setEligiblePlans([]);
@@ -330,7 +411,7 @@ export default function PlansRoulementPage() {
     setEditingPlan(plan);
     setForm({
       nom: plan.nom,
-      site_id: String(plan.site_id),
+      service_id: String(plan.service_id),
       type: plan.type,
       temps_pause: String(plan.temps_pause),
       duree_semaines: String(plan.duree_semaines),
@@ -355,12 +436,12 @@ export default function PlansRoulementPage() {
     setFormError(null);
 
     const trimmedNom = form.nom.trim();
-    const siteId = Number(form.site_id);
+    const serviceId = Number(form.service_id);
     const tempsPause = Number(form.temps_pause);
-    const dureeSemaines = Number(form.duree_semaines);
+    const dureeSemaines = sequence.length;
 
-    if (!trimmedNom || !form.site_id || Number.isNaN(siteId)) {
-      setFormError("Veuillez renseigner le nom et le site.");
+    if (!trimmedNom || !form.service_id || Number.isNaN(serviceId)) {
+      setFormError("Veuillez renseigner le nom et le service.");
       return;
     }
 
@@ -389,7 +470,7 @@ export default function PlansRoulementPage() {
       temps_pause: tempsPause,
       duree_semaines: dureeSemaines,
       sequence: finalSequence,
-      site_id: siteId,
+      service_id: serviceId,
     };
 
     setIsSubmitting(true);
@@ -412,6 +493,7 @@ export default function PlansRoulementPage() {
   const openDeleteDialog = (plan: PlanRoulement) => {
     setDeletingPlan(plan);
     setDeleteError(null);
+    setBlockedContext(null);
   };
 
   const closeDeleteDialog = () => {
@@ -420,6 +502,7 @@ export default function PlansRoulementPage() {
     }
     setDeletingPlan(null);
     setDeleteError(null);
+    setBlockedContext(null);
   };
 
   const handleConfirmDelete = async () => {
@@ -428,15 +511,21 @@ export default function PlansRoulementPage() {
     }
     setIsDeleting(true);
     setDeleteError(null);
+    setBlockedContext(null);
     try {
       await deletePlanRoulement(deletingPlan.id);
       setDeletingPlan(null);
+      setBlockedContext(null);
       if (plans.length === 1 && page > 1) {
         setPage(page - 1);
       } else {
         await fetchPlans();
       }
     } catch (err) {
+      const ctx = extractDeletionBlockContext(err);
+      if (ctx) {
+        setBlockedContext(ctx);
+      }
       setDeleteError(getErrorMessage(err, "Impossible de supprimer ce plan roulement."));
     } finally {
       setIsDeleting(false);
@@ -449,18 +538,58 @@ export default function PlansRoulementPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">Plans roulement</h1>
           <p className="mt-1 text-sm text-slate-600">
-            Modèles de cycles hebdomadaires combinant les plans journaliers éligibles par site.
+            Modèles de cycles hebdomadaires combinant les plans journaliers éligibles par service.
           </p>
         </div>
         <button
           type="button"
           onClick={openCreateModal}
-          className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:ring-offset-2 transition-colors"
+          disabled={missingPrerequisite}
+          className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:ring-offset-2 transition-colors disabled:cursor-not-allowed disabled:opacity-50"
         >
           <Plus className="h-4 w-4" aria-hidden="true" />
           <span>Nouveau plan roulement</span>
         </button>
       </div>
+
+      {missingPrerequisite && (
+        <div
+          role="alert"
+          className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle
+              className="h-4 w-4 mt-0.5 shrink-0 text-amber-600"
+              aria-hidden="true"
+            />
+            <span>
+              {missingServices && missingEligiblePlans
+                ? "Aucun service ni plan journalier éligible en roulement n'est configuré."
+                : missingServices
+                  ? "Aucun service n'est encore configuré. Créez d'abord un service."
+                  : "Aucun plan journalier utilisable en roulement n'est disponible. Créez-en un d'abord."}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            {missingServices && (
+              <Link
+                to="/admin/services"
+                className="font-semibold text-amber-950 underline hover:text-amber-700"
+              >
+                Créer un service
+              </Link>
+            )}
+            {missingEligiblePlans && (
+              <Link
+                to="/admin/plans-journalier"
+                className="font-semibold text-amber-950 underline hover:text-amber-700"
+              >
+                Créer un plan journalier
+              </Link>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Barre de filtres */}
       <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -481,15 +610,15 @@ export default function PlansRoulementPage() {
           </div>
 
           <select
-            value={siteFilter}
-            onChange={(event) => handleSiteFilterChange(event.target.value)}
-            aria-label="Filtrer par site"
+            value={serviceFilter}
+            onChange={(event) => handleServiceFilterChange(event.target.value)}
+            aria-label="Filtrer par service"
             className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
           >
-            <option value="">Tous les sites</option>
-            {sites.map((site) => (
-              <option key={site.id} value={site.id}>
-                {site.nom} ({site.code})
+            <option value="">Tous les services</option>
+            {services.map((service) => (
+              <option key={service.id} value={service.id}>
+                {service.nom} ({service.code})
               </option>
             ))}
           </select>
@@ -533,7 +662,7 @@ export default function PlansRoulementPage() {
                   scope="col"
                   className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
                 >
-                  Site
+                  Service
                 </th>
                 <th
                   scope="col"
@@ -584,7 +713,7 @@ export default function PlansRoulementPage() {
                       {plan.nom}
                     </td>
                     <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
-                      {plan.site_nom ?? `Site #${plan.site_id}`}
+                      {plan.service_nom ?? `Service #${plan.service_id}`}
                     </td>
                     <td className="px-4 py-3 whitespace-nowrap">
                       <span
@@ -675,22 +804,25 @@ export default function PlansRoulementPage() {
             </div>
 
             <div className="space-y-1.5">
-              <label htmlFor="roulement-site" className="block text-sm font-medium text-slate-700">
-                Site <span className="text-red-600">*</span>
+              <label
+                htmlFor="roulement-service"
+                className="block text-sm font-medium text-slate-700"
+              >
+                Service <span className="text-red-600">*</span>
               </label>
               <select
-                id="roulement-site"
+                id="roulement-service"
                 required
-                value={form.site_id}
+                value={form.service_id}
                 onChange={(event) =>
-                  setForm((prev) => ({ ...prev, site_id: event.target.value }))
+                  setForm((prev) => ({ ...prev, service_id: event.target.value }))
                 }
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
               >
-                <option value="">Sélectionner un site...</option>
-                {sites.map((site) => (
-                  <option key={site.id} value={site.id}>
-                    {site.nom} ({site.code})
+                <option value="">Sélectionner un service...</option>
+                {services.map((service) => (
+                  <option key={service.id} value={service.id}>
+                    {service.nom} ({service.code})
                   </option>
                 ))}
               </select>
@@ -776,14 +908,31 @@ export default function PlansRoulementPage() {
 
           {/* Éditeur de séquence */}
           <section className="space-y-2.5 border-t border-slate-200 pt-4">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
-              <h3 className="text-sm font-semibold text-slate-900">Éditeur de séquence</h3>
-              {loadingEligiblePlans && (
-                <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                  <span>Chargement des plans journaliers...</span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-semibold text-slate-900">Éditeur de séquence</h3>
+                <span className="inline-flex items-center rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700 ring-1 ring-inset ring-blue-600/20">
+                  Cycle de {sequence.length} semaine(s)
                 </span>
-              )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                {loadingEligiblePlans && (
+                  <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    <span>Chargement...</span>
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={handleAddWeek}
+                  disabled={sequence.length >= MAX_SEMAINES}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-600 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Ajouter une semaine</span>
+                </button>
+              </div>
             </div>
 
             <p className="flex items-start gap-1.5 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
@@ -794,14 +943,14 @@ export default function PlansRoulementPage() {
               </span>
             </p>
 
-            {!form.site_id ? (
+            {!form.service_id ? (
               <p className="rounded-lg border border-dashed border-slate-300 px-3 py-4 text-center text-xs text-slate-500">
-                Sélectionnez un site pour configurer la séquence.
+                Sélectionnez un service pour configurer la séquence.
               </p>
             ) : (
-              <div className="overflow-x-auto rounded-lg border border-slate-200">
+              <div className="max-h-[420px] overflow-y-auto overflow-x-auto rounded-lg border border-slate-200">
                 <table className="min-w-full divide-y divide-slate-200 text-xs">
-                  <thead className="bg-slate-50">
+                  <thead className="bg-slate-50 sticky top-0 z-10">
                     <tr>
                       <th
                         scope="col"
@@ -818,6 +967,12 @@ export default function PlansRoulementPage() {
                           {short}
                         </th>
                       ))}
+                      <th
+                        scope="col"
+                        className="px-2 py-2 text-right font-semibold text-slate-700 whitespace-nowrap"
+                      >
+                        Actions
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 bg-white">
@@ -852,6 +1007,32 @@ export default function PlansRoulementPage() {
                             </td>
                           );
                         })}
+                        <td className="px-2 py-1.5 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleDuplicateWeek(week.semaine)}
+                              disabled={sequence.length >= MAX_SEMAINES}
+                              aria-label={`Dupliquer la semaine ${week.semaine}`}
+                              title="Dupliquer en fin de cycle"
+                              className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                            >
+                              <Copy className="h-3 w-3" aria-hidden="true" />
+                              <span>Dupliquer</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveWeek(week.semaine)}
+                              disabled={sequence.length <= MIN_SEMAINES}
+                              aria-label={`Supprimer la semaine ${week.semaine}`}
+                              title="Supprimer cette semaine"
+                              className="inline-flex items-center gap-1 rounded border border-red-200 bg-white px-2 py-1 text-[11px] font-medium text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-40"
+                            >
+                              <Trash2 className="h-3 w-3" aria-hidden="true" />
+                              <span>Supprimer</span>
+                            </button>
+                          </div>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -863,9 +1044,9 @@ export default function PlansRoulementPage() {
           {/* Aperçu calendrier type */}
           <section className="space-y-2.5 border-t border-slate-200 pt-4">
             <h3 className="text-sm font-semibold text-slate-900">Aperçu calendrier type</h3>
-            <div className="overflow-x-auto rounded-lg border border-slate-200">
+            <div className="max-h-[420px] overflow-y-auto overflow-x-auto rounded-lg border border-slate-200">
               <table className="min-w-full divide-y divide-slate-200 text-xs">
-                <thead className="bg-slate-50">
+                <thead className="bg-slate-50 sticky top-0 z-10">
                   <tr>
                     <th
                       scope="col"
@@ -969,6 +1150,7 @@ export default function PlansRoulementPage() {
         confirmLabel="Supprimer"
         isLoading={isDeleting}
         error={deleteError}
+        blockedContext={blockedContext}
         onConfirm={handleConfirmDelete}
         onCancel={closeDeleteDialog}
       />

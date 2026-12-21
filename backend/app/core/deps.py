@@ -53,3 +53,15 @@ async def require_admin(current_user: User = Depends(get_current_user)) -> User:
     if current_user.role != UserRole.admin:
         raise AppError(403, "Accès réservé aux administrateurs", "ADMIN_REQUIRED")
     return current_user
+
+
+def assert_service_access(current_user: User, service_id: int) -> None:
+    """Vérifie que l'utilisateur a accès au service demandé."""
+    if current_user.role == UserRole.admin:
+        return
+    if current_user.service_id != service_id:
+        raise AppError(
+            403,
+            "Accès limité à votre service de rattachement",
+            "SERVICE_ACCESS_DENIED",
+        )

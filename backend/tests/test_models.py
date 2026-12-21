@@ -1,15 +1,20 @@
-"""Tests unitaires et d'intégration des modèles SQLAlchemy de base (Bloc 1.1)."""
+"""Tests unitaires et d'intégration des modèles SQLAlchemy (Étape B)."""
+from datetime import date
+
 import pytest
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
+    ROLE_TO_ACCES_PLANNING,
     AccesPlanning,
+    AffectationAgentPoste,
     Departement,
+    EquipePoste,
     Poste,
+    Service,
     ShiftType,
-    Site,
     Team,
     TypeAgent,
     User,
@@ -19,18 +24,18 @@ from app.models import (
 
 
 async def test_create_and_read_all_base_models(db_session: AsyncSession) -> None:
-    site = Site(
+    service = Service(
         code="PRON",
         nom="Prony Énergies",
         adresse="Route de Prony, Mont-Dore",
     )
-    db_session.add(site)
+    db_session.add(service)
     await db_session.flush()
 
     dept = Departement(
         code="EXP",
         nom="Exploitation",
-        site_id=site.id,
+        service_id=service.id,
         couleur="#1E88E5",
     )
     db_session.add(dept)
@@ -54,6 +59,7 @@ async def test_create_and_read_all_base_models(db_session: AsyncSession) -> None
         couleur="#FB8C00",
     )
     db_session.add(poste)
+    await db_session.flush()
 
     user = User(
         matricule="M0001",
@@ -63,10 +69,7 @@ async def test_create_and_read_all_base_models(db_session: AsyncSession) -> None
         role=UserRole.manager,
         statut=UserStatut.encadrant,
         type_agent=TypeAgent.enercal,
-        manager=True,
-        cadre=True,
-        acces_planning=AccesPlanning.ecriture_equipe,
-        site_id=site.id,
+        service_id=service.id,
         departement_id=dept.id,
         equipe_id=team.id,
     )
@@ -79,47 +82,60 @@ async def test_create_and_read_all_base_models(db_session: AsyncSession) -> None
         utilisable_dans_roulement=True,
     )
     db_session.add(shift_type)
+    await db_session.flush()
+
+    ep = EquipePoste(equipe_id=team.id, poste_id=poste.id)
+    aff = AffectationAgentPoste(
+        user_id=user.id,
+        poste_id=poste.id,
+        equipe_id=team.id,
+        date_debut=date(2026, 1, 1),
+        date_fin=date(2026, 12, 31),
+    )
+    db_session.add_all([ep, aff])
     await db_session.commit()
 
-    assert (await db_session.get(Site, site.id)).fuseau_horaire == "Pacific/Noumea"
+    assert (await db_session.get(Service, service.id)).fuseau_horaire == "Pacific/Noumea"
     assert (await db_session.get(Departement, dept.id)).nom == "Exploitation"
     assert (await db_session.get(Team, team.id)).effectif_cible == 6
     assert (await db_session.get(Poste, poste.id)).code == "CR"
     loaded_user = await db_session.get(User, user.id)
     assert loaded_user is not None
-    assert loaded_user.quotite == 100
-    assert loaded_user.contrat_heures == 2100
+    assert loaded_user.role == UserRole.manager
+    assert loaded_user.acces_planning == AccesPlanning.ecriture_equipe
     assert loaded_user.is_active is True
     assert loaded_user.is_local_account is False
     assert (await db_session.get(ShiftType, shift_type.id)).utilisable_dans_roulement is True
+    assert (await db_session.get(EquipePoste, ep.id)) is not None
+    assert (await db_session.get(AffectationAgentPoste, aff.id)) is not None
 
 
-async def test_unique_site_code(db_session: AsyncSession) -> None:
-    db_session.add(Site(code="S1", nom="Site 1"))
+async def test_unique_service_code(db_session: AsyncSession) -> None:
+    db_session.add(Service(code="S1", nom="Service 1"))
     await db_session.flush()
 
-    db_session.add(Site(code="S1", nom="Site 1 bis"))
+    db_session.add(Service(code="S1", nom="Service 1 bis"))
     with pytest.raises(IntegrityError):
         await db_session.flush()
     await db_session.rollback()
 
 
-async def test_unique_departement_site_code_and_cross_site_allowed(
+async def test_unique_departement_service_code_and_cross_service_allowed(
     db_session: AsyncSession,
 ) -> None:
-    s1 = Site(code="S1", nom="Site 1")
-    s2 = Site(code="S2", nom="Site 2")
+    s1 = Service(code="S1", nom="Service 1")
+    s2 = Service(code="S2", nom="Service 2")
     db_session.add_all([s1, s2])
     await db_session.flush()
 
-    # Même code autorisé sur deux sites différents
-    d1 = Departement(code="EXP", nom="Exploitation S1", site_id=s1.id)
-    d2 = Departement(code="EXP", nom="Exploitation S2", site_id=s2.id)
+    # Même code autorisé sur deux services différents
+    d1 = Departement(code="EXP", nom="Exploitation S1", service_id=s1.id)
+    d2 = Departement(code="EXP", nom="Exploitation S2", service_id=s2.id)
     db_session.add_all([d1, d2])
     await db_session.flush()
 
-    # Doublon sur le même site refusé
-    db_session.add(Departement(code="EXP", nom="Exploitation S1 dup", site_id=s1.id))
+    # Doublon sur le même service refusé
+    db_session.add(Departement(code="EXP", nom="Exploitation S1 dup", service_id=s1.id))
     with pytest.raises(IntegrityError):
         await db_session.flush()
     await db_session.rollback()
@@ -128,12 +144,12 @@ async def test_unique_departement_site_code_and_cross_site_allowed(
 async def test_unique_team_departement_code_and_cross_dept_allowed(
     db_session: AsyncSession,
 ) -> None:
-    s = Site(code="S1", nom="Site 1")
+    s = Service(code="S1", nom="Service 1")
     db_session.add(s)
     await db_session.flush()
 
-    d1 = Departement(code="D1", nom="Dept 1", site_id=s.id)
-    d2 = Departement(code="D2", nom="Dept 2", site_id=s.id)
+    d1 = Departement(code="D1", nom="Dept 1", service_id=s.id)
+    d2 = Departement(code="D2", nom="Dept 2", service_id=s.id)
     db_session.add_all([d1, d2])
     await db_session.flush()
 
@@ -196,42 +212,77 @@ async def test_unique_shift_type_code(db_session: AsyncSession) -> None:
     await db_session.rollback()
 
 
-async def test_invalid_departement_site_fk(db_session: AsyncSession) -> None:
-    db_session.add(Departement(code="ORPHAN", nom="Orphelin", site_id=999999))
+async def test_invalid_departement_service_fk(db_session: AsyncSession) -> None:
+    db_session.add(Departement(code="ORPHAN", nom="Orphelin", service_id=999999))
     with pytest.raises(IntegrityError):
         await db_session.flush()
     await db_session.rollback()
 
 
-@pytest.mark.parametrize("quotite", [0, 101])
-async def test_user_quotite_check_constraint(
-    db_session: AsyncSession, quotite: int
+async def test_affectation_agent_poste_date_range_check(
+    db_session: AsyncSession,
 ) -> None:
-    db_session.add(User(matricule=f"MQ{quotite}", nom="Q", prenom="T", quotite=quotite))
+    s = Service(code="SAFF", nom="Service Aff")
+    db_session.add(s)
+    await db_session.flush()
+    d = Departement(code="DAFF", nom="Dept Aff", service_id=s.id)
+    db_session.add(d)
+    await db_session.flush()
+    t = Team(code="TAFF", nom="Team Aff", departement_id=d.id)
+    p = Poste(code="PAFF", nom="Poste Aff")
+    u = User(matricule="UAFF", nom="Aff", prenom="Test")
+    db_session.add_all([t, p, u])
+    await db_session.flush()
+
+    db_session.add(
+        AffectationAgentPoste(
+            user_id=u.id,
+            poste_id=p.id,
+            equipe_id=t.id,
+            date_debut=date(2026, 6, 10),
+            date_fin=date(2026, 6, 1),
+        )
+    )
     with pytest.raises(IntegrityError):
         await db_session.flush()
     await db_session.rollback()
 
 
-async def test_user_contrat_heures_check_constraint(db_session: AsyncSession) -> None:
-    db_session.add(User(matricule="MC0", nom="C", prenom="T", contrat_heures=0))
-    with pytest.raises(IntegrityError):
-        await db_session.flush()
-    await db_session.rollback()
+def test_role_to_acces_planning_and_removed_legacy_attributes() -> None:
+    assert ROLE_TO_ACCES_PLANNING == {
+        UserRole.admin: AccesPlanning.ecriture_tout,
+        UserRole.cadre: AccesPlanning.ecriture_service,
+        UserRole.manager: AccesPlanning.ecriture_equipe,
+        UserRole.agent: AccesPlanning.lecture_seul,
+    }
+    for role, expected_acces in ROLE_TO_ACCES_PLANNING.items():
+        u = User(matricule=f"R_{role.value}", nom="N", prenom="P", role=role)
+        assert u.acces_planning == expected_acces
 
-
-def test_removed_legacy_attributes_absent() -> None:
-    assert not hasattr(User, "n_chambre")
-    assert not hasattr(User, "arret_navette")
+    for legacy_attr in (
+        "n_chambre",
+        "arret_navette",
+        "manager",
+        "cadre",
+        "eligible_derogation_60h",
+        "quotite",
+        "contrat_heures",
+        "is_cadre_astreinte",
+        "is_chef_centrale",
+        "is_delegataire_chef",
+        "is_top5",
+        "site_id",
+    ):
+        assert not hasattr(User, legacy_attr), f"Unexpected legacy attribute: {legacy_attr}"
     assert not hasattr(Poste, "equipe_id")
 
 
 async def test_circular_team_manager_and_user_equipe(db_session: AsyncSession) -> None:
-    site = Site(code="CIRC", nom="Site Circulaire")
-    db_session.add(site)
+    service = Service(code="CIRC", nom="Service Circulaire")
+    db_session.add(service)
     await db_session.flush()
 
-    dept = Departement(code="EXP", nom="Exploitation", site_id=site.id)
+    dept = Departement(code="EXP", nom="Exploitation", service_id=service.id)
     db_session.add(dept)
     await db_session.flush()
 
@@ -244,8 +295,7 @@ async def test_circular_team_manager_and_user_equipe(db_session: AsyncSession) -
         nom="Chef",
         prenom="Equipe",
         role=UserRole.manager,
-        manager=True,
-        site_id=site.id,
+        service_id=service.id,
         departement_id=dept.id,
         equipe_id=team.id,
     )

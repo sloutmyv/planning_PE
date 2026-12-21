@@ -1,0 +1,312 @@
+"""Endpoints CRUD d'administration pour les Services."""
+from fastapi import APIRouter, Depends, Query, Response, status
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.database import get_db
+from app.core.deps import require_admin
+from app.core.exceptions import AppError
+from app.models.departement import Departement
+from app.models.plan_roulement import PlanRoulement
+from app.models.plan_roulement_journalier import PlanRoulementJournalier
+from app.models.service import Service
+from app.models.user import User
+from app.schemas.common import PaginatedResponse, build_paginated
+from app.schemas.service import (
+    ServiceCreate,
+    ServiceDetachLinksRequest,
+    ServiceOut,
+    ServiceUpdate,
+)
+from app.services.deletion_guard import build_link_group, raise_conflict_in_use
+
+router = APIRouter(
+    prefix="/services",
+    tags=["admin-services"],
+    dependencies=[Depends(require_admin)],
+)
+
+
+async def _get_service_or_404(
+    db: AsyncSession, service_id: int, field: str = "service_id"
+) -> Service:
+    result = await db.execute(select(Service).where(Service.id == service_id))
+    service = result.scalar_one_or_none()
+    if service is None:
+        raise AppError(404, "Service introuvable", "NOT_FOUND", field=field)
+    return service
+
+
+@router.get("", response_model=PaginatedResponse[ServiceOut])
+async def list_services(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=200),
+    search: str | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+) -> PaginatedResponse[ServiceOut]:
+    """Liste paginée des services avec recherche optionnelle sur code ou nom."""
+    filters = []
+    if search is not None and search.strip():
+        pattern = f"%{search.strip()}%"
+        filters.append(or_(Service.code.ilike(pattern), Service.nom.ilike(pattern)))
+
+    count_stmt = select(func.count(Service.id))
+    items_stmt = select(Service)
+    if filters:
+        count_stmt = count_stmt.where(*filters)
+        items_stmt = items_stmt.where(*filters)
+
+    total = int((await db.execute(count_stmt)).scalar_one())
+    items_stmt = (
+        items_stmt.order_by(Service.nom, Service.id)
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    )
+    rows = (await db.execute(items_stmt)).scalars().all()
+    return build_paginated(
+        items=[ServiceOut.model_validate(row) for row in rows],
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/{service_id}", response_model=ServiceOut)
+async def get_service(
+    service_id: int,
+    db: AsyncSession = Depends(get_db),
+) -> ServiceOut:
+    """Retourne le détail d'un service par son identifiant."""
+    service = await _get_service_or_404(db, service_id)
+    return ServiceOut.model_validate(service)
+
+
+@router.post("", response_model=ServiceOut, status_code=status.HTTP_201_CREATED)
+async def create_service(
+    payload: ServiceCreate,
+    db: AsyncSession = Depends(get_db),
+) -> ServiceOut:
+    """Crée un nouveau service."""
+    service = Service(**payload.model_dump())
+    db.add(service)
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise AppError(
+            409,
+            "Un service avec ce code existe déjà",
+            "CONFLICT_DUPLICATE",
+            field="code",
+        ) from exc
+    await db.refresh(service)
+    return ServiceOut.model_validate(service)
+
+
+@router.put("/{service_id}", response_model=ServiceOut)
+async def update_service(
+    service_id: int,
+    payload: ServiceUpdate,
+    db: AsyncSession = Depends(get_db),
+) -> ServiceOut:
+    """Met à jour un service existant."""
+    service = await _get_service_or_404(db, service_id)
+    updates = payload.model_dump(exclude_unset=True)
+    for field_name, value in updates.items():
+        setattr(service, field_name, value)
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise AppError(
+            409,
+            "Un service avec ce code existe déjà",
+            "CONFLICT_DUPLICATE",
+            field="code",
+        ) from exc
+    await db.refresh(service)
+    return ServiceOut.model_validate(service)
+
+
+@router.delete("/{service_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_service(
+    service_id: int,
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """Supprime un service s'il n'est référencé par aucun enregistrement."""
+    service = await _get_service_or_404(db, service_id)
+
+    dept_count = int(
+        (
+            await db.execute(
+                select(func.count(Departement.id)).where(
+                    Departement.service_id == service_id
+                )
+            )
+        ).scalar_one()
+    )
+    dept_rows = [
+        (row.id, f"{row.code} — {row.nom}")
+        for row in (
+            await db.execute(
+                select(Departement.id, Departement.code, Departement.nom)
+                .where(Departement.service_id == service_id)
+                .order_by(Departement.nom, Departement.id)
+                .limit(10)
+            )
+        ).all()
+    ]
+
+    user_count = int(
+        (
+            await db.execute(
+                select(func.count(User.id)).where(User.service_id == service_id)
+            )
+        ).scalar_one()
+    )
+    user_rows = [
+        (row.id, f"{row.matricule} — {row.prenom} {row.nom}")
+        for row in (
+            await db.execute(
+                select(User.id, User.matricule, User.prenom, User.nom)
+                .where(User.service_id == service_id)
+                .order_by(User.nom, User.prenom, User.id)
+                .limit(10)
+            )
+        ).all()
+    ]
+
+    pj_count = int(
+        (
+            await db.execute(
+                select(func.count(PlanRoulementJournalier.id)).where(
+                    PlanRoulementJournalier.service_id == service_id
+                )
+            )
+        ).scalar_one()
+    )
+    pj_rows = [
+        (row.id, row.nom)
+        for row in (
+            await db.execute(
+                select(PlanRoulementJournalier.id, PlanRoulementJournalier.nom)
+                .where(PlanRoulementJournalier.service_id == service_id)
+                .order_by(PlanRoulementJournalier.nom, PlanRoulementJournalier.id)
+                .limit(10)
+            )
+        ).all()
+    ]
+
+    pr_count = int(
+        (
+            await db.execute(
+                select(func.count(PlanRoulement.id)).where(
+                    PlanRoulement.service_id == service_id
+                )
+            )
+        ).scalar_one()
+    )
+    pr_rows = [
+        (row.id, row.nom)
+        for row in (
+            await db.execute(
+                select(PlanRoulement.id, PlanRoulement.nom)
+                .where(PlanRoulement.service_id == service_id)
+                .order_by(PlanRoulement.nom, PlanRoulement.id)
+                .limit(10)
+            )
+        ).all()
+    ]
+
+    raise_conflict_in_use(
+        entity="service",
+        entity_id=service_id,
+        field="service_id",
+        can_close=False,
+        links=[
+            build_link_group("departements", "Départements", dept_rows, dept_count),
+            build_link_group("users", "Agents", user_rows, user_count),
+            build_link_group(
+                "plans_journalier", "Plans journaliers", pj_rows, pj_count
+            ),
+            build_link_group(
+                "plans_roulement", "Plans de roulement", pr_rows, pr_count
+            ),
+        ],
+        detail="Impossible de supprimer ce service car il est référencé par d'autres enregistrements",
+    )
+
+    await db.delete(service)
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise AppError(
+            409,
+            "Impossible de supprimer ce service car il est référencé par d'autres enregistrements",
+            "CONFLICT_IN_USE",
+            field="service_id",
+        ) from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/{service_id}/detach-links")
+async def detach_service_links(
+    service_id: int,
+    payload: ServiceDetachLinksRequest,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, dict[str, int]]:
+    """Réaffecte toutes les entités liées à un service vers un autre service cible."""
+    await _get_service_or_404(db, service_id)
+    if payload.target_service_id == service_id:
+        raise AppError(
+            422,
+            "Le service cible doit être différent du service source",
+            "VALIDATION_ERROR",
+            field="target_service_id",
+        )
+    await _get_service_or_404(
+        db, payload.target_service_id, field="target_service_id"
+    )
+
+    dept_res = await db.execute(
+        update(Departement)
+        .where(Departement.service_id == service_id)
+        .values(service_id=payload.target_service_id)
+    )
+    user_res = await db.execute(
+        update(User)
+        .where(User.service_id == service_id)
+        .values(service_id=payload.target_service_id)
+    )
+    pj_res = await db.execute(
+        update(PlanRoulementJournalier)
+        .where(PlanRoulementJournalier.service_id == service_id)
+        .values(service_id=payload.target_service_id)
+    )
+    pr_res = await db.execute(
+        update(PlanRoulement)
+        .where(PlanRoulement.service_id == service_id)
+        .values(service_id=payload.target_service_id)
+    )
+
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise AppError(
+            409,
+            "Impossible de transférer les liaisons : un code ou nom identique existe déjà dans le service cible",
+            "CONFLICT_DUPLICATE",
+            field="target_service_id",
+        ) from exc
+
+    return {
+        "moved": {
+            "departements": int(dept_res.rowcount or 0),
+            "users": int(user_res.rowcount or 0),
+            "plans_journalier": int(pj_res.rowcount or 0),
+            "plans_roulement": int(pr_res.rowcount or 0),
+        }
+    }

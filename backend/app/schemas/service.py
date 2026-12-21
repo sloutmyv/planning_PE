@@ -1,4 +1,4 @@
-"""Schémas Pydantic pour la ressource Site."""
+"""Schémas Pydantic pour la ressource Service."""
 from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -27,7 +27,7 @@ def _validate_timezone(value: str) -> str:
     return stripped
 
 
-class SiteBase(BaseModel):
+class ServiceBase(BaseModel):
     code: str = Field(..., max_length=10)
     nom: str = Field(..., max_length=100)
     fuseau_horaire: str = Field(default="Pacific/Noumea", max_length=64)
@@ -54,11 +54,11 @@ class SiteBase(BaseModel):
         return normalize_optional_str(value)
 
 
-class SiteCreate(SiteBase):
+class ServiceCreate(ServiceBase):
     pass
 
 
-class SiteUpdate(BaseModel):
+class ServiceUpdate(BaseModel):
     code: str | None = Field(default=None, max_length=10)
     nom: str | None = Field(default=None, max_length=100)
     fuseau_horaire: str | None = Field(default=None, max_length=64)
@@ -91,14 +91,14 @@ class SiteUpdate(BaseModel):
         return normalize_optional_str(value)
 
     @model_validator(mode="after")
-    def reject_null_required_fields(self) -> "SiteUpdate":
+    def reject_null_required_fields(self) -> "ServiceUpdate":
         for field_name in ("code", "nom", "fuseau_horaire"):
             if field_name in self.model_fields_set and getattr(self, field_name) is None:
                 raise ValueError(f"Le champ '{field_name}' ne peut pas être nul")
         return self
 
 
-class SiteOut(BaseModel):
+class ServiceOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
@@ -108,3 +108,7 @@ class SiteOut(BaseModel):
     adresse: str | None = None
     created_at: datetime
     updated_at: datetime
+
+
+class ServiceDetachLinksRequest(BaseModel):
+    target_service_id: int

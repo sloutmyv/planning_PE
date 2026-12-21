@@ -7,8 +7,8 @@ import { AuthProvider } from "../context/AuthContext";
 import type {
   PaginatedResponse,
   PlanJournalier,
+  Service,
   ShiftType,
-  Site,
 } from "../lib/adminApi";
 import type { AuthUser, TokenResponse } from "../lib/api";
 
@@ -22,19 +22,10 @@ function makeAdminUser(): AuthUser {
     role: "admin",
     statut: "encadrant",
     type_agent: "enercal",
-    manager: true,
-    cadre: true,
-    acces_planning: "ecriture_globale",
+    acces_planning: "ecriture_tout",
     equipe_id: null,
     departement_id: null,
-    site_id: 1,
-    eligible_derogation_60h: false,
-    quotite: 100,
-    contrat_heures: 2100,
-    is_cadre_astreinte: false,
-    is_chef_centrale: false,
-    is_delegataire_chef: false,
-    is_top5: false,
+    service_id: 1,
   };
 }
 
@@ -64,7 +55,7 @@ function renderWithRouter(initialEntry: string) {
   );
 }
 
-describe("Planning PE — CRUD Types horaire et Plans journalier (Bloc 2.4)", () => {
+describe("Planning PE — CRUD Types horaire et Plans journalier", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -158,7 +149,7 @@ describe("Planning PE — CRUD Types horaire et Plans journalier (Bloc 2.4)", ()
   });
 
   it("ouvre la modal « Nouveau plan journalier » avec défauts 07:00/19:00, filtre les types roulement et accepte un quart de nuit 19:00 → 07:00", async () => {
-    const sites: Site[] = [
+    const services: Service[] = [
       {
         id: 1,
         code: "NOU",
@@ -202,8 +193,8 @@ describe("Planning PE — CRUD Types horaire et Plans journalier (Bloc 2.4)", ()
       type_horaire_utilisable_dans_roulement: true,
       heure_debut: "19:00:00",
       heure_fin: "07:00:00",
-      site_id: 1,
-      site_nom: "Centrale Nouméa",
+      service_id: 1,
+      service_nom: "Centrale Nouméa",
       created_at: "2026-01-02T00:00:00Z",
       updated_at: "2026-01-02T00:00:00Z",
     };
@@ -218,10 +209,10 @@ describe("Planning PE — CRUD Types horaire et Plans journalier (Bloc 2.4)", ()
         return jsonResponse(makeTokenResponse(), 200);
       }
 
-      if (url.startsWith("/api/v1/admin/sites") && method === "GET") {
-        const response: PaginatedResponse<Site> = {
-          items: sites,
-          total: sites.length,
+      if (url.startsWith("/api/v1/admin/services") && method === "GET") {
+        const response: PaginatedResponse<Service> = {
+          items: services,
+          total: services.length,
           page: 1,
           page_size: 200,
           pages: 1,
@@ -279,10 +270,8 @@ describe("Planning PE — CRUD Types horaire et Plans journalier (Bloc 2.4)", ()
     expect(debutInput.value).toBe("07:00");
     expect(finInput.value).toBe("19:00");
 
-    // Avant filtrage, CP est présent dans le select
     expect(within(dialog).getByRole("option", { name: /CP — Congé payé/i })).toBeInTheDocument();
 
-    // Cocher « Uniquement utilisables en roulement » filtre CP
     await user.click(within(dialog).getByLabelText(/Uniquement utilisables en roulement/i));
     expect(
       within(dialog).queryByRole("option", { name: /CP — Congé payé/i }),
@@ -290,7 +279,7 @@ describe("Planning PE — CRUD Types horaire et Plans journalier (Bloc 2.4)", ()
     expect(within(dialog).getByRole("option", { name: /QN — Quart de nuit/i })).toBeInTheDocument();
 
     await user.type(within(dialog).getByLabelText(/^Nom/i), "Quart Nuit 12h");
-    await user.selectOptions(within(dialog).getByLabelText(/^Site/i), "1");
+    await user.selectOptions(within(dialog).getByLabelText(/^Service/i), "1");
     await user.selectOptions(within(dialog).getByLabelText(/^Type horaire/i), "10");
     fireEvent.change(debutInput, { target: { value: "19:00" } });
     fireEvent.change(finInput, { target: { value: "07:00" } });
@@ -314,7 +303,7 @@ describe("Planning PE — CRUD Types horaire et Plans journalier (Bloc 2.4)", ()
             type_horaire_id: 10,
             heure_debut: "19:00",
             heure_fin: "07:00",
-            site_id: 1,
+            service_id: 1,
           }),
         }),
       );

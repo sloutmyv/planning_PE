@@ -17,7 +17,8 @@ import EquipesPage from "./pages/admin/EquipesPage";
 import PlansJournalierPage from "./pages/admin/PlansJournalierPage";
 import PlansRoulementPage from "./pages/admin/PlansRoulementPage";
 import PostesPage from "./pages/admin/PostesPage";
-import SitesPage from "./pages/admin/SitesPage";
+import ServicesPage from "./pages/admin/ServicesPage";
+import SetupGuidePage from "./pages/admin/SetupGuidePage";
 import TypesHorairePage from "./pages/admin/TypesHorairePage";
 import ForbiddenPage from "./pages/ForbiddenPage";
 import LoginPage from "./pages/LoginPage";
@@ -116,7 +117,8 @@ export function AppRoutes() {
         }
       >
         <Route index element={<AdminDashboardPage />} />
-        <Route path="sites" element={<SitesPage />} />
+        <Route path="parcours" element={<SetupGuidePage />} />
+        <Route path="services" element={<ServicesPage />} />
         <Route path="departements" element={<DepartementsPage />} />
         <Route path="equipes" element={<EquipesPage />} />
         <Route path="postes" element={<PostesPage />} />

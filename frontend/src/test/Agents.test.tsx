@@ -8,7 +8,7 @@ import type {
   Agent,
   Departement,
   PaginatedResponse,
-  Site,
+  Service,
   Team,
 } from "../lib/adminApi";
 import type { AuthUser, TokenResponse } from "../lib/api";
@@ -23,19 +23,10 @@ function makeAdminUser(): AuthUser {
     role: "admin",
     statut: "encadrant",
     type_agent: "enercal",
-    manager: true,
-    cadre: true,
     acces_planning: "ecriture_tout",
     equipe_id: null,
     departement_id: null,
-    site_id: 1,
-    eligible_derogation_60h: false,
-    quotite: 100,
-    contrat_heures: 2100,
-    is_cadre_astreinte: false,
-    is_chef_centrale: false,
-    is_delegataire_chef: false,
-    is_top5: false,
+    service_id: 1,
   };
 }
 
@@ -72,22 +63,13 @@ const ACTIVE_AGENT: Agent = {
   prenom: "Jean",
   email: "j.dupont@planning-pe.local",
   telephone: "+687 24 10 00",
-  role: "user",
+  role: "agent",
   statut: "executant",
   type_agent: "enercal",
-  manager: false,
-  cadre: false,
   acces_planning: "lecture_seul",
-  eligible_derogation_60h: true,
-  quotite: 100,
-  contrat_heures: 2100,
-  is_cadre_astreinte: false,
-  is_chef_centrale: false,
-  is_delegataire_chef: false,
-  is_top5: false,
   date_depart: null,
-  site_id: 1,
-  site_nom: "Centrale Nouméa",
+  service_id: 1,
+  service_nom: "Centrale Nouméa",
   departement_id: 10,
   departement_nom: "Production",
   equipe_id: 20,
@@ -105,11 +87,10 @@ const DEPARTED_AGENT: Agent = {
   nom: "Ancien",
   prenom: "Marc",
   email: "m.ancien@planning-pe.local",
-  eligible_derogation_60h: false,
   date_depart: "2025-11-30",
 };
 
-function makeEmptySitesResponse(): PaginatedResponse<Site> {
+function makeEmptyServicesResponse(): PaginatedResponse<Service> {
   return { items: [], total: 0, page: 1, page_size: 200, pages: 1 };
 }
 
@@ -121,7 +102,7 @@ function makeEmptyEquipesResponse(): PaginatedResponse<Team> {
   return { items: [], total: 0, page: 1, page_size: 200, pages: 1 };
 }
 
-describe("Planning PE — CRUD Agents (Bloc 2.3)", () => {
+describe("Planning PE — CRUD Agents simplifié", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -137,8 +118,8 @@ describe("Planning PE — CRUD Agents (Bloc 2.3)", () => {
         return jsonResponse(makeTokenResponse(), 200);
       }
 
-      if (url.startsWith("/api/v1/admin/sites") && method === "GET") {
-        return jsonResponse(makeEmptySitesResponse(), 200);
+      if (url.startsWith("/api/v1/admin/services") && method === "GET") {
+        return jsonResponse(makeEmptyServicesResponse(), 200);
       }
 
       if (url.startsWith("/api/v1/admin/departements") && method === "GET") {
@@ -185,7 +166,7 @@ describe("Planning PE — CRUD Agents (Bloc 2.3)", () => {
     });
   });
 
-  it("crée un agent avec les flags is_top5 et eligible_derogation_60h", async () => {
+  it("affiche la portée service pour le rôle cadre et ne contient plus les champs quotite / TOP 5", async () => {
     const createdAgent: Agent = {
       id: 42,
       matricule: "AG042",
@@ -193,22 +174,13 @@ describe("Planning PE — CRUD Agents (Bloc 2.3)", () => {
       prenom: "Sophie",
       email: "s.durand@planning-pe.local",
       telephone: null,
-      role: "user",
-      statut: "executant",
+      role: "cadre",
+      statut: "encadrant",
       type_agent: "enercal",
-      manager: false,
-      cadre: false,
-      acces_planning: "lecture_seul",
-      eligible_derogation_60h: true,
-      quotite: 100,
-      contrat_heures: 2100,
-      is_cadre_astreinte: false,
-      is_chef_centrale: false,
-      is_delegataire_chef: false,
-      is_top5: true,
+      acces_planning: "ecriture_service",
       date_depart: null,
-      site_id: null,
-      site_nom: null,
+      service_id: null,
+      service_nom: null,
       departement_id: null,
       departement_nom: null,
       equipe_id: null,
@@ -229,8 +201,8 @@ describe("Planning PE — CRUD Agents (Bloc 2.3)", () => {
         return jsonResponse(makeTokenResponse(), 200);
       }
 
-      if (url.startsWith("/api/v1/admin/sites") && method === "GET") {
-        return jsonResponse(makeEmptySitesResponse(), 200);
+      if (url.startsWith("/api/v1/admin/services") && method === "GET") {
+        return jsonResponse(makeEmptyServicesResponse(), 200);
       }
 
       if (url.startsWith("/api/v1/admin/departements") && method === "GET") {
@@ -270,20 +242,26 @@ describe("Planning PE — CRUD Agents (Bloc 2.3)", () => {
     await user.click(screen.getByRole("button", { name: /Nouvel agent/i }));
 
     const dialog = await screen.findByRole("dialog", { name: /Nouvel agent/i });
+
+    expect(within(dialog).queryByLabelText(/Quotité/i)).not.toBeInTheDocument();
+    expect(within(dialog).queryByLabelText(/TOP 5/i)).not.toBeInTheDocument();
+    expect(within(dialog).queryByLabelText(/Éligible dérogation 60h/i)).not.toBeInTheDocument();
+
     await user.type(within(dialog).getByLabelText(/Matricule/i), "AG042");
     await user.type(within(dialog).getByLabelText(/^Nom/i), "Durand");
     await user.type(within(dialog).getByLabelText(/^Prénom/i), "Sophie");
     await user.type(within(dialog).getByLabelText(/^Email$/i), "s.durand@planning-pe.local");
+    await user.selectOptions(within(dialog).getByLabelText(/^Rôle$/i), "cadre");
+    await user.selectOptions(within(dialog).getByLabelText(/^Statut$/i), "encadrant");
 
-    expect(within(dialog).getByText("= 35h00")).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/Modification des plannings de tout son service/i),
+    ).toBeInTheDocument();
 
-    await user.click(within(dialog).getByLabelText(/Éligible dérogation 60h/i));
-    await user.click(within(dialog).getByLabelText(/TOP 5/i));
     await user.click(within(dialog).getByRole("button", { name: "Créer" }));
 
     expect(await screen.findByText("Durand Sophie")).toBeInTheDocument();
-    expect(screen.getByText("60h")).toBeInTheDocument();
-    expect(screen.getByText("TOP 5")).toBeInTheDocument();
+    expect(screen.getByText("Écriture service")).toBeInTheDocument();
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
@@ -297,21 +275,11 @@ describe("Planning PE — CRUD Agents (Bloc 2.3)", () => {
             prenom: "Sophie",
             email: "s.durand@planning-pe.local",
             telephone: null,
-            role: "user",
-            statut: "executant",
+            role: "cadre",
+            statut: "encadrant",
             type_agent: "enercal",
-            manager: false,
-            cadre: false,
-            acces_planning: "lecture_seul",
-            eligible_derogation_60h: true,
-            quotite: 100,
-            contrat_heures: 2100,
-            is_cadre_astreinte: false,
-            is_chef_centrale: false,
-            is_delegataire_chef: false,
-            is_top5: true,
             date_depart: null,
-            site_id: null,
+            service_id: null,
             departement_id: null,
             equipe_id: null,
             is_active: true,

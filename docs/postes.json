@@ -1,0 +1,204 @@
+{
+  "version": 1,
+  "description": "Référentiel des postes (import initial)",
+  "postes": [
+    {
+      "nom": "Cadre",
+      "description": "Cadre",
+      "couleur": null,
+      "date_cloture": null
+    },
+    {
+      "nom": "Responsable chimie",
+      "description": null,
+      "couleur": null,
+      "date_cloture": null
+    },
+    {
+      "nom": "Préparateur méca",
+      "description": null,
+      "couleur": null,
+      "date_cloture": null
+    },
+    {
+      "nom": "Agent EIA 4/4",
+      "description": "Agent EIA 4/4",
+      "couleur": null,
+      "date_cloture": null
+    },
+    {
+      "nom": "Technicien EIA",
+      "description": "Technicien EIA",
+      "couleur": null,
+      "date_cloture": null
+    },
+    {
+      "nom": "Rondier",
+      "description": null,
+      "couleur": null,
+      "date_cloture": null
+    },
+    {
+      "nom": "Adjoint chef secteur logistique",
+      "description": null,
+      "couleur": null,
+      "date_cloture": null
+    },
+    {
+      "nom": "Mécanicien",
+      "description": null,
+      "couleur": null,
+      "date_cloture": null
+    },
+    {
+      "nom": "Technicien de maintenance",
+      "description": null,
+      "couleur": null,
+      "date_cloture": null
+    },
+    {
+      "nom": "Agent MECA 4/4",
+      "description": "Agent MECA 4/4",
+      "couleur": null,
+      "date_cloture": null
+    },
+    {
+      "nom": "Chef de bloc/Rondier/Chimiste",
+      "description": null,
+      "couleur": null,
+      "date_cloture": null
+    },
+    {
+      "nom": "Electricien",
+      "description": null,
+      "couleur": null,
+      "date_cloture": null
+    },
+    {
+      "nom": "Technicien fiabiliste",
+      "description": null,
+      "couleur": null,
+      "date_cloture": null
+    },
+    {
+      "nom": "Préparateur elec",
+      "description": null,
+      "couleur": null,
+      "date_cloture": null
+    },
+    {
+      "nom": "Agent EIA 4/3 L/J",
+      "description": "Agent EIA 4/3 du Lundi au Jeudi",
+      "couleur": null,
+      "date_cloture": null
+    },
+    {
+      "nom": "Chef de bloc",
+      "description": null,
+      "couleur": null,
+      "date_cloture": null
+    },
+    {
+      "nom": "Agent de maintenance",
+      "description": null,
+      "couleur": null,
+      "date_cloture": null
+    },
+    {
+      "nom": "Secrétaire CDD",
+      "description": null,
+      "couleur": null,
+      "date_cloture": null
+    },
+    {
+      "nom": "Agent de Maîtrise EIA",
+      "description": "Agent de Maîtrise EIA",
+      "couleur": null,
+      "date_cloture": null
+    },
+    {
+      "nom": "Chef de quart",
+      "description": null,
+      "couleur": null,
+      "date_cloture": null
+    },
+    {
+      "nom": "Chef secteur logistique",
+      "description": null,
+      "couleur": null,
+      "date_cloture": null
+    },
+    {
+      "nom": "Agent EIA 4/3 M/V",
+      "description": "Agent EIA 4/3 du Mardi au Vendredi",
+      "couleur": null,
+      "date_cloture": null
+    },
+    {
+      "nom": "Magasinier",
+      "description": null,
+      "couleur": null,
+      "date_cloture": null
+    },
+    {
+      "nom": "Magasinière",
+      "description": null,
+      "couleur": null,
+      "date_cloture": null
+    },
+    {
+      "nom": "Agent de Maîtrise MECA",
+      "description": "Agent de Maîtrise MECA",
+      "couleur": null,
+      "date_cloture": null
+    },
+    {
+      "nom": "Agent MECA 4/3 L/J",
+      "description": "Agent MECA 4/3 du Lundi au Jeudi",
+      "couleur": null,
+      "date_cloture": null
+    },
+    {
+      "nom": "Assistante principale",
+      "description": null,
+      "couleur": null,
+      "date_cloture": null
+    },
+    {
+      "nom": "Technicien MECA",
+      "description": "Technicien MECA",
+      "couleur": null,
+      "date_cloture": null
+    },
+    {
+      "nom": "Prestataire",
+      "description": null,
+      "couleur": null,
+      "date_cloture": null
+    },
+    {
+      "nom": "Cadre sans astreinte",
+      "description": "Cadre sans astreinte",
+      "couleur": null,
+      "date_cloture": null
+    },
+    {
+      "nom": "Agent MECA 4/3 M/V",
+      "description": "Agent MECA 4/3 du Mardi au Vendredi",
+      "couleur": null,
+      "date_cloture": null
+    },
+    {
+      "nom": "Chimiste",
+      "description": null,
+      "couleur": null,
+      "date_cloture": null
+    },
+    {
+      "nom": "Assistant chef de quart",
+      "description": null,
+      "couleur": null,
+      "date_cloture": null
+    }
+  ]
+}

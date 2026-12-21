@@ -5,11 +5,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppRoutes } from "../App";
 import { AuthProvider } from "../context/AuthContext";
 import type {
+  Agent,
   Departement,
   ManagerOption,
   PaginatedResponse,
   Poste,
   Team,
+  TeamComposition,
 } from "../lib/adminApi";
 import type { AuthUser, TokenResponse } from "../lib/api";
 
@@ -23,19 +25,10 @@ function makeAdminUser(): AuthUser {
     role: "admin",
     statut: "encadrant",
     type_agent: "enercal",
-    manager: true,
-    cadre: true,
-    acces_planning: "ecriture_globale",
+    acces_planning: "ecriture_tout",
     equipe_id: null,
     departement_id: null,
-    site_id: 1,
-    eligible_derogation_60h: false,
-    quotite: 100,
-    contrat_heures: 2100,
-    is_cadre_astreinte: false,
-    is_chef_centrale: false,
-    is_delegataire_chef: false,
-    is_top5: false,
+    service_id: 1,
   };
 }
 
@@ -65,7 +58,7 @@ function renderWithRouter(initialEntry: string) {
   );
 }
 
-describe("Planning PE — CRUD Équipes et Postes (Bloc 2.2)", () => {
+describe("Planning PE — Équipes, Composition et Postes", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -76,20 +69,9 @@ describe("Planning PE — CRUD Équipes et Postes (Bloc 2.2)", () => {
         id: 10,
         code: "PROD",
         nom: "Production",
-        site_id: 1,
-        site_nom: "Centrale Nouméa",
+        service_id: 1,
+        service_nom: "Centrale Nouméa",
         couleur: "#2563EB",
-        date_cloture: null,
-        created_at: "2026-01-01T00:00:00Z",
-        updated_at: "2026-01-01T00:00:00Z",
-      },
-      {
-        id: 11,
-        code: "MAINT",
-        nom: "Maintenance",
-        site_id: 1,
-        site_nom: "Centrale Nouméa",
-        couleur: "#16A34A",
         date_cloture: null,
         created_at: "2026-01-01T00:00:00Z",
         updated_at: "2026-01-01T00:00:00Z",
@@ -97,12 +79,7 @@ describe("Planning PE — CRUD Équipes et Postes (Bloc 2.2)", () => {
     ];
 
     const managers: ManagerOption[] = [
-      {
-        id: 5,
-        matricule: "MGR01",
-        nom: "Dupont",
-        prenom: "Jean",
-      },
+      { id: 5, matricule: "MGR01", nom: "Dupont", prenom: "Jean" },
     ];
 
     const createdTeam: Team = {
@@ -117,6 +94,8 @@ describe("Planning PE — CRUD Équipes et Postes (Bloc 2.2)", () => {
       manager_id: 5,
       manager_nom: "Jean Dupont",
       effectif_cible: 6,
+      postes_count: 2,
+      agents_count: 4,
       created_at: "2026-01-02T00:00:00Z",
       updated_at: "2026-01-02T00:00:00Z",
     };
@@ -147,6 +126,12 @@ describe("Planning PE — CRUD Équipes et Postes (Bloc 2.2)", () => {
       }
 
       if (url.startsWith("/api/v1/admin/equipes") && method === "GET") {
+        if (url.includes("page_size=200")) {
+          return jsonResponse(
+            { items: [], total: 0, page: 1, page_size: 200, pages: 1 },
+            200,
+          );
+        }
         teamListCalls += 1;
         const items = teamListCalls === 1 ? [] : [createdTeam];
         const response: PaginatedResponse<Team> = {
@@ -188,7 +173,7 @@ describe("Planning PE — CRUD Équipes et Postes (Bloc 2.2)", () => {
     await user.click(within(dialog).getByRole("button", { name: "Créer" }));
 
     expect(await screen.findByText("Équipe Quart A")).toBeInTheDocument();
-    expect(screen.getByText("#0EA5E9")).toBeInTheDocument();
+    expect(screen.getByText("2 poste(s) · 4 agent(s)")).toBeInTheDocument();
     expect(screen.getByText("Jean Dupont")).toBeInTheDocument();
 
     await waitFor(() => {
@@ -211,6 +196,290 @@ describe("Planning PE — CRUD Équipes et Postes (Bloc 2.2)", () => {
       );
       expect(teamListCalls).toBe(2);
     });
+  });
+
+  it("ouvre la modale Composition et affiche les postes, agents affectés et agents sans poste", async () => {
+    const team: Team = {
+      id: 21,
+      code: "EQ-A",
+      nom: "Équipe Quart A",
+      description: null,
+      departement_id: 10,
+      departement_nom: "Production",
+      couleur: "#0EA5E9",
+      date_cloture: null,
+      manager_id: null,
+      manager_nom: null,
+      effectif_cible: 6,
+      postes_count: 1,
+      agents_count: 1,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+
+    const composition: TeamComposition = {
+      team,
+      postes: [
+        {
+          id: 100,
+          poste_id: 30,
+          code: "CDE",
+          nom: "Chef de quart",
+          couleur: "#F97316",
+          agents: [
+            {
+              affectation_id: 500,
+              user_id: 2,
+              matricule: "AG001",
+              nom: "Dupont",
+              prenom: "Jean",
+              role: "manager",
+              date_debut: "2026-01-01",
+              date_fin: null,
+              active: true,
+            },
+          ],
+        },
+      ],
+      unassigned_agents: [
+        {
+          id: 3,
+          matricule: "AG002",
+          nom: "Leroy",
+          prenom: "Paul",
+          role: "agent",
+        },
+      ],
+    };
+
+    const postes: Poste[] = [
+      {
+        id: 30,
+        code: "CDE",
+        nom: "Chef de quart",
+        description: null,
+        couleur: "#F97316",
+        date_cloture: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: 31,
+        code: "OPR",
+        nom: "Opérateur",
+        description: null,
+        couleur: "#10B981",
+        date_cloture: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+
+    const agents: Agent[] = [
+      {
+        id: 2,
+        matricule: "AG001",
+        nom: "Dupont",
+        prenom: "Jean",
+        email: null,
+        telephone: null,
+        role: "manager",
+        statut: "maitrise",
+        type_agent: "enercal",
+        acces_planning: "ecriture_equipe",
+        date_depart: null,
+        service_id: 1,
+        service_nom: "Centrale Nouméa",
+        departement_id: 10,
+        departement_nom: "Production",
+        equipe_id: 21,
+        equipe_nom: "Équipe Quart A",
+        is_local_account: false,
+        is_active: true,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (url.endsWith("/api/v1/auth/refresh")) {
+        return jsonResponse(makeTokenResponse(), 200);
+      }
+      if (url.startsWith("/api/v1/admin/departements")) {
+        return jsonResponse(
+          {
+            items: [
+              {
+                id: 10,
+                code: "PROD",
+                nom: "Production",
+                service_id: 1,
+                service_nom: "Centrale Nouméa",
+                couleur: null,
+                date_cloture: null,
+                created_at: "2026-01-01T00:00:00Z",
+                updated_at: "2026-01-01T00:00:00Z",
+              },
+            ],
+            total: 1,
+            page: 1,
+            page_size: 200,
+            pages: 1,
+          },
+          200,
+        );
+      }
+      if (url.endsWith("/api/v1/admin/equipes/managers")) {
+        return jsonResponse([], 200);
+      }
+      if (url.endsWith("/api/v1/admin/equipes/21/composition") && method === "GET") {
+        return jsonResponse(composition, 200);
+      }
+      if (url.startsWith("/api/v1/admin/postes")) {
+        return jsonResponse(
+          { items: postes, total: postes.length, page: 1, page_size: 200, pages: 1 },
+          200,
+        );
+      }
+      if (url.startsWith("/api/v1/admin/agents")) {
+        return jsonResponse(
+          { items: agents, total: agents.length, page: 1, page_size: 200, pages: 1 },
+          200,
+        );
+      }
+      if (url.startsWith("/api/v1/admin/equipes") && method === "GET") {
+        return jsonResponse(
+          { items: [team], total: 1, page: 1, page_size: 20, pages: 1 },
+          200,
+        );
+      }
+      return jsonResponse({ detail: `Unexpected URL: ${method} ${url}` }, 500);
+    });
+
+    const user = userEvent.setup();
+    renderWithRouter("/admin/equipes");
+
+    expect(await screen.findByText("1 poste(s) · 1 agent(s)")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Composition/i }));
+
+    const dialog = await screen.findByRole("dialog", {
+      name: /Composition de l'équipe — Équipe Quart A/i,
+    });
+    expect(await within(dialog).findByText("Chef de quart")).toBeInTheDocument();
+    expect(within(dialog).getByText("Jean Dupont")).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/Agents rattachés à l'équipe sans poste affecté/i),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText(/Paul Leroy/i)).toBeInTheDocument();
+  });
+
+  it("affiche la fenêtre d'avertissement 409 CONFLICT_IN_USE avec les liaisons et boutons Clôturer / Détacher", async () => {
+    const team: Team = {
+      id: 21,
+      code: "EQ-A",
+      nom: "Équipe Quart A",
+      description: null,
+      departement_id: 10,
+      departement_nom: "Production",
+      couleur: "#0EA5E9",
+      date_cloture: null,
+      manager_id: null,
+      manager_nom: null,
+      effectif_cible: 6,
+      postes_count: 1,
+      agents_count: 1,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (url.endsWith("/api/v1/auth/refresh")) {
+        return jsonResponse(makeTokenResponse(), 200);
+      }
+      if (url.startsWith("/api/v1/admin/departements")) {
+        return jsonResponse(
+          {
+            items: [
+              {
+                id: 10,
+                code: "PROD",
+                nom: "Production",
+                service_id: 1,
+                service_nom: "Centrale Nouméa",
+                couleur: null,
+                date_cloture: null,
+                created_at: "2026-01-01T00:00:00Z",
+                updated_at: "2026-01-01T00:00:00Z",
+              },
+            ],
+            total: 1,
+            page: 1,
+            page_size: 200,
+            pages: 1,
+          },
+          200,
+        );
+      }
+      if (url.endsWith("/api/v1/admin/equipes/managers")) {
+        return jsonResponse([], 200);
+      }
+      if (url.startsWith("/api/v1/admin/equipes") && method === "GET") {
+        return jsonResponse(
+          { items: [team], total: 1, page: 1, page_size: 20, pages: 1 },
+          200,
+        );
+      }
+      if (url.endsWith("/api/v1/admin/equipes/21") && method === "DELETE") {
+        return jsonResponse(
+          {
+            detail: "Équipe utilisée par des éléments actifs.",
+            code: "CONFLICT_IN_USE",
+            context: {
+              entity: "equipe",
+              entity_id: 21,
+              can_close: true,
+              links: [
+                {
+                  type: "agents",
+                  label: "Agents rattachés",
+                  count: 1,
+                  items: [{ id: 2, label: "AG001 — Jean Dupont" }],
+                },
+              ],
+            },
+          },
+          409,
+        );
+      }
+      return jsonResponse({ detail: `Unexpected URL: ${method} ${url}` }, 500);
+    });
+
+    const user = userEvent.setup();
+    renderWithRouter("/admin/equipes");
+
+    expect(await screen.findByText("Équipe Quart A")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Supprimer/i }));
+
+    const dialog = await screen.findByRole("dialog", { name: /Supprimer l'équipe/i });
+    await user.click(within(dialog).getByRole("button", { name: "Supprimer" }));
+
+    expect(
+      await within(dialog).findByText(/Suppression bloquée — éléments liés actifs/i),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText(/Agents rattachés \(1\)/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/AG001 — Jean Dupont/i)).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("button", { name: /Clôturer aujourd'hui/i }),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("button", { name: /Détacher tout et supprimer/i }),
+    ).toBeInTheDocument();
   });
 
   it("affiche la mention « indépendant » / « réutilisable » et crée un poste", async () => {

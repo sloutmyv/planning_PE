@@ -1,4 +1,4 @@
-"""Schémas Pydantic pour la ressource Team (Équipe)."""
+"""Schémas Pydantic pour la ressource Team (Équipe) et sa composition."""
 from datetime import date, datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -115,5 +115,73 @@ class TeamOut(BaseModel):
     manager_id: int | None = None
     manager_nom: str | None = None
     effectif_cible: int | None = None
+    postes_count: int = 0
+    agents_count: int = 0
     created_at: datetime
     updated_at: datetime
+
+
+class TeamDetachLinksRequest(BaseModel):
+    target_equipe_id: int | None = None
+
+
+class TeamPosteAttachRequest(BaseModel):
+    poste_id: int
+
+
+class TeamPosteLinkOut(BaseModel):
+    id: int
+    equipe_id: int
+    poste_id: int
+    code: str
+    nom: str
+    couleur: str | None = None
+
+
+class AgentPosteAssignRequest(BaseModel):
+    user_id: int
+    date_debut: date
+    date_fin: date | None = None
+
+    @model_validator(mode="after")
+    def validate_date_range(self) -> "AgentPosteAssignRequest":
+        if self.date_fin is not None and self.date_fin < self.date_debut:
+            raise ValueError(
+                "La date de fin doit être postérieure ou égale à la date de début"
+            )
+        return self
+
+
+class CompositionAgentOut(BaseModel):
+    affectation_id: int
+    user_id: int
+    matricule: str
+    nom: str
+    prenom: str
+    role: str
+    date_debut: date
+    date_fin: date | None = None
+    active: bool
+
+
+class CompositionPosteOut(BaseModel):
+    id: int
+    poste_id: int
+    code: str
+    nom: str
+    couleur: str | None = None
+    agents: list[CompositionAgentOut]
+
+
+class CompositionUnassignedAgentOut(BaseModel):
+    id: int
+    matricule: str
+    nom: str
+    prenom: str
+    role: str
+
+
+class TeamCompositionOut(BaseModel):
+    team: TeamOut
+    postes: list[CompositionPosteOut]
+    unassigned_agents: list[CompositionUnassignedAgentOut]

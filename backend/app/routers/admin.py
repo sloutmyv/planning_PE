@@ -1,4 +1,4 @@
-"""Endpoints d'administration (tableau de bord et supervision)."""
+"""Endpoints d'administration (tableau de bord, statut de configuration et supervision)."""
 from typing import Any
 
 from fastapi import APIRouter, Depends
@@ -7,10 +7,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.deps import require_admin
+from app.models.affectation_agent_poste import AffectationAgentPoste
 from app.models.departement import Departement
+from app.models.equipe_poste import EquipePoste
+from app.models.plan_roulement import PlanRoulement
+from app.models.plan_roulement_journalier import PlanRoulementJournalier
 from app.models.poste import Poste
+from app.models.service import Service
 from app.models.shift_type import ShiftType
-from app.models.site import Site
 from app.models.team import Team
 from app.models.user import User
 from app.routers.admin_agents import router as admin_agents_router
@@ -19,13 +23,17 @@ from app.routers.admin_equipes import router as admin_equipes_router
 from app.routers.admin_plans_journalier import router as admin_plans_journalier_router
 from app.routers.admin_plans_roulement import router as admin_plans_roulement_router
 from app.routers.admin_postes import router as admin_postes_router
-from app.routers.admin_sites import router as admin_sites_router
+from app.routers.admin_services import router as admin_services_router
 from app.routers.admin_types_horaire import router as admin_types_horaire_router
-from app.schemas.admin import AdminDashboardCounts, AdminDashboardOut
+from app.schemas.admin import (
+    AdminDashboardCounts,
+    AdminDashboardOut,
+    SetupStatusOut,
+)
 from app.schemas.auth import UserAuthOut
 
 router = APIRouter(tags=["admin"], dependencies=[Depends(require_admin)])
-router.include_router(admin_sites_router)
+router.include_router(admin_services_router)
 router.include_router(admin_departements_router)
 router.include_router(admin_equipes_router)
 router.include_router(admin_postes_router)
@@ -35,7 +43,7 @@ router.include_router(admin_plans_journalier_router)
 router.include_router(admin_plans_roulement_router)
 
 _DASHBOARD_MODELS: tuple[tuple[str, type[Any]], ...] = (
-    ("sites", Site),
+    ("services", Service),
     ("departements", Departement),
     ("teams", Team),
     ("postes", Poste),
@@ -58,4 +66,73 @@ async def get_dashboard(
     return AdminDashboardOut(
         counts=AdminDashboardCounts(**counts_data),
         admin=UserAuthOut.model_validate(current_user),
+    )
+
+
+@router.get("/setup-status", response_model=SetupStatusOut)
+async def get_setup_status(
+    db: AsyncSession = Depends(get_db),
+) -> SetupStatusOut:
+    """Retourne l'état d'avancement du paramétrage des référentiels."""
+    services = int((await db.execute(select(func.count(Service.id)))).scalar_one())
+    departements = int(
+        (await db.execute(select(func.count(Departement.id)))).scalar_one()
+    )
+    equipes = int((await db.execute(select(func.count(Team.id)))).scalar_one())
+    postes = int((await db.execute(select(func.count(Poste.id)))).scalar_one())
+    equipe_postes = int(
+        (await db.execute(select(func.count(EquipePoste.id)))).scalar_one()
+    )
+    agents = int((await db.execute(select(func.count(User.id)))).scalar_one())
+    affectations_agent_poste = int(
+        (
+            await db.execute(select(func.count(AffectationAgentPoste.id)))
+        ).scalar_one()
+    )
+    types_horaire = int(
+        (await db.execute(select(func.count(ShiftType.id)))).scalar_one()
+    )
+    types_horaire_roulement = int(
+        (
+            await db.execute(
+                select(func.count(ShiftType.id)).where(
+                    ShiftType.utilisable_dans_roulement.is_(True)
+                )
+            )
+        ).scalar_one()
+    )
+    plans_journalier = int(
+        (
+            await db.execute(select(func.count(PlanRoulementJournalier.id)))
+        ).scalar_one()
+    )
+    plans_journalier_roulement = int(
+        (
+            await db.execute(
+                select(func.count(PlanRoulementJournalier.id))
+                .join(
+                    ShiftType,
+                    PlanRoulementJournalier.type_horaire_id == ShiftType.id,
+                )
+                .where(ShiftType.utilisable_dans_roulement.is_(True))
+            )
+        ).scalar_one()
+    )
+    plans_roulement = int(
+        (await db.execute(select(func.count(PlanRoulement.id)))).scalar_one()
+    )
+
+    return SetupStatusOut(
+        services=services,
+        departements=departements,
+        equipes=equipes,
+        postes=postes,
+        equipe_postes=equipe_postes,
+        agents=agents,
+        affectations_agent_poste=affectations_agent_poste,
+        types_horaire=types_horaire,
+        types_horaire_roulement=types_horaire_roulement,
+        plans_journalier=plans_journalier,
+        plans_journalier_roulement=plans_journalier_roulement,
+        plans_roulement=plans_roulement,
     )

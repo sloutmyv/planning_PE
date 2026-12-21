@@ -1,17 +1,36 @@
-"""Endpoints CRUD d'administration pour les Équipes."""
+"""Endpoints CRUD d'administration et de composition pour les Équipes."""
+from datetime import date
+
 from fastapi import APIRouter, Depends, Query, Response, status
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select, union, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.deps import require_admin
 from app.core.exceptions import AppError
+from app.models.affectation_agent_poste import AffectationAgentPoste
 from app.models.departement import Departement
+from app.models.equipe_poste import EquipePoste
+from app.models.poste import Poste
 from app.models.team import Team
 from app.models.user import User
 from app.schemas.common import PaginatedResponse, build_paginated
-from app.schemas.team import ManagerOptionOut, TeamCreate, TeamOut, TeamUpdate
+from app.schemas.team import (
+    AgentPosteAssignRequest,
+    CompositionAgentOut,
+    CompositionPosteOut,
+    CompositionUnassignedAgentOut,
+    ManagerOptionOut,
+    TeamCompositionOut,
+    TeamCreate,
+    TeamDetachLinksRequest,
+    TeamOut,
+    TeamPosteAttachRequest,
+    TeamPosteLinkOut,
+    TeamUpdate,
+)
+from app.services.deletion_guard import build_link_group, raise_conflict_in_use
 
 router = APIRouter(
     prefix="/equipes",
@@ -31,6 +50,8 @@ def _to_out(
     team: Team,
     departement_nom: str | None,
     manager: User | None,
+    postes_count: int = 0,
+    agents_count: int = 0,
 ) -> TeamOut:
     return TeamOut(
         id=team.id,
@@ -44,9 +65,48 @@ def _to_out(
         manager_id=team.manager_id,
         manager_nom=_format_manager_nom(manager),
         effectif_cible=team.effectif_cible,
+        postes_count=postes_count,
+        agents_count=agents_count,
         created_at=team.created_at,
         updated_at=team.updated_at,
     )
+
+
+async def _get_team_counts(
+    db: AsyncSession, team_ids: list[int]
+) -> tuple[dict[int, int], dict[int, int]]:
+    if not team_ids:
+        return {}, {}
+
+    ep_rows = (
+        await db.execute(
+            select(EquipePoste.equipe_id, func.count(EquipePoste.id))
+            .where(EquipePoste.equipe_id.in_(team_ids))
+            .group_by(EquipePoste.equipe_id)
+        )
+    ).all()
+    postes_counts = {int(eq_id): int(cnt) for eq_id, cnt in ep_rows}
+
+    users_q = select(
+        User.equipe_id.label("equipe_id"),
+        User.id.label("user_id"),
+    ).where(User.equipe_id.in_(team_ids))
+    aff_q = select(
+        AffectationAgentPoste.equipe_id.label("equipe_id"),
+        AffectationAgentPoste.user_id.label("user_id"),
+    ).where(AffectationAgentPoste.equipe_id.in_(team_ids))
+    agents_union = union(users_q, aff_q).subquery()
+
+    ag_rows = (
+        await db.execute(
+            select(agents_union.c.equipe_id, func.count()).group_by(
+                agents_union.c.equipe_id
+            )
+        )
+    ).all()
+    agents_counts = {int(eq_id): int(cnt) for eq_id, cnt in ag_rows}
+
+    return postes_counts, agents_counts
 
 
 async def _get_departement_or_404(db: AsyncSession, departement_id: int) -> Departement:
@@ -69,11 +129,13 @@ async def _get_manager_or_404(db: AsyncSession, manager_id: int) -> User:
     return manager
 
 
-async def _get_team_or_404(db: AsyncSession, team_id: int) -> Team:
+async def _get_team_or_404(
+    db: AsyncSession, team_id: int, field: str = "team_id"
+) -> Team:
     result = await db.execute(select(Team).where(Team.id == team_id))
     team = result.scalar_one_or_none()
     if team is None:
-        raise AppError(404, "Équipe introuvable", "NOT_FOUND", field="team_id")
+        raise AppError(404, "Équipe introuvable", "NOT_FOUND", field=field)
     return team
 
 
@@ -100,7 +162,7 @@ async def list_equipes(
     include_closed: bool = Query(True),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[TeamOut]:
-    """Liste paginée des équipes avec filtres, département et responsable joints."""
+    """Liste paginée des équipes avec filtres, département, responsable et compteurs."""
     filters = []
     if search is not None and search.strip():
         pattern = f"%{search.strip()}%"
@@ -127,8 +189,20 @@ async def list_equipes(
         .limit(page_size)
     )
     rows = (await db.execute(items_stmt)).all()
+    team_ids = [team.id for team, _, _ in rows]
+    postes_counts, agents_counts = await _get_team_counts(db, team_ids)
+
     return build_paginated(
-        items=[_to_out(team, dept_nom, manager) for team, dept_nom, manager in rows],
+        items=[
+            _to_out(
+                team,
+                dept_nom,
+                manager,
+                postes_count=postes_counts.get(team.id, 0),
+                agents_count=agents_counts.get(team.id, 0),
+            )
+            for team, dept_nom, manager in rows
+        ],
         total=total,
         page=page,
         page_size=page_size,
@@ -151,7 +225,14 @@ async def get_equipe(
     if row is None:
         raise AppError(404, "Équipe introuvable", "NOT_FOUND", field="team_id")
     team, dept_nom, manager = row
-    return _to_out(team, dept_nom, manager)
+    postes_counts, agents_counts = await _get_team_counts(db, [team.id])
+    return _to_out(
+        team,
+        dept_nom,
+        manager,
+        postes_count=postes_counts.get(team.id, 0),
+        agents_count=agents_counts.get(team.id, 0),
+    )
 
 
 @router.post("", response_model=TeamOut, status_code=status.HTTP_201_CREATED)
@@ -212,7 +293,14 @@ async def update_equipe(
             field="code",
         ) from exc
     await db.refresh(team)
-    return _to_out(team, departement.nom, manager)
+    postes_counts, agents_counts = await _get_team_counts(db, [team.id])
+    return _to_out(
+        team,
+        departement.nom,
+        manager,
+        postes_count=postes_counts.get(team.id, 0),
+        agents_count=agents_counts.get(team.id, 0),
+    )
 
 
 @router.delete("/{team_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -222,6 +310,98 @@ async def delete_equipe(
 ) -> Response:
     """Supprime une équipe si elle n'est référencée par aucun enregistrement."""
     team = await _get_team_or_404(db, team_id)
+
+    ep_count = int(
+        (
+            await db.execute(
+                select(func.count(EquipePoste.id)).where(
+                    EquipePoste.equipe_id == team_id
+                )
+            )
+        ).scalar_one()
+    )
+    ep_rows = [
+        (row.id, f"{row.code} — {row.nom}")
+        for row in (
+            await db.execute(
+                select(Poste.id, Poste.code, Poste.nom)
+                .join(EquipePoste, EquipePoste.poste_id == Poste.id)
+                .where(EquipePoste.equipe_id == team_id)
+                .order_by(Poste.nom, Poste.id)
+                .limit(10)
+            )
+        ).all()
+    ]
+
+    aff_count = int(
+        (
+            await db.execute(
+                select(func.count(AffectationAgentPoste.id)).where(
+                    AffectationAgentPoste.equipe_id == team_id
+                )
+            )
+        ).scalar_one()
+    )
+    aff_rows = [
+        (
+            row.id,
+            f"{row.matricule} — {row.prenom} {row.nom} ({row.poste_code})",
+        )
+        for row in (
+            await db.execute(
+                select(
+                    AffectationAgentPoste.id,
+                    User.matricule,
+                    User.prenom,
+                    User.nom,
+                    Poste.code.label("poste_code"),
+                )
+                .join(User, AffectationAgentPoste.user_id == User.id)
+                .join(Poste, AffectationAgentPoste.poste_id == Poste.id)
+                .where(AffectationAgentPoste.equipe_id == team_id)
+                .order_by(User.nom, User.prenom, AffectationAgentPoste.id)
+                .limit(10)
+            )
+        ).all()
+    ]
+
+    user_count = int(
+        (
+            await db.execute(
+                select(func.count(User.id)).where(User.equipe_id == team_id)
+            )
+        ).scalar_one()
+    )
+    user_rows = [
+        (row.id, f"{row.matricule} — {row.prenom} {row.nom}")
+        for row in (
+            await db.execute(
+                select(User.id, User.matricule, User.prenom, User.nom)
+                .where(User.equipe_id == team_id)
+                .order_by(User.nom, User.prenom, User.id)
+                .limit(10)
+            )
+        ).all()
+    ]
+
+    raise_conflict_in_use(
+        entity="equipe",
+        entity_id=team_id,
+        field="team_id",
+        can_close=True,
+        links=[
+            build_link_group("equipe_postes", "Postes rattachés", ep_rows, ep_count),
+            build_link_group(
+                "affectations_agent_poste",
+                "Affectations agent-poste",
+                aff_rows,
+                aff_count,
+            ),
+            build_link_group("users", "Agents rattachés", user_rows, user_count),
+        ],
+        detail="Impossible de supprimer cette équipe car elle est référencée par d'autres enregistrements",
+    )
+
     await db.delete(team)
     try:
         await db.commit()
@@ -233,4 +413,472 @@ async def delete_equipe(
             "CONFLICT_IN_USE",
             field="team_id",
         ) from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/{team_id}/detach-links")
+async def detach_equipe_links(
+    team_id: int,
+    payload: TeamDetachLinksRequest,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, dict[str, int]]:
+    """Détache ou migre vers une équipe cible les postes, affectations et agents liés."""
+    await _get_team_or_404(db, team_id)
+
+    if payload.target_equipe_id is not None:
+        if payload.target_equipe_id == team_id:
+            raise AppError(
+                422,
+                "L'équipe cible doit être différente de l'équipe source",
+                "VALIDATION_ERROR",
+                field="target_equipe_id",
+            )
+        target_team = await _get_team_or_404(
+            db, payload.target_equipe_id, field="target_equipe_id"
+        )
+        target_dept = await _get_departement_or_404(db, target_team.departement_id)
+
+        existing_target_postes = set(
+            (
+                await db.execute(
+                    select(EquipePoste.poste_id).where(
+                        EquipePoste.equipe_id == target_team.id
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        source_eps = (
+            (
+                await db.execute(
+                    select(EquipePoste).where(EquipePoste.equipe_id == team_id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        moved_ep = 0
+        for ep in source_eps:
+            if ep.poste_id in existing_target_postes:
+                await db.delete(ep)
+            else:
+                ep.equipe_id = target_team.id
+                existing_target_postes.add(ep.poste_id)
+                moved_ep += 1
+
+        source_affs = (
+            (
+                await db.execute(
+                    select(AffectationAgentPoste).where(
+                        AffectationAgentPoste.equipe_id == team_id
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        moved_aff = 0
+        for aff in source_affs:
+            aff_end = aff.date_fin or date.max
+            overlap = (
+                await db.execute(
+                    select(AffectationAgentPoste.id).where(
+                        AffectationAgentPoste.equipe_id == target_team.id,
+                        AffectationAgentPoste.user_id == aff.user_id,
+                        AffectationAgentPoste.date_debut <= aff_end,
+                        or_(
+                            AffectationAgentPoste.date_fin.is_(None),
+                            AffectationAgentPoste.date_fin >= aff.date_debut,
+                        ),
+                    )
+                )
+            ).scalar_one_or_none()
+            if overlap is not None:
+                await db.rollback()
+                raise AppError(
+                    409,
+                    "Chevauchement d'affectation détecté dans l'équipe cible",
+                    "CONFLICT_OVERLAP",
+                    field="target_equipe_id",
+                )
+            aff.equipe_id = target_team.id
+            moved_aff += 1
+
+        user_res = await db.execute(
+            update(User)
+            .where(User.equipe_id == team_id)
+            .values(
+                equipe_id=target_team.id,
+                departement_id=target_team.departement_id,
+                service_id=target_dept.service_id,
+            )
+        )
+        await db.commit()
+        return {
+            "moved": {
+                "equipe_postes": moved_ep,
+                "affectations_agent_poste": moved_aff,
+                "users": int(user_res.rowcount or 0),
+            }
+        }
+
+    aff_res = await db.execute(
+        delete(AffectationAgentPoste).where(AffectationAgentPoste.equipe_id == team_id)
+    )
+    ep_res = await db.execute(
+        delete(EquipePoste).where(EquipePoste.equipe_id == team_id)
+    )
+    user_res = await db.execute(
+        update(User).where(User.equipe_id == team_id).values(equipe_id=None)
+    )
+    await db.commit()
+    return {
+        "detached": {
+            "equipe_postes": int(ep_res.rowcount or 0),
+            "affectations_agent_poste": int(aff_res.rowcount or 0),
+            "users": int(user_res.rowcount or 0),
+        }
+    }
+
+
+@router.get("/{team_id}/composition", response_model=TeamCompositionOut)
+async def get_equipe_composition(
+    team_id: int,
+    db: AsyncSession = Depends(get_db),
+) -> TeamCompositionOut:
+    """Retourne l'équipe, ses postes rattachés avec leurs affectations et les agents non affectés."""
+    team_row = (
+        await db.execute(
+            select(Team, Departement.nom, User)
+            .join(Departement, Team.departement_id == Departement.id)
+            .outerjoin(User, Team.manager_id == User.id)
+            .where(Team.id == team_id)
+        )
+    ).one_or_none()
+    if team_row is None:
+        raise AppError(404, "Équipe introuvable", "NOT_FOUND", field="team_id")
+
+    team, dept_nom, manager = team_row
+    postes_counts, agents_counts = await _get_team_counts(db, [team.id])
+    team_out = _to_out(
+        team,
+        dept_nom,
+        manager,
+        postes_count=postes_counts.get(team.id, 0),
+        agents_count=agents_counts.get(team.id, 0),
+    )
+
+    ep_rows = (
+        await db.execute(
+            select(EquipePoste, Poste)
+            .join(Poste, EquipePoste.poste_id == Poste.id)
+            .where(EquipePoste.equipe_id == team_id)
+            .order_by(Poste.nom, Poste.id)
+        )
+    ).all()
+
+    aff_rows = (
+        await db.execute(
+            select(AffectationAgentPoste, User)
+            .join(User, AffectationAgentPoste.user_id == User.id)
+            .where(AffectationAgentPoste.equipe_id == team_id)
+            .order_by(
+                AffectationAgentPoste.date_debut,
+                User.nom,
+                User.prenom,
+                AffectationAgentPoste.id,
+            )
+        )
+    ).all()
+
+    today = date.today()
+    agents_by_poste: dict[int, list[CompositionAgentOut]] = {}
+    assigned_user_ids: set[int] = set()
+    for aff, user in aff_rows:
+        assigned_user_ids.add(user.id)
+        is_active_today = aff.date_debut <= today and (
+            aff.date_fin is None or aff.date_fin >= today
+        )
+        agents_by_poste.setdefault(aff.poste_id, []).append(
+            CompositionAgentOut(
+                affectation_id=aff.id,
+                user_id=user.id,
+                matricule=user.matricule,
+                nom=user.nom,
+                prenom=user.prenom,
+                role=user.role.value,
+                date_debut=aff.date_debut,
+                date_fin=aff.date_fin,
+                active=is_active_today,
+            )
+        )
+
+    postes_out = [
+        CompositionPosteOut(
+            id=ep.id,
+            poste_id=poste.id,
+            code=poste.code,
+            nom=poste.nom,
+            couleur=poste.couleur,
+            agents=agents_by_poste.get(poste.id, []),
+        )
+        for ep, poste in ep_rows
+    ]
+
+    unassigned_stmt = select(User).where(User.equipe_id == team_id)
+    if assigned_user_ids:
+        unassigned_stmt = unassigned_stmt.where(User.id.notin_(assigned_user_ids))
+    unassigned_stmt = unassigned_stmt.order_by(User.nom, User.prenom, User.id)
+    unassigned_rows = (await db.execute(unassigned_stmt)).scalars().all()
+    unassigned_out = [
+        CompositionUnassignedAgentOut(
+            id=u.id,
+            matricule=u.matricule,
+            nom=u.nom,
+            prenom=u.prenom,
+            role=u.role.value,
+        )
+        for u in unassigned_rows
+    ]
+
+    return TeamCompositionOut(
+        team=team_out,
+        postes=postes_out,
+        unassigned_agents=unassigned_out,
+    )
+
+
+@router.post(
+    "/{team_id}/postes",
+    response_model=TeamPosteLinkOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def attach_poste_to_equipe(
+    team_id: int,
+    payload: TeamPosteAttachRequest,
+    db: AsyncSession = Depends(get_db),
+) -> TeamPosteLinkOut:
+    """Associe un poste existant à une équipe."""
+    await _get_team_or_404(db, team_id)
+    poste = (
+        await db.execute(select(Poste).where(Poste.id == payload.poste_id))
+    ).scalar_one_or_none()
+    if poste is None:
+        raise AppError(404, "Poste introuvable", "NOT_FOUND", field="poste_id")
+
+    ep = EquipePoste(equipe_id=team_id, poste_id=payload.poste_id)
+    db.add(ep)
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise AppError(
+            409,
+            "Ce poste est déjà rattaché à cette équipe",
+            "CONFLICT_DUPLICATE",
+            field="poste_id",
+        ) from exc
+    await db.refresh(ep)
+    return TeamPosteLinkOut(
+        id=ep.id,
+        equipe_id=ep.equipe_id,
+        poste_id=poste.id,
+        code=poste.code,
+        nom=poste.nom,
+        couleur=poste.couleur,
+    )
+
+
+@router.delete("/{team_id}/postes/{poste_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def detach_poste_from_equipe(
+    team_id: int,
+    poste_id: int,
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """Détache un poste d'une équipe s'il n'a aucune affectation d'agent."""
+    await _get_team_or_404(db, team_id)
+    ep = (
+        await db.execute(
+            select(EquipePoste).where(
+                EquipePoste.equipe_id == team_id,
+                EquipePoste.poste_id == poste_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if ep is None:
+        raise AppError(
+            404,
+            "Ce poste n'est pas rattaché à cette équipe",
+            "NOT_FOUND",
+            field="poste_id",
+        )
+
+    aff_count = int(
+        (
+            await db.execute(
+                select(func.count(AffectationAgentPoste.id)).where(
+                    AffectationAgentPoste.equipe_id == team_id,
+                    AffectationAgentPoste.poste_id == poste_id,
+                )
+            )
+        ).scalar_one()
+    )
+    aff_rows = [
+        (row.id, f"{row.matricule} — {row.prenom} {row.nom}")
+        for row in (
+            await db.execute(
+                select(
+                    AffectationAgentPoste.id,
+                    User.matricule,
+                    User.prenom,
+                    User.nom,
+                )
+                .join(User, AffectationAgentPoste.user_id == User.id)
+                .where(
+                    AffectationAgentPoste.equipe_id == team_id,
+                    AffectationAgentPoste.poste_id == poste_id,
+                )
+                .order_by(User.nom, User.prenom, AffectationAgentPoste.id)
+                .limit(10)
+            )
+        ).all()
+    ]
+
+    raise_conflict_in_use(
+        entity="equipe_poste",
+        entity_id=ep.id,
+        field="poste_id",
+        can_close=False,
+        links=[
+            build_link_group(
+                "affectations_agent_poste",
+                "Agents affectés à ce poste",
+                aff_rows,
+                aff_count,
+            )
+        ],
+        detail="Impossible de détacher ce poste car des agents y sont affectés dans cette équipe",
+    )
+
+    await db.delete(ep)
+    await db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/{team_id}/postes/{poste_id}/agents",
+    response_model=CompositionAgentOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def assign_agent_to_equipe_poste(
+    team_id: int,
+    poste_id: int,
+    payload: AgentPosteAssignRequest,
+    db: AsyncSession = Depends(get_db),
+) -> CompositionAgentOut:
+    """Affecte un agent à un poste d'une équipe sur une période sans chevauchement."""
+    team = await _get_team_or_404(db, team_id)
+    ep = (
+        await db.execute(
+            select(EquipePoste).where(
+                EquipePoste.equipe_id == team_id,
+                EquipePoste.poste_id == poste_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if ep is None:
+        raise AppError(
+            404,
+            "Ce poste n'est pas rattaché à cette équipe",
+            "NOT_FOUND",
+            field="poste_id",
+        )
+
+    user = (
+        await db.execute(select(User).where(User.id == payload.user_id))
+    ).scalar_one_or_none()
+    if user is None:
+        raise AppError(404, "Agent introuvable", "NOT_FOUND", field="user_id")
+
+    new_end = payload.date_fin or date.max
+    overlap = (
+        await db.execute(
+            select(AffectationAgentPoste.id).where(
+                AffectationAgentPoste.user_id == payload.user_id,
+                AffectationAgentPoste.date_debut <= new_end,
+                or_(
+                    AffectationAgentPoste.date_fin.is_(None),
+                    AffectationAgentPoste.date_fin >= payload.date_debut,
+                ),
+            )
+        )
+    ).scalar_one_or_none()
+    if overlap is not None:
+        raise AppError(
+            409,
+            "Cet agent est déjà affecté à un poste sur cette période",
+            "CONFLICT_OVERLAP",
+            field="date_debut",
+        )
+
+    aff = AffectationAgentPoste(
+        user_id=payload.user_id,
+        poste_id=poste_id,
+        equipe_id=team_id,
+        date_debut=payload.date_debut,
+        date_fin=payload.date_fin,
+    )
+    db.add(aff)
+
+    today = date.today()
+    is_active_today = payload.date_debut <= today and (
+        payload.date_fin is None or payload.date_fin >= today
+    )
+    if is_active_today:
+        dept = await _get_departement_or_404(db, team.departement_id)
+        user.equipe_id = team.id
+        user.departement_id = team.departement_id
+        user.service_id = dept.service_id
+
+    await db.commit()
+    await db.refresh(aff)
+    return CompositionAgentOut(
+        affectation_id=aff.id,
+        user_id=user.id,
+        matricule=user.matricule,
+        nom=user.nom,
+        prenom=user.prenom,
+        role=user.role.value,
+        date_debut=aff.date_debut,
+        date_fin=aff.date_fin,
+        active=is_active_today,
+    )
+
+
+@router.delete(
+    "/{team_id}/affectations/{affectation_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def delete_equipe_affectation(
+    team_id: int,
+    affectation_id: int,
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """Supprime une affectation agent-poste appartenant à l'équipe."""
+    aff = (
+        await db.execute(
+            select(AffectationAgentPoste).where(
+                AffectationAgentPoste.id == affectation_id,
+                AffectationAgentPoste.equipe_id == team_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if aff is None:
+        raise AppError(
+            404, "Affectation introuvable", "NOT_FOUND", field="affectation_id"
+        )
+
+    await db.delete(aff)
+    await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

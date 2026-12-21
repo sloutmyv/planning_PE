@@ -1,4 +1,4 @@
-"""Tests CRUD et validations pour Sites et Départements (Bloc 2.1)."""
+"""Tests CRUD et validations pour Services et Départements (Étape B)."""
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -7,7 +7,7 @@ from app.models.user import User, UserRole
 
 
 async def _user_headers(db_session: AsyncSession, matricule: str) -> dict[str, str]:
-    user = User(matricule=matricule, nom="Agent", prenom="Simple", role=UserRole.user)
+    user = User(matricule=matricule, nom="Agent", prenom="Simple", role=UserRole.agent)
     db_session.add(user)
     await db_session.commit()
     await db_session.refresh(user)
@@ -15,13 +15,13 @@ async def _user_headers(db_session: AsyncSession, matricule: str) -> dict[str, s
     return {"Authorization": f"Bearer {token}"}
 
 
-async def test_sites_crud_lifecycle(
+async def test_services_crud_lifecycle(
     api_client: httpx.AsyncClient,
     admin_auth_headers: dict[str, str],
 ) -> None:
     # Create
     create_resp = await api_client.post(
-        "/api/v1/admin/sites",
+        "/api/v1/admin/services",
         headers=admin_auth_headers,
         json={
             "code": " DON ",
@@ -36,21 +36,21 @@ async def test_sites_crud_lifecycle(
     assert created["nom"] == "Doniambo"
     assert created["fuseau_horaire"] == "Pacific/Noumea"
     assert created["adresse"] is None
-    site_id = created["id"]
+    service_id = created["id"]
 
     # List
     list_resp = await api_client.get(
-        "/api/v1/admin/sites",
+        "/api/v1/admin/services",
         headers=admin_auth_headers,
     )
     assert list_resp.status_code == 200
     assert list_resp.json()["total"] == 1
     assert list_resp.json()["pages"] == 1
-    assert list_resp.json()["items"][0]["id"] == site_id
+    assert list_resp.json()["items"][0]["id"] == service_id
 
     # Get
     get_resp = await api_client.get(
-        f"/api/v1/admin/sites/{site_id}",
+        f"/api/v1/admin/services/{service_id}",
         headers=admin_auth_headers,
     )
     assert get_resp.status_code == 200
@@ -58,7 +58,7 @@ async def test_sites_crud_lifecycle(
 
     # Update
     update_resp = await api_client.put(
-        f"/api/v1/admin/sites/{site_id}",
+        f"/api/v1/admin/services/{service_id}",
         headers=admin_auth_headers,
         json={"nom": "Centrale Doniambo", "adresse": "Presqu'île de Doniambo"},
     )
@@ -70,21 +70,21 @@ async def test_sites_crud_lifecycle(
 
     # Delete
     del_resp = await api_client.delete(
-        f"/api/v1/admin/sites/{site_id}",
+        f"/api/v1/admin/services/{service_id}",
         headers=admin_auth_headers,
     )
     assert del_resp.status_code == 204
 
     # Get after delete -> 404
     missing_resp = await api_client.get(
-        f"/api/v1/admin/sites/{site_id}",
+        f"/api/v1/admin/services/{service_id}",
         headers=admin_auth_headers,
     )
     assert missing_resp.status_code == 404
     assert missing_resp.json()["code"] == "NOT_FOUND"
 
 
-async def test_sites_pagination_and_search(
+async def test_services_pagination_and_search(
     api_client: httpx.AsyncClient,
     admin_auth_headers: dict[str, str],
 ) -> None:
@@ -95,14 +95,14 @@ async def test_sites_pagination_and_search(
     ]
     for payload in payloads:
         resp = await api_client.post(
-            "/api/v1/admin/sites",
+            "/api/v1/admin/services",
             headers=admin_auth_headers,
             json=payload,
         )
         assert resp.status_code == 201
 
     page_resp = await api_client.get(
-        "/api/v1/admin/sites?page=1&page_size=2",
+        "/api/v1/admin/services?page=1&page_size=2",
         headers=admin_auth_headers,
     )
     assert page_resp.status_code == 200
@@ -114,7 +114,7 @@ async def test_sites_pagination_and_search(
     assert [item["code"] for item in body["items"]] == ["ALP", "BET"]
 
     search_resp = await api_client.get(
-        "/api/v1/admin/sites?search=gam",
+        "/api/v1/admin/services?search=gam",
         headers=admin_auth_headers,
     )
     assert search_resp.status_code == 200
@@ -123,13 +123,13 @@ async def test_sites_pagination_and_search(
     assert search_body["items"][0]["code"] == "GAM"
 
 
-async def test_sites_validation_and_duplicate_conflict(
+async def test_services_validation_and_duplicate_conflict(
     api_client: httpx.AsyncClient,
     admin_auth_headers: dict[str, str],
 ) -> None:
     # Champ obligatoire vide -> 422
     empty_resp = await api_client.post(
-        "/api/v1/admin/sites",
+        "/api/v1/admin/services",
         headers=admin_auth_headers,
         json={"code": "   ", "nom": "Test"},
     )
@@ -137,7 +137,7 @@ async def test_sites_validation_and_duplicate_conflict(
 
     # Fuseau IANA invalide -> 422
     tz_resp = await api_client.post(
-        "/api/v1/admin/sites",
+        "/api/v1/admin/services",
         headers=admin_auth_headers,
         json={"code": "BAD", "nom": "Bad TZ", "fuseau_horaire": "Mars/Olympus_Mons"},
     )
@@ -145,24 +145,24 @@ async def test_sites_validation_and_duplicate_conflict(
 
     # Création valide puis doublon code -> 409 CONFLICT_DUPLICATE
     ok_resp = await api_client.post(
-        "/api/v1/admin/sites",
+        "/api/v1/admin/services",
         headers=admin_auth_headers,
-        json={"code": "DUP", "nom": "Site 1"},
+        json={"code": "DUP", "nom": "Service 1"},
     )
     assert ok_resp.status_code == 201
-    site_id = ok_resp.json()["id"]
+    service_id = ok_resp.json()["id"]
 
     dup_resp = await api_client.post(
-        "/api/v1/admin/sites",
+        "/api/v1/admin/services",
         headers=admin_auth_headers,
-        json={"code": "DUP", "nom": "Site 2"},
+        json={"code": "DUP", "nom": "Service 2"},
     )
     assert dup_resp.status_code == 409
     assert dup_resp.json()["code"] == "CONFLICT_DUPLICATE"
 
     # Explicit null on NOT NULL field in update -> 422
     null_resp = await api_client.put(
-        f"/api/v1/admin/sites/{site_id}",
+        f"/api/v1/admin/services/{service_id}",
         headers=admin_auth_headers,
         json={"nom": None},
     )
@@ -173,18 +173,18 @@ async def test_departements_crud_filters_and_constraints(
     api_client: httpx.AsyncClient,
     admin_auth_headers: dict[str, str],
 ) -> None:
-    site1 = (
+    service1 = (
         await api_client.post(
-            "/api/v1/admin/sites",
+            "/api/v1/admin/services",
             headers=admin_auth_headers,
-            json={"code": "S1", "nom": "Site Un"},
+            json={"code": "S1", "nom": "Service Un"},
         )
     ).json()
-    site2 = (
+    service2 = (
         await api_client.post(
-            "/api/v1/admin/sites",
+            "/api/v1/admin/services",
             headers=admin_auth_headers,
-            json={"code": "S2", "nom": "Site Deux"},
+            json={"code": "S2", "nom": "Service Deux"},
         )
     ).json()
 
@@ -195,73 +195,73 @@ async def test_departements_crud_filters_and_constraints(
         json={
             "code": "EXP",
             "nom": "Exploitation",
-            "site_id": site1["id"],
+            "service_id": service1["id"],
             "couleur": "red",
         },
     )
     assert bad_color.status_code == 422
 
-    # site_id inexistant -> 404
-    bad_site = await api_client.post(
+    # service_id inexistant -> 404
+    bad_service = await api_client.post(
         "/api/v1/admin/departements",
         headers=admin_auth_headers,
-        json={"code": "EXP", "nom": "Exploitation", "site_id": 99999},
+        json={"code": "EXP", "nom": "Exploitation", "service_id": 99999},
     )
-    assert bad_site.status_code == 404
-    assert bad_site.json()["code"] == "NOT_FOUND"
+    assert bad_service.status_code == 404
+    assert bad_service.json()["code"] == "NOT_FOUND"
 
-    # Create dept 1 (site 1)
+    # Create dept 1 (service 1)
     d1_resp = await api_client.post(
         "/api/v1/admin/departements",
         headers=admin_auth_headers,
         json={
             "code": "EXP",
             "nom": "Exploitation Un",
-            "site_id": site1["id"],
+            "service_id": service1["id"],
             "couleur": "#2563eb",
         },
     )
     assert d1_resp.status_code == 201
     d1 = d1_resp.json()
-    assert d1["site_nom"] == "Site Un"
+    assert d1["service_nom"] == "Service Un"
     assert d1["couleur"] == "#2563EB"
 
-    # Même code sur un autre site -> 201
+    # Même code sur un autre service -> 201
     d2_resp = await api_client.post(
         "/api/v1/admin/departements",
         headers=admin_auth_headers,
         json={
             "code": "EXP",
             "nom": "Exploitation Deux",
-            "site_id": site2["id"],
+            "service_id": service2["id"],
             "date_cloture": "2026-01-15",
         },
     )
     assert d2_resp.status_code == 201
     d2 = d2_resp.json()
-    assert d2["site_nom"] == "Site Deux"
+    assert d2["service_nom"] == "Service Deux"
 
-    # Même code sur le même site -> 409 CONFLICT_DUPLICATE
+    # Même code sur le même service -> 409 CONFLICT_DUPLICATE
     dup_resp = await api_client.post(
         "/api/v1/admin/departements",
         headers=admin_auth_headers,
         json={
             "code": "EXP",
             "nom": "Doublon",
-            "site_id": site1["id"],
+            "service_id": service1["id"],
         },
     )
     assert dup_resp.status_code == 409
     assert dup_resp.json()["code"] == "CONFLICT_DUPLICATE"
 
-    # Filtre site_id
-    by_site = await api_client.get(
-        f"/api/v1/admin/departements?site_id={site1['id']}",
+    # Filtre service_id
+    by_service = await api_client.get(
+        f"/api/v1/admin/departements?service_id={service1['id']}",
         headers=admin_auth_headers,
     )
-    assert by_site.status_code == 200
-    assert by_site.json()["total"] == 1
-    assert by_site.json()["items"][0]["id"] == d1["id"]
+    assert by_service.status_code == 200
+    assert by_service.json()["total"] == 1
+    assert by_service.json()["items"][0]["id"] == d1["id"]
 
     # Filtre include_closed=false
     open_only = await api_client.get(
@@ -276,21 +276,23 @@ async def test_departements_crud_filters_and_constraints(
     upd_resp = await api_client.put(
         f"/api/v1/admin/departements/{d1['id']}",
         headers=admin_auth_headers,
-        json={"nom": "Exploitation Modifiée", "site_id": site2["id"], "code": "EXP2"},
+        json={"nom": "Exploitation Modifiée", "service_id": service2["id"], "code": "EXP2"},
     )
     assert upd_resp.status_code == 200
     upd = upd_resp.json()
     assert upd["nom"] == "Exploitation Modifiée"
-    assert upd["site_nom"] == "Site Deux"
+    assert upd["service_nom"] == "Service Deux"
     assert upd["code"] == "EXP2"
 
-    # Suppression d'un site avec département rattaché -> 409 CONFLICT_IN_USE
-    del_site_in_use = await api_client.delete(
-        f"/api/v1/admin/sites/{site2['id']}",
+    # Suppression d'un service avec département rattaché -> 409 CONFLICT_IN_USE
+    del_service_in_use = await api_client.delete(
+        f"/api/v1/admin/services/{service2['id']}",
         headers=admin_auth_headers,
     )
-    assert del_site_in_use.status_code == 409
-    assert del_site_in_use.json()["code"] == "CONFLICT_IN_USE"
+    assert del_service_in_use.status_code == 409
+    assert del_service_in_use.json()["code"] == "CONFLICT_IN_USE"
+    assert del_service_in_use.json()["context"]["entity"] == "service"
+    assert del_service_in_use.json()["context"]["can_close"] is False
 
     # Delete dept 1
     del_d1 = await api_client.delete(
@@ -300,13 +302,13 @@ async def test_departements_crud_filters_and_constraints(
     assert del_d1.status_code == 204
 
 
-async def test_sites_and_departements_rbac_non_admin_403(
+async def test_services_and_departements_rbac_non_admin_403(
     api_client: httpx.AsyncClient,
     db_session: AsyncSession,
 ) -> None:
     headers = await _user_headers(db_session, "U_RBAC_21")
 
-    for path in ("/api/v1/admin/sites", "/api/v1/admin/departements"):
+    for path in ("/api/v1/admin/services", "/api/v1/admin/departements"):
         resp = await api_client.get(path, headers=headers)
         assert resp.status_code == 403
         assert resp.json()["code"] == "ADMIN_REQUIRED"

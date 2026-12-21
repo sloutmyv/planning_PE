@@ -1,18 +1,21 @@
 """Endpoints CRUD d'administration pour les Agents (Users)."""
 from fastapi import APIRouter, Depends, Query, Response, status
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.deps import require_admin
 from app.core.exceptions import AppError
+from app.models.affectation_agent_poste import AffectationAgentPoste
 from app.models.departement import Departement
-from app.models.site import Site
+from app.models.poste import Poste
+from app.models.service import Service
 from app.models.team import Team
 from app.models.user import TypeAgent, User, UserRole, UserStatut
 from app.schemas.agent import AgentCreate, AgentOut, AgentUpdate
 from app.schemas.common import PaginatedResponse, build_paginated
+from app.services.deletion_guard import build_link_group, raise_conflict_in_use
 
 router = APIRouter(
     prefix="/agents",
@@ -23,7 +26,7 @@ router = APIRouter(
 
 def _to_out(
     user: User,
-    site_nom: str | None,
+    service_nom: str | None,
     departement_nom: str | None,
     equipe_nom: str | None,
 ) -> AgentOut:
@@ -37,19 +40,10 @@ def _to_out(
         role=user.role,
         statut=user.statut,
         type_agent=user.type_agent,
-        manager=user.manager,
-        cadre=user.cadre,
         acces_planning=user.acces_planning,
-        eligible_derogation_60h=user.eligible_derogation_60h,
-        quotite=user.quotite,
-        contrat_heures=user.contrat_heures,
-        is_cadre_astreinte=user.is_cadre_astreinte,
-        is_chef_centrale=user.is_chef_centrale,
-        is_delegataire_chef=user.is_delegataire_chef,
-        is_top5=user.is_top5,
         date_depart=user.date_depart,
-        site_id=user.site_id,
-        site_nom=site_nom,
+        service_id=user.service_id,
+        service_nom=service_nom,
         departement_id=user.departement_id,
         departement_nom=departement_nom,
         equipe_id=user.equipe_id,
@@ -87,16 +81,16 @@ def _raise_duplicate_error(exc: IntegrityError) -> None:
 
 async def _validate_fks(
     db: AsyncSession,
-    site_id: int | None,
+    service_id: int | None,
     departement_id: int | None,
     equipe_id: int | None,
 ) -> None:
-    if site_id is not None:
+    if service_id is not None:
         exists = (
-            await db.execute(select(Site.id).where(Site.id == site_id))
+            await db.execute(select(Service.id).where(Service.id == service_id))
         ).scalar_one_or_none()
         if exists is None:
-            raise AppError(404, "Site introuvable", "NOT_FOUND", field="site_id")
+            raise AppError(404, "Service introuvable", "NOT_FOUND", field="service_id")
     if departement_id is not None:
         exists = (
             await db.execute(
@@ -128,8 +122,8 @@ async def _get_agent_or_404(db: AsyncSession, agent_id: int) -> User:
 
 async def _load_agent_out(db: AsyncSession, user_id: int) -> AgentOut:
     result = await db.execute(
-        select(User, Site.nom, Departement.nom, Team.nom)
-        .outerjoin(Site, User.site_id == Site.id)
+        select(User, Service.nom, Departement.nom, Team.nom)
+        .outerjoin(Service, User.service_id == Service.id)
         .outerjoin(Departement, User.departement_id == Departement.id)
         .outerjoin(Team, User.equipe_id == Team.id)
         .where(User.id == user_id)
@@ -137,8 +131,8 @@ async def _load_agent_out(db: AsyncSession, user_id: int) -> AgentOut:
     row = result.one_or_none()
     if row is None:
         raise AppError(404, "Agent introuvable", "NOT_FOUND", field="agent_id")
-    user, site_nom, departement_nom, equipe_nom = row
-    return _to_out(user, site_nom, departement_nom, equipe_nom)
+    user, service_nom, departement_nom, equipe_nom = row
+    return _to_out(user, service_nom, departement_nom, equipe_nom)
 
 
 @router.get("", response_model=PaginatedResponse[AgentOut])
@@ -150,7 +144,7 @@ async def list_agents(
     statut: UserStatut | None = Query(None),
     type_agent: TypeAgent | None = Query(None),
     role: UserRole | None = Query(None),
-    site_id: int | None = Query(None),
+    service_id: int | None = Query(None),
     departement_id: int | None = Query(None),
     equipe_id: int | None = Query(None),
     db: AsyncSession = Depends(get_db),
@@ -175,8 +169,8 @@ async def list_agents(
         filters.append(User.type_agent == type_agent)
     if role is not None:
         filters.append(User.role == role)
-    if site_id is not None:
-        filters.append(User.site_id == site_id)
+    if service_id is not None:
+        filters.append(User.service_id == service_id)
     if departement_id is not None:
         filters.append(User.departement_id == departement_id)
     if equipe_id is not None:
@@ -184,8 +178,8 @@ async def list_agents(
 
     count_stmt = select(func.count(User.id))
     items_stmt = (
-        select(User, Site.nom, Departement.nom, Team.nom)
-        .outerjoin(Site, User.site_id == Site.id)
+        select(User, Service.nom, Departement.nom, Team.nom)
+        .outerjoin(Service, User.service_id == Service.id)
         .outerjoin(Departement, User.departement_id == Departement.id)
         .outerjoin(Team, User.equipe_id == Team.id)
     )
@@ -202,8 +196,8 @@ async def list_agents(
     rows = (await db.execute(items_stmt)).all()
     return build_paginated(
         items=[
-            _to_out(user, site_nom, departement_nom, equipe_nom)
-            for user, site_nom, departement_nom, equipe_nom in rows
+            _to_out(user, service_nom, departement_nom, equipe_nom)
+            for user, service_nom, departement_nom, equipe_nom in rows
         ],
         total=total,
         page=page,
@@ -226,7 +220,9 @@ async def create_agent(
     db: AsyncSession = Depends(get_db),
 ) -> AgentOut:
     """Crée un nouvel agent."""
-    await _validate_fks(db, payload.site_id, payload.departement_id, payload.equipe_id)
+    await _validate_fks(
+        db, payload.service_id, payload.departement_id, payload.equipe_id
+    )
 
     agent = User(**payload.model_dump())
     db.add(agent)
@@ -263,7 +259,7 @@ async def update_agent(
 
     await _validate_fks(
         db,
-        updates.get("site_id") if "site_id" in updates else None,
+        updates.get("service_id") if "service_id" in updates else None,
         updates.get("departement_id") if "departement_id" in updates else None,
         updates.get("equipe_id") if "equipe_id" in updates else None,
     )
@@ -294,6 +290,71 @@ async def delete_agent(
             "CANNOT_DELETE_SELF",
         )
 
+    mgr_count = int(
+        (
+            await db.execute(
+                select(func.count(Team.id)).where(Team.manager_id == agent_id)
+            )
+        ).scalar_one()
+    )
+    mgr_rows = [
+        (row.id, f"{row.code} — {row.nom}")
+        for row in (
+            await db.execute(
+                select(Team.id, Team.code, Team.nom)
+                .where(Team.manager_id == agent_id)
+                .order_by(Team.nom, Team.id)
+                .limit(10)
+            )
+        ).all()
+    ]
+
+    aff_count = int(
+        (
+            await db.execute(
+                select(func.count(AffectationAgentPoste.id)).where(
+                    AffectationAgentPoste.user_id == agent_id
+                )
+            )
+        ).scalar_one()
+    )
+    aff_rows = [
+        (row.id, f"{row.team_code} / {row.poste_code}")
+        for row in (
+            await db.execute(
+                select(
+                    AffectationAgentPoste.id,
+                    Team.code.label("team_code"),
+                    Poste.code.label("poste_code"),
+                )
+                .join(Team, AffectationAgentPoste.equipe_id == Team.id)
+                .join(Poste, AffectationAgentPoste.poste_id == Poste.id)
+                .where(AffectationAgentPoste.user_id == agent_id)
+                .order_by(AffectationAgentPoste.date_debut, AffectationAgentPoste.id)
+                .limit(10)
+            )
+        ).all()
+    ]
+
+    raise_conflict_in_use(
+        entity="agent",
+        entity_id=agent_id,
+        field="agent_id",
+        can_close=True,
+        links=[
+            build_link_group(
+                "managed_teams", "Équipes managées", mgr_rows, mgr_count
+            ),
+            build_link_group(
+                "affectations_agent_poste",
+                "Affectations sur postes",
+                aff_rows,
+                aff_count,
+            ),
+        ],
+        detail="Impossible de supprimer cet agent car il est référencé par d'autres enregistrements",
+    )
+
     await db.delete(agent)
     try:
         await db.commit()
@@ -306,3 +367,29 @@ async def delete_agent(
             field="agent_id",
         ) from exc
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/{agent_id}/detach-links")
+async def detach_agent_links(
+    agent_id: int,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, dict[str, int]]:
+    """Détache un agent des équipes dont il est manager et supprime ses affectations."""
+    await _get_agent_or_404(db, agent_id)
+
+    mgr_res = await db.execute(
+        update(Team).where(Team.manager_id == agent_id).values(manager_id=None)
+    )
+    aff_res = await db.execute(
+        delete(AffectationAgentPoste).where(
+            AffectationAgentPoste.user_id == agent_id
+        )
+    )
+    await db.commit()
+
+    return {
+        "detached": {
+            "managed_teams": int(mgr_res.rowcount or 0),
+            "affectations_agent_poste": int(aff_res.rowcount or 0),
+        }
+    }

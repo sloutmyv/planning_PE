@@ -1,4 +1,4 @@
-"""Tests CRUD et validations pour les Agents (Bloc 2.3)."""
+"""Tests CRUD et validations pour les Agents (Étape B)."""
 from datetime import date
 
 import httpx
@@ -9,7 +9,7 @@ from app.models.user import User, UserRole
 
 
 async def _user_headers(db_session: AsyncSession, matricule: str) -> dict[str, str]:
-    user = User(matricule=matricule, nom="Agent", prenom="Simple", role=UserRole.user)
+    user = User(matricule=matricule, nom="Agent", prenom="Simple", role=UserRole.agent)
     db_session.add(user)
     await db_session.commit()
     await db_session.refresh(user)
@@ -21,18 +21,18 @@ async def _create_org_hierarchy(
     api_client: httpx.AsyncClient,
     admin_auth_headers: dict[str, str],
 ) -> tuple[dict, dict, dict]:
-    site = (
+    service = (
         await api_client.post(
-            "/api/v1/admin/sites",
+            "/api/v1/admin/services",
             headers=admin_auth_headers,
-            json={"code": "S_AG", "nom": "Site Agents"},
+            json={"code": "S_AG", "nom": "Service Agents"},
         )
     ).json()
     dept = (
         await api_client.post(
             "/api/v1/admin/departements",
             headers=admin_auth_headers,
-            json={"code": "D_AG", "nom": "Exploitation", "site_id": site["id"]},
+            json={"code": "D_AG", "nom": "Exploitation", "service_id": service["id"]},
         )
     ).json()
     team = (
@@ -42,14 +42,14 @@ async def _create_org_hierarchy(
             json={"code": "E_AG", "nom": "Équipe Quart A", "departement_id": dept["id"]},
         )
     ).json()
-    return site, dept, team
+    return service, dept, team
 
 
-async def test_agents_crud_lifecycle_and_forbidden_fields(
+async def test_agents_crud_lifecycle_and_computed_acces(
     api_client: httpx.AsyncClient,
     admin_auth_headers: dict[str, str],
 ) -> None:
-    site, dept, team = await _create_org_hierarchy(api_client, admin_auth_headers)
+    service, dept, team = await _create_org_hierarchy(api_client, admin_auth_headers)
 
     create_resp = await api_client.post(
         "/api/v1/admin/agents",
@@ -63,17 +63,7 @@ async def test_agents_crud_lifecycle_and_forbidden_fields(
             "role": "manager",
             "statut": "maitrise",
             "type_agent": "enercal",
-            "manager": True,
-            "cadre": False,
-            "acces_planning": "ecriture_equipe",
-            "eligible_derogation_60h": True,
-            "quotite": 80,
-            "contrat_heures": 1680,
-            "is_cadre_astreinte": True,
-            "is_chef_centrale": False,
-            "is_delegataire_chef": True,
-            "is_top5": True,
-            "site_id": site["id"],
+            "service_id": service["id"],
             "departement_id": dept["id"],
             "equipe_id": team["id"],
             "is_active": True,
@@ -89,27 +79,31 @@ async def test_agents_crud_lifecycle_and_forbidden_fields(
     assert created["role"] == "manager"
     assert created["statut"] == "maitrise"
     assert created["type_agent"] == "enercal"
-    assert created["manager"] is True
-    assert created["cadre"] is False
     assert created["acces_planning"] == "ecriture_equipe"
-    assert created["eligible_derogation_60h"] is True
-    assert created["quotite"] == 80
-    assert created["contrat_heures"] == 1680
-    assert created["is_cadre_astreinte"] is True
-    assert created["is_chef_centrale"] is False
-    assert created["is_delegataire_chef"] is True
-    assert created["is_top5"] is True
-    assert created["site_id"] == site["id"]
-    assert created["site_nom"] == "Site Agents"
+    assert created["service_id"] == service["id"]
+    assert created["service_nom"] == "Service Agents"
     assert created["departement_id"] == dept["id"]
     assert created["departement_nom"] == "Exploitation"
     assert created["equipe_id"] == team["id"]
     assert created["equipe_nom"] == "Équipe Quart A"
     assert created["is_local_account"] is False
     assert created["is_active"] is True
-    assert "password_hash" not in created
-    assert "n_chambre" not in created
-    assert "arret_navette" not in created
+    for forbidden_field in (
+        "password_hash",
+        "n_chambre",
+        "arret_navette",
+        "manager",
+        "cadre",
+        "eligible_derogation_60h",
+        "quotite",
+        "contrat_heures",
+        "is_cadre_astreinte",
+        "is_chef_centrale",
+        "is_delegataire_chef",
+        "is_top5",
+        "site_id",
+    ):
+        assert forbidden_field not in created
     agent_id = created["id"]
 
     # Get
@@ -120,7 +114,7 @@ async def test_agents_crud_lifecycle_and_forbidden_fields(
     assert get_resp.status_code == 200
     assert get_resp.json()["equipe_nom"] == "Équipe Quart A"
 
-    # Update
+    # Update (inclut changement de rôle -> acces_planning recalculé)
     upd_resp = await api_client.put(
         f"/api/v1/admin/agents/{agent_id}",
         headers=admin_auth_headers,
@@ -128,9 +122,7 @@ async def test_agents_crud_lifecycle_and_forbidden_fields(
             "nom": "Martin-Dupont",
             "email": "",
             "telephone": "   ",
-            "quotite": 100,
-            "contrat_heures": 2100,
-            "eligible_derogation_60h": False,
+            "role": "cadre",
             "equipe_id": None,
         },
     )
@@ -139,12 +131,11 @@ async def test_agents_crud_lifecycle_and_forbidden_fields(
     assert updated["nom"] == "Martin-Dupont"
     assert updated["email"] is None
     assert updated["telephone"] is None
-    assert updated["quotite"] == 100
-    assert updated["contrat_heures"] == 2100
-    assert updated["eligible_derogation_60h"] is False
+    assert updated["role"] == "cadre"
+    assert updated["acces_planning"] == "ecriture_service"
     assert updated["equipe_id"] is None
     assert updated["equipe_nom"] is None
-    assert updated["site_nom"] == "Site Agents"
+    assert updated["service_nom"] == "Service Agents"
 
     # Delete
     del_resp = await api_client.delete(
@@ -165,7 +156,7 @@ async def test_agents_departed_filters_and_pagination(
     api_client: httpx.AsyncClient,
     admin_auth_headers: dict[str, str],
 ) -> None:
-    site, dept, team = await _create_org_hierarchy(api_client, admin_auth_headers)
+    service, dept, team = await _create_org_hierarchy(api_client, admin_auth_headers)
 
     a1 = await api_client.post(
         "/api/v1/admin/agents",
@@ -178,7 +169,7 @@ async def test_agents_departed_filters_and_pagination(
             "role": "cadre",
             "statut": "encadrant",
             "type_agent": "enercal",
-            "site_id": site["id"],
+            "service_id": service["id"],
             "departement_id": dept["id"],
             "equipe_id": team["id"],
         },
@@ -190,7 +181,7 @@ async def test_agents_departed_filters_and_pagination(
             "matricule": "EXT2",
             "nom": "Durand",
             "prenom": "Alice",
-            "role": "user",
+            "role": "agent",
             "statut": "executant",
             "type_agent": "externe",
         },
@@ -202,7 +193,7 @@ async def test_agents_departed_filters_and_pagination(
             "matricule": "DEP3",
             "nom": "Ancien",
             "prenom": "Marc",
-            "role": "user",
+            "role": "agent",
             "statut": "maitrise",
             "type_agent": "enercal",
             "date_depart": date(2025, 11, 30).isoformat(),
@@ -243,7 +234,7 @@ async def test_agents_departed_filters_and_pagination(
     # Filtres combinés
     filt_resp = await api_client.get(
         f"/api/v1/admin/agents?statut=encadrant&type_agent=enercal&role=cadre"
-        f"&site_id={site['id']}&departement_id={dept['id']}&equipe_id={team['id']}",
+        f"&service_id={service['id']}&departement_id={dept['id']}&equipe_id={team['id']}",
         headers=admin_auth_headers,
     )
     assert filt_resp.status_code == 200
@@ -274,13 +265,13 @@ async def test_agents_validations_duplicates_and_fks(
     admin_auth_headers: dict[str, str],
 ) -> None:
     # FKs invalides -> 404
-    bad_site = await api_client.post(
+    bad_service = await api_client.post(
         "/api/v1/admin/agents",
         headers=admin_auth_headers,
-        json={"matricule": "FK1", "nom": "A", "prenom": "B", "site_id": 99999},
+        json={"matricule": "FK1", "nom": "A", "prenom": "B", "service_id": 99999},
     )
-    assert bad_site.status_code == 404
-    assert bad_site.json()["code"] == "NOT_FOUND"
+    assert bad_service.status_code == 404
+    assert bad_service.json()["code"] == "NOT_FOUND"
 
     bad_dept = await api_client.post(
         "/api/v1/admin/agents",
@@ -300,9 +291,9 @@ async def test_agents_validations_duplicates_and_fks(
 
     # Validations 422
     for invalid_payload in (
-        {"matricule": "V1", "nom": "A", "prenom": "B", "quotite": 0},
-        {"matricule": "V2", "nom": "A", "prenom": "B", "quotite": 101},
-        {"matricule": "V3", "nom": "A", "prenom": "B", "contrat_heures": 0},
+        {"matricule": "   ", "nom": "A", "prenom": "B"},
+        {"matricule": "V2", "nom": "  ", "prenom": "B"},
+        {"matricule": "V3", "nom": "A", "prenom": "B", "role": "user"},
     ):
         resp = await api_client.post(
             "/api/v1/admin/agents",
@@ -326,6 +317,8 @@ async def test_agents_validations_duplicates_and_fks(
     assert no_email_2.status_code == 201
     assert no_email_1.json()["email"] is None
     assert no_email_2.json()["email"] is None
+    assert no_email_1.json()["role"] == "agent"
+    assert no_email_1.json()["acces_planning"] == "lecture_seul"
     agent_id = no_email_1.json()["id"]
 
     # Null explicite sur champs requis lors de l'update -> 422
@@ -336,16 +329,6 @@ async def test_agents_validations_duplicates_and_fks(
         "role",
         "statut",
         "type_agent",
-        "manager",
-        "cadre",
-        "acces_planning",
-        "eligible_derogation_60h",
-        "quotite",
-        "contrat_heures",
-        "is_cadre_astreinte",
-        "is_chef_centrale",
-        "is_delegataire_chef",
-        "is_top5",
         "is_active",
     ):
         resp = await api_client.put(
@@ -417,7 +400,7 @@ async def test_agents_self_protection_and_rbac(
     demote_self = await api_client.put(
         f"/api/v1/admin/agents/{admin_id}",
         headers=admin_auth_headers,
-        json={"role": "user"},
+        json={"role": "agent"},
     )
     assert demote_self.status_code == 409
     assert demote_self.json()["code"] == "CANNOT_LOCK_SELF"

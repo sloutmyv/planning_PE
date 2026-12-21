@@ -1,5 +1,5 @@
 """Schémas Pydantic de l'API."""
-from app.schemas.admin import AdminDashboardCounts, AdminDashboardOut
+from app.schemas.admin import AdminDashboardCounts, AdminDashboardOut, SetupStatusOut
 from app.schemas.agent import AgentBase, AgentCreate, AgentOut, AgentUpdate
 from app.schemas.auth import LoginRequest, TokenResponse, UserAuthOut
 from app.schemas.common import (
@@ -13,6 +13,7 @@ from app.schemas.common import (
 from app.schemas.departement import (
     DepartementBase,
     DepartementCreate,
+    DepartementDetachLinksRequest,
     DepartementOut,
     DepartementUpdate,
 )
@@ -31,18 +32,32 @@ from app.schemas.plan_roulement import (
     validate_sequence_against_duration,
 )
 from app.schemas.poste import PosteBase, PosteCreate, PosteOut, PosteUpdate
+from app.schemas.service import (
+    ServiceBase,
+    ServiceCreate,
+    ServiceDetachLinksRequest,
+    ServiceOut,
+    ServiceUpdate,
+)
 from app.schemas.shift_type import (
     ShiftTypeBase,
     ShiftTypeCreate,
     ShiftTypeOut,
     ShiftTypeUpdate,
 )
-from app.schemas.site import SiteBase, SiteCreate, SiteOut, SiteUpdate
 from app.schemas.team import (
+    AgentPosteAssignRequest,
+    CompositionAgentOut,
+    CompositionPosteOut,
+    CompositionUnassignedAgentOut,
     ManagerOptionOut,
     TeamBase,
+    TeamCompositionOut,
     TeamCreate,
+    TeamDetachLinksRequest,
     TeamOut,
+    TeamPosteAttachRequest,
+    TeamPosteLinkOut,
     TeamUpdate,
 )
 
@@ -52,9 +67,14 @@ __all__ = [
     "AgentBase",
     "AgentCreate",
     "AgentOut",
+    "AgentPosteAssignRequest",
     "AgentUpdate",
+    "CompositionAgentOut",
+    "CompositionPosteOut",
+    "CompositionUnassignedAgentOut",
     "DepartementBase",
     "DepartementCreate",
+    "DepartementDetachLinksRequest",
     "DepartementOut",
     "DepartementUpdate",
     "HEX_COLOR_RE",
@@ -74,17 +94,23 @@ __all__ = [
     "PosteUpdate",
     "SequenceJour",
     "SequenceSemaine",
+    "ServiceBase",
+    "ServiceCreate",
+    "ServiceDetachLinksRequest",
+    "ServiceOut",
+    "ServiceUpdate",
+    "SetupStatusOut",
     "ShiftTypeBase",
     "ShiftTypeCreate",
     "ShiftTypeOut",
     "ShiftTypeUpdate",
-    "SiteBase",
-    "SiteCreate",
-    "SiteOut",
-    "SiteUpdate",
     "TeamBase",
+    "TeamCompositionOut",
     "TeamCreate",
+    "TeamDetachLinksRequest",
     "TeamOut",
+    "TeamPosteAttachRequest",
+    "TeamPosteLinkOut",
     "TeamUpdate",
     "TokenResponse",
     "UserAuthOut",

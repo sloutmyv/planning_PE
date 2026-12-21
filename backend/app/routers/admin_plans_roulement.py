@@ -10,7 +10,7 @@ from app.core.deps import require_admin
 from app.core.exceptions import AppError
 from app.models.plan_roulement import PlanRoulement, TypePlanRoulement
 from app.models.plan_roulement_journalier import PlanRoulementJournalier
-from app.models.site import Site
+from app.models.service import Service
 from app.schemas.common import PaginatedResponse, build_paginated
 from app.schemas.plan_roulement import (
     PlanRoulementCreate,
@@ -27,7 +27,7 @@ router = APIRouter(
 )
 
 
-def _to_out(plan: PlanRoulement, site_nom: str | None) -> PlanRoulementOut:
+def _to_out(plan: PlanRoulement, service_nom: str | None) -> PlanRoulementOut:
     return PlanRoulementOut(
         id=plan.id,
         nom=plan.nom,
@@ -36,19 +36,19 @@ def _to_out(plan: PlanRoulement, site_nom: str | None) -> PlanRoulementOut:
         temps_pause=plan.temps_pause,
         duree_semaines=plan.duree_semaines,
         sequence=[SequenceSemaine.model_validate(s) for s in plan.sequence],
-        site_id=plan.site_id,
-        site_nom=site_nom,
+        service_id=plan.service_id,
+        service_nom=service_nom,
         created_at=plan.created_at,
         updated_at=plan.updated_at,
     )
 
 
-async def _get_site_or_404(db: AsyncSession, site_id: int) -> Site:
-    result = await db.execute(select(Site).where(Site.id == site_id))
-    site = result.scalar_one_or_none()
-    if site is None:
-        raise AppError(404, "Site introuvable", "NOT_FOUND", field="site_id")
-    return site
+async def _get_service_or_404(db: AsyncSession, service_id: int) -> Service:
+    result = await db.execute(select(Service).where(Service.id == service_id))
+    service = result.scalar_one_or_none()
+    if service is None:
+        raise AppError(404, "Service introuvable", "NOT_FOUND", field="service_id")
+    return service
 
 
 async def _get_plan_or_404(db: AsyncSession, plan_id: int) -> PlanRoulement:
@@ -66,10 +66,10 @@ async def _get_plan_or_404(db: AsyncSession, plan_id: int) -> PlanRoulement:
 async def _validate_sequence_plans(
     db: AsyncSession,
     sequence: list[SequenceSemaine],
-    site_id: int,
-) -> Site:
-    """Vérifie l'existence du site et la validité métier des plans journaliers référencés."""
-    site = await _get_site_or_404(db, site_id)
+    service_id: int,
+) -> Service:
+    """Vérifie l'existence du service et la validité métier des plans journaliers référencés."""
+    service = await _get_service_or_404(db, service_id)
 
     plan_ids = {
         jour.plan_journalier_id
@@ -78,7 +78,7 @@ async def _validate_sequence_plans(
         if jour.plan_journalier_id is not None
     }
     if not plan_ids:
-        return site
+        return service
 
     plans = (
         await db.execute(
@@ -100,11 +100,11 @@ async def _validate_sequence_plans(
 
     for pid in sorted(plan_ids):
         plan = plans_by_id[pid]
-        if plan.site_id != site_id:
+        if plan.service_id != service_id:
             raise AppError(
                 422,
-                f"Le plan journalier '{plan.nom}' (id={plan.id}) n'appartient pas au site sélectionné",
-                "PLAN_JOURNALIER_SITE_MISMATCH",
+                f"Le plan journalier '{plan.nom}' (id={plan.id}) n'appartient pas au service sélectionné",
+                "PLAN_JOURNALIER_SERVICE_MISMATCH",
                 field="sequence",
             )
         if not plan.type_horaire.utilisable_dans_roulement:
@@ -115,7 +115,7 @@ async def _validate_sequence_plans(
                 field="sequence",
             )
 
-    return site
+    return service
 
 
 @router.get("", response_model=PaginatedResponse[PlanRoulementOut])
@@ -123,11 +123,11 @@ async def list_plans_roulement(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=200),
     search: str | None = Query(None),
-    site_id: int | None = Query(None),
+    service_id: int | None = Query(None),
     type: TypePlanRoulement | None = Query(None),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[PlanRoulementOut]:
-    """Liste paginée des plans de roulement avec filtres et jointure site."""
+    """Liste paginée des plans de roulement avec filtres et jointure service."""
     filters = []
     if search is not None and search.strip():
         pattern = f"%{search.strip()}%"
@@ -137,14 +137,14 @@ async def list_plans_roulement(
                 PlanRoulement.description.ilike(pattern),
             )
         )
-    if site_id is not None:
-        filters.append(PlanRoulement.site_id == site_id)
+    if service_id is not None:
+        filters.append(PlanRoulement.service_id == service_id)
     if type is not None:
         filters.append(PlanRoulement.type == type)
 
     count_stmt = select(func.count(PlanRoulement.id))
-    items_stmt = select(PlanRoulement, Site.nom).join(
-        Site, PlanRoulement.site_id == Site.id
+    items_stmt = select(PlanRoulement, Service.nom).join(
+        Service, PlanRoulement.service_id == Service.id
     )
     if filters:
         count_stmt = count_stmt.where(*filters)
@@ -158,7 +158,7 @@ async def list_plans_roulement(
     )
     rows = (await db.execute(items_stmt)).all()
     return build_paginated(
-        items=[_to_out(plan, site_nom) for plan, site_nom in rows],
+        items=[_to_out(plan, service_nom) for plan, service_nom in rows],
         total=total,
         page=page,
         page_size=page_size,
@@ -172,8 +172,8 @@ async def get_plan_roulement(
 ) -> PlanRoulementOut:
     """Retourne le détail d'un plan de roulement par son identifiant."""
     result = await db.execute(
-        select(PlanRoulement, Site.nom)
-        .join(Site, PlanRoulement.site_id == Site.id)
+        select(PlanRoulement, Service.nom)
+        .join(Service, PlanRoulement.service_id == Service.id)
         .where(PlanRoulement.id == plan_id)
     )
     row = result.one_or_none()
@@ -181,8 +181,8 @@ async def get_plan_roulement(
         raise AppError(
             404, "Plan de roulement introuvable", "NOT_FOUND", field="plan_id"
         )
-    plan, site_nom = row
-    return _to_out(plan, site_nom)
+    plan, service_nom = row
+    return _to_out(plan, service_nom)
 
 
 @router.post("", response_model=PlanRoulementOut, status_code=status.HTTP_201_CREATED)
@@ -190,12 +190,14 @@ async def create_plan_roulement(
     payload: PlanRoulementCreate,
     db: AsyncSession = Depends(get_db),
 ) -> PlanRoulementOut:
-    """Crée un nouveau plan de roulement rattaché à un site."""
+    """Crée un nouveau plan de roulement rattaché à un service."""
     try:
         validate_sequence_against_duration(payload.sequence, payload.duree_semaines)
     except ValueError as exc:
         raise AppError(422, str(exc), "INVALID_SEQUENCE", field="sequence") from exc
-    site = await _validate_sequence_plans(db, payload.sequence, payload.site_id)
+    service = await _validate_sequence_plans(
+        db, payload.sequence, payload.service_id
+    )
 
     plan = PlanRoulement(**payload.model_dump())
     db.add(plan)
@@ -205,12 +207,12 @@ async def create_plan_roulement(
         await db.rollback()
         raise AppError(
             409,
-            "Un plan de roulement avec ce nom existe déjà sur ce site",
+            "Un plan de roulement avec ce nom existe déjà sur ce service",
             "CONFLICT_DUPLICATE",
             field="nom",
         ) from exc
     await db.refresh(plan)
-    return _to_out(plan, site.nom)
+    return _to_out(plan, service.nom)
 
 
 @router.put("/{plan_id}", response_model=PlanRoulementOut)
@@ -223,7 +225,7 @@ async def update_plan_roulement(
     plan = await _get_plan_or_404(db, plan_id)
     updates = payload.model_dump(exclude_unset=True)
 
-    new_site_id = updates.get("site_id", plan.site_id)
+    new_service_id = updates.get("service_id", plan.service_id)
     new_duree_semaines = updates.get("duree_semaines", plan.duree_semaines)
     new_sequence = (
         payload.sequence
@@ -235,7 +237,7 @@ async def update_plan_roulement(
         validate_sequence_against_duration(new_sequence, new_duree_semaines)
     except ValueError as exc:
         raise AppError(422, str(exc), "INVALID_SEQUENCE", field="sequence") from exc
-    site = await _validate_sequence_plans(db, new_sequence, new_site_id)
+    service = await _validate_sequence_plans(db, new_sequence, new_service_id)
 
     for field_name, value in updates.items():
         setattr(plan, field_name, value)
@@ -245,12 +247,12 @@ async def update_plan_roulement(
         await db.rollback()
         raise AppError(
             409,
-            "Un plan de roulement avec ce nom existe déjà sur ce site",
+            "Un plan de roulement avec ce nom existe déjà sur ce service",
             "CONFLICT_DUPLICATE",
             field="nom",
         ) from exc
     await db.refresh(plan)
-    return _to_out(plan, site.nom)
+    return _to_out(plan, service.nom)
 
 
 @router.delete("/{plan_id}", status_code=status.HTTP_204_NO_CONTENT)

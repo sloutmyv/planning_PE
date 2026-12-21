@@ -1,0 +1,679 @@
+"""Tests d'intégration pour setup-status, composition d'équipe, verrouillage/détachement et accès service."""
+from datetime import date, timedelta
+
+import httpx
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.deps import assert_service_access
+from app.core.exceptions import AppError
+from app.models.user import AccesPlanning, User, UserRole
+
+
+async def test_setup_status_counts(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+) -> None:
+    empty_resp = await api_client.get(
+        "/api/v1/admin/setup-status",
+        headers=admin_auth_headers,
+    )
+    assert empty_resp.status_code == 200
+    assert empty_resp.json() == {
+        "services": 0,
+        "departements": 0,
+        "equipes": 0,
+        "postes": 0,
+        "equipe_postes": 0,
+        "agents": 1,  # ADM_TEST créé par la fixture
+        "affectations_agent_poste": 0,
+        "types_horaire": 0,
+        "types_horaire_roulement": 0,
+        "plans_journalier": 0,
+        "plans_journalier_roulement": 0,
+        "plans_roulement": 0,
+    }
+
+    service = (
+        await api_client.post(
+            "/api/v1/admin/services",
+            headers=admin_auth_headers,
+            json={"code": "DON", "nom": "Doniambo"},
+        )
+    ).json()
+    dept = (
+        await api_client.post(
+            "/api/v1/admin/departements",
+            headers=admin_auth_headers,
+            json={"code": "EXP", "nom": "Exploitation", "service_id": service["id"]},
+        )
+    ).json()
+    team = (
+        await api_client.post(
+            "/api/v1/admin/equipes",
+            headers=admin_auth_headers,
+            json={"code": "Q1", "nom": "Quart 1", "departement_id": dept["id"]},
+        )
+    ).json()
+    poste = (
+        await api_client.post(
+            "/api/v1/admin/postes",
+            headers=admin_auth_headers,
+            json={"code": "CDM", "nom": "Chef de quart"},
+        )
+    ).json()
+    await api_client.post(
+        f"/api/v1/admin/equipes/{team['id']}/postes",
+        headers=admin_auth_headers,
+        json={"poste_id": poste["id"]},
+    )
+    agent = (
+        await api_client.post(
+            "/api/v1/admin/agents",
+            headers=admin_auth_headers,
+            json={"matricule": "AG1", "nom": "Test", "prenom": "One"},
+        )
+    ).json()
+    await api_client.post(
+        f"/api/v1/admin/equipes/{team['id']}/postes/{poste['id']}/agents",
+        headers=admin_auth_headers,
+        json={
+            "user_id": agent["id"],
+            "date_debut": date.today().isoformat(),
+        },
+    )
+    t_r = (
+        await api_client.post(
+            "/api/v1/admin/types-horaire",
+            headers=admin_auth_headers,
+            json={
+                "code": "JTC",
+                "nom": "Jour",
+                "couleur": "#2563EB",
+                "utilisable_dans_roulement": True,
+            },
+        )
+    ).json()
+    t_nr = (
+        await api_client.post(
+            "/api/v1/admin/types-horaire",
+            headers=admin_auth_headers,
+            json={
+                "code": "CP",
+                "nom": "Congés",
+                "couleur": "#10B981",
+                "utilisable_dans_roulement": False,
+            },
+        )
+    ).json()
+    pj_r = (
+        await api_client.post(
+            "/api/v1/admin/plans-journalier",
+            headers=admin_auth_headers,
+            json={
+                "nom": "Plan Jour",
+                "type_horaire_id": t_r["id"],
+                "service_id": service["id"],
+            },
+        )
+    ).json()
+    await api_client.post(
+        "/api/v1/admin/plans-journalier",
+        headers=admin_auth_headers,
+        json={
+            "nom": "Plan CP",
+            "type_horaire_id": t_nr["id"],
+            "service_id": service["id"],
+        },
+    )
+    await api_client.post(
+        "/api/v1/admin/plans-roulement",
+        headers=admin_auth_headers,
+        json={
+            "nom": "Cycle 1",
+            "duree_semaines": 1,
+            "service_id": service["id"],
+            "sequence": [
+                {"semaine": 1, "jours": [{"jour": 1, "plan_journalier_id": pj_r["id"]}]}
+            ],
+        },
+    )
+
+    resp = await api_client.get(
+        "/api/v1/admin/setup-status",
+        headers=admin_auth_headers,
+    )
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "services": 1,
+        "departements": 1,
+        "equipes": 1,
+        "postes": 1,
+        "equipe_postes": 1,
+        "agents": 2,
+        "affectations_agent_poste": 1,
+        "types_horaire": 2,
+        "types_horaire_roulement": 1,
+        "plans_journalier": 2,
+        "plans_journalier_roulement": 1,
+        "plans_roulement": 1,
+    }
+
+
+async def test_team_composition_overlap_and_unassigned_agents(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+) -> None:
+    service = (
+        await api_client.post(
+            "/api/v1/admin/services",
+            headers=admin_auth_headers,
+            json={"code": "S_C", "nom": "Service Comp"},
+        )
+    ).json()
+    dept = (
+        await api_client.post(
+            "/api/v1/admin/departements",
+            headers=admin_auth_headers,
+            json={"code": "D_C", "nom": "Dept Comp", "service_id": service["id"]},
+        )
+    ).json()
+    team = (
+        await api_client.post(
+            "/api/v1/admin/equipes",
+            headers=admin_auth_headers,
+            json={"code": "EQ_C", "nom": "Équipe Comp", "departement_id": dept["id"]},
+        )
+    ).json()
+    p1 = (
+        await api_client.post(
+            "/api/v1/admin/postes",
+            headers=admin_auth_headers,
+            json={"code": "P1", "nom": "Poste 1"},
+        )
+    ).json()
+    p2 = (
+        await api_client.post(
+            "/api/v1/admin/postes",
+            headers=admin_auth_headers,
+            json={"code": "P2", "nom": "Poste 2"},
+        )
+    ).json()
+
+    # Attach p1 et p2 ; doublon -> 409
+    attach_1 = await api_client.post(
+        f"/api/v1/admin/equipes/{team['id']}/postes",
+        headers=admin_auth_headers,
+        json={"poste_id": p1["id"]},
+    )
+    assert attach_1.status_code == 201
+    dup_attach = await api_client.post(
+        f"/api/v1/admin/equipes/{team['id']}/postes",
+        headers=admin_auth_headers,
+        json={"poste_id": p1["id"]},
+    )
+    assert dup_attach.status_code == 409
+    assert dup_attach.json()["code"] == "CONFLICT_DUPLICATE"
+    assert (
+        await api_client.post(
+            f"/api/v1/admin/equipes/{team['id']}/postes",
+            headers=admin_auth_headers,
+            json={"poste_id": p2["id"]},
+        )
+    ).status_code == 201
+
+    # Deux agents : ag1 affecté sur p1 (couvrant aujourd'hui), ag2 rattaché à l'équipe sans affectation
+    ag1 = (
+        await api_client.post(
+            "/api/v1/admin/agents",
+            headers=admin_auth_headers,
+            json={"matricule": "COMP1", "nom": "Assigné", "prenom": "Un"},
+        )
+    ).json()
+    ag2 = (
+        await api_client.post(
+            "/api/v1/admin/agents",
+            headers=admin_auth_headers,
+            json={
+                "matricule": "COMP2",
+                "nom": "Libre",
+                "prenom": "Deux",
+                "service_id": service["id"],
+                "departement_id": dept["id"],
+                "equipe_id": team["id"],
+            },
+        )
+    ).json()
+
+    today = date.today()
+    # Validation date_fin < date_debut -> 422
+    bad_dates = await api_client.post(
+        f"/api/v1/admin/equipes/{team['id']}/postes/{p1['id']}/agents",
+        headers=admin_auth_headers,
+        json={
+            "user_id": ag1["id"],
+            "date_debut": today.isoformat(),
+            "date_fin": (today - timedelta(days=1)).isoformat(),
+        },
+    )
+    assert bad_dates.status_code == 422
+
+    # Affectation valide couvrant aujourd'hui
+    assign_resp = await api_client.post(
+        f"/api/v1/admin/equipes/{team['id']}/postes/{p1['id']}/agents",
+        headers=admin_auth_headers,
+        json={
+            "user_id": ag1["id"],
+            "date_debut": (today - timedelta(days=5)).isoformat(),
+            "date_fin": (today + timedelta(days=30)).isoformat(),
+        },
+    )
+    assert assign_resp.status_code == 201
+    aff_id = assign_resp.json()["affectation_id"]
+    assert assign_resp.json()["active"] is True
+
+    # Synchronisation automatique de user.equipe_id / departement_id / service_id
+    ag1_after = (
+        await api_client.get(
+            f"/api/v1/admin/agents/{ag1['id']}",
+            headers=admin_auth_headers,
+        )
+    ).json()
+    assert ag1_after["equipe_id"] == team["id"]
+    assert ag1_after["departement_id"] == dept["id"]
+    assert ag1_after["service_id"] == service["id"]
+
+    # Chevauchement de période -> 409 CONFLICT_OVERLAP (même sur un autre poste)
+    overlap_resp = await api_client.post(
+        f"/api/v1/admin/equipes/{team['id']}/postes/{p2['id']}/agents",
+        headers=admin_auth_headers,
+        json={
+            "user_id": ag1["id"],
+            "date_debut": (today + timedelta(days=10)).isoformat(),
+            "date_fin": None,
+        },
+    )
+    assert overlap_resp.status_code == 409
+    assert overlap_resp.json()["code"] == "CONFLICT_OVERLAP"
+
+    # Période future non chevauchante -> 201
+    future_resp = await api_client.post(
+        f"/api/v1/admin/equipes/{team['id']}/postes/{p2['id']}/agents",
+        headers=admin_auth_headers,
+        json={
+            "user_id": ag1["id"],
+            "date_debut": (today + timedelta(days=31)).isoformat(),
+            "date_fin": None,
+        },
+    )
+    assert future_resp.status_code == 201
+    assert future_resp.json()["active"] is False
+    future_aff_id = future_resp.json()["affectation_id"]
+
+    # GET composition : postes, agents, unassigned_agents et compteurs sur TeamOut
+    comp_resp = await api_client.get(
+        f"/api/v1/admin/equipes/{team['id']}/composition",
+        headers=admin_auth_headers,
+    )
+    assert comp_resp.status_code == 200
+    comp = comp_resp.json()
+    assert comp["team"]["postes_count"] == 2
+    assert comp["team"]["agents_count"] == 2
+    assert len(comp["postes"]) == 2
+    assert len(comp["postes"][0]["agents"]) == 1
+    assert comp["postes"][0]["agents"][0]["matricule"] == "COMP1"
+    assert [u["id"] for u in comp["unassigned_agents"]] == [ag2["id"]]
+
+    # DELETE poste bloqué 409 avec context.links
+    del_poste_blocked = await api_client.delete(
+        f"/api/v1/admin/equipes/{team['id']}/postes/{p1['id']}",
+        headers=admin_auth_headers,
+    )
+    assert del_poste_blocked.status_code == 409
+    ctx = del_poste_blocked.json()["context"]
+    assert ctx["entity"] == "equipe_poste"
+    assert ctx["can_close"] is False
+    assert ctx["links"][0]["count"] == 1
+
+    # Suppression affectations puis détachement poste -> 204
+    assert (
+        await api_client.delete(
+            f"/api/v1/admin/equipes/{team['id']}/affectations/{aff_id}",
+            headers=admin_auth_headers,
+        )
+    ).status_code == 204
+    assert (
+        await api_client.delete(
+            f"/api/v1/admin/equipes/{team['id']}/affectations/{future_aff_id}",
+            headers=admin_auth_headers,
+        )
+    ).status_code == 204
+    assert (
+        await api_client.delete(
+            f"/api/v1/admin/equipes/{team['id']}/postes/{p1['id']}",
+            headers=admin_auth_headers,
+        )
+    ).status_code == 204
+
+
+async def test_deletion_guard_and_detach_links_across_all_entities(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+) -> None:
+    s1 = (
+        await api_client.post(
+            "/api/v1/admin/services",
+            headers=admin_auth_headers,
+            json={"code": "S1", "nom": "Service 1"},
+        )
+    ).json()
+    s2 = (
+        await api_client.post(
+            "/api/v1/admin/services",
+            headers=admin_auth_headers,
+            json={"code": "S2", "nom": "Service 2"},
+        )
+    ).json()
+    d1 = (
+        await api_client.post(
+            "/api/v1/admin/departements",
+            headers=admin_auth_headers,
+            json={"code": "D1", "nom": "Dept 1", "service_id": s1["id"]},
+        )
+    ).json()
+    d2 = (
+        await api_client.post(
+            "/api/v1/admin/departements",
+            headers=admin_auth_headers,
+            json={"code": "D2", "nom": "Dept 2", "service_id": s2["id"]},
+        )
+    ).json()
+    t1 = (
+        await api_client.post(
+            "/api/v1/admin/equipes",
+            headers=admin_auth_headers,
+            json={"code": "T1", "nom": "Team 1", "departement_id": d1["id"]},
+        )
+    ).json()
+    t2 = (
+        await api_client.post(
+            "/api/v1/admin/equipes",
+            headers=admin_auth_headers,
+            json={"code": "T2", "nom": "Team 2", "departement_id": d2["id"]},
+        )
+    ).json()
+    poste = (
+        await api_client.post(
+            "/api/v1/admin/postes",
+            headers=admin_auth_headers,
+            json={"code": "PST", "nom": "Poste Test"},
+        )
+    ).json()
+    await api_client.post(
+        f"/api/v1/admin/equipes/{t1['id']}/postes",
+        headers=admin_auth_headers,
+        json={"poste_id": poste["id"]},
+    )
+
+    mgr = (
+        await api_client.post(
+            "/api/v1/admin/agents",
+            headers=admin_auth_headers,
+            json={
+                "matricule": "MGR_L",
+                "nom": "Manager",
+                "prenom": "Link",
+                "role": "manager",
+                "service_id": s1["id"],
+                "departement_id": d1["id"],
+                "equipe_id": t1["id"],
+            },
+        )
+    ).json()
+    await api_client.put(
+        f"/api/v1/admin/equipes/{t1['id']}",
+        headers=admin_auth_headers,
+        json={"manager_id": mgr["id"]},
+    )
+    await api_client.post(
+        f"/api/v1/admin/equipes/{t1['id']}/postes/{poste['id']}/agents",
+        headers=admin_auth_headers,
+        json={"user_id": mgr["id"], "date_debut": date.today().isoformat()},
+    )
+
+    th = (
+        await api_client.post(
+            "/api/v1/admin/types-horaire",
+            headers=admin_auth_headers,
+            json={
+                "code": "JTC",
+                "nom": "Jour",
+                "couleur": "#2563EB",
+                "utilisable_dans_roulement": True,
+            },
+        )
+    ).json()
+    pj = (
+        await api_client.post(
+            "/api/v1/admin/plans-journalier",
+            headers=admin_auth_headers,
+            json={
+                "nom": "PJ Link",
+                "type_horaire_id": th["id"],
+                "service_id": s1["id"],
+            },
+        )
+    ).json()
+    pr = (
+        await api_client.post(
+            "/api/v1/admin/plans-roulement",
+            headers=admin_auth_headers,
+            json={
+                "nom": "PR Link",
+                "duree_semaines": 1,
+                "service_id": s1["id"],
+                "sequence": [
+                    {"semaine": 1, "jours": [{"jour": 1, "plan_journalier_id": pj["id"]}]}
+                ],
+            },
+        )
+    ).json()
+
+    # 1. Verrouillages 409 avec context.links
+    for url, expected_entity, expected_can_close in (
+        (f"/api/v1/admin/types-horaire/{th['id']}", "type_horaire", False),
+        (f"/api/v1/admin/plans-journalier/{pj['id']}", "plan_journalier", False),
+        (f"/api/v1/admin/services/{s1['id']}", "service", False),
+        (f"/api/v1/admin/departements/{d1['id']}", "departement", True),
+        (f"/api/v1/admin/equipes/{t1['id']}", "equipe", True),
+        (f"/api/v1/admin/postes/{poste['id']}", "poste", True),
+        (f"/api/v1/admin/agents/{mgr['id']}", "agent", True),
+    ):
+        del_resp = await api_client.delete(url, headers=admin_auth_headers)
+        assert del_resp.status_code == 409, url
+        body = del_resp.json()
+        assert body["code"] == "CONFLICT_IN_USE"
+        assert body["context"]["entity"] == expected_entity
+        assert body["context"]["can_close"] is expected_can_close
+        assert len(body["context"]["links"]) >= 1
+
+    # 2. Réaffectation services s1 -> s2 puis suppression s1
+    move_service = await api_client.post(
+        f"/api/v1/admin/services/{s1['id']}/detach-links",
+        headers=admin_auth_headers,
+        json={"target_service_id": s2["id"]},
+    )
+    assert move_service.status_code == 200
+    assert move_service.json()["moved"] == {
+        "departements": 1,
+        "users": 1,
+        "plans_journalier": 1,
+        "plans_roulement": 1,
+    }
+    assert (
+        await api_client.delete(
+            f"/api/v1/admin/services/{s1['id']}",
+            headers=admin_auth_headers,
+        )
+    ).status_code == 204
+
+    # 3. Réaffectation département d1 -> d2 puis suppression d1
+    move_dept = await api_client.post(
+        f"/api/v1/admin/departements/{d1['id']}/detach-links",
+        headers=admin_auth_headers,
+        json={"target_departement_id": d2["id"]},
+    )
+    assert move_dept.status_code == 200
+    assert move_dept.json()["moved"] == {"teams": 1, "users": 1}
+    assert (
+        await api_client.delete(
+            f"/api/v1/admin/departements/{d1['id']}",
+            headers=admin_auth_headers,
+        )
+    ).status_code == 204
+
+    # 4. Réaffectation équipe t1 -> t2 puis suppression t1
+    move_team = await api_client.post(
+        f"/api/v1/admin/equipes/{t1['id']}/detach-links",
+        headers=admin_auth_headers,
+        json={"target_equipe_id": t2["id"]},
+    )
+    assert move_team.status_code == 200
+    assert move_team.json()["moved"] == {
+        "equipe_postes": 1,
+        "affectations_agent_poste": 1,
+        "users": 1,
+    }
+    assert (
+        await api_client.delete(
+            f"/api/v1/admin/equipes/{t1['id']}",
+            headers=admin_auth_headers,
+        )
+    ).status_code == 204
+
+    # 5. Détachement sans cible sur équipe t2 puis suppression t2
+    detach_team = await api_client.post(
+        f"/api/v1/admin/equipes/{t2['id']}/detach-links",
+        headers=admin_auth_headers,
+        json={"target_equipe_id": None},
+    )
+    assert detach_team.status_code == 200
+    assert detach_team.json()["detached"] == {
+        "equipe_postes": 1,
+        "affectations_agent_poste": 1,
+        "users": 1,
+    }
+    assert (
+        await api_client.delete(
+            f"/api/v1/admin/equipes/{t2['id']}",
+            headers=admin_auth_headers,
+        )
+    ).status_code == 204
+
+    # 6. Réattacher poste et agent sur une nouvelle équipe t3 pour tester detach-links poste et agent
+    t3 = (
+        await api_client.post(
+            "/api/v1/admin/equipes",
+            headers=admin_auth_headers,
+            json={
+                "code": "T3",
+                "nom": "Team 3",
+                "departement_id": d2["id"],
+                "manager_id": mgr["id"],
+            },
+        )
+    ).json()
+    await api_client.post(
+        f"/api/v1/admin/equipes/{t3['id']}/postes",
+        headers=admin_auth_headers,
+        json={"poste_id": poste["id"]},
+    )
+    await api_client.post(
+        f"/api/v1/admin/equipes/{t3['id']}/postes/{poste['id']}/agents",
+        headers=admin_auth_headers,
+        json={"user_id": mgr["id"], "date_debut": date.today().isoformat()},
+    )
+
+    # detach-links agent -> libère manager_id et supprime affectation, puis DELETE agent OK
+    detach_agent = await api_client.post(
+        f"/api/v1/admin/agents/{mgr['id']}/detach-links",
+        headers=admin_auth_headers,
+    )
+    assert detach_agent.status_code == 200
+    assert detach_agent.json()["detached"] == {
+        "managed_teams": 1,
+        "affectations_agent_poste": 1,
+    }
+    assert (
+        await api_client.delete(
+            f"/api/v1/admin/agents/{mgr['id']}",
+            headers=admin_auth_headers,
+        )
+    ).status_code == 204
+
+    # detach-links poste -> détache t3, puis DELETE poste OK
+    detach_poste = await api_client.post(
+        f"/api/v1/admin/postes/{poste['id']}/detach-links",
+        headers=admin_auth_headers,
+    )
+    assert detach_poste.status_code == 200
+    assert detach_poste.json()["detached"] == {
+        "affectations_agent_poste": 0,
+        "equipe_postes": 1,
+    }
+    assert (
+        await api_client.delete(
+            f"/api/v1/admin/postes/{poste['id']}",
+            headers=admin_auth_headers,
+        )
+    ).status_code == 204
+
+    # Cleanup plan de roulement pour confirmer déblocage plan journalier / type horaire
+    assert (
+        await api_client.delete(
+            f"/api/v1/admin/plans-roulement/{pr['id']}",
+            headers=admin_auth_headers,
+        )
+    ).status_code == 204
+    assert (
+        await api_client.delete(
+            f"/api/v1/admin/plans-journalier/{pj['id']}",
+            headers=admin_auth_headers,
+        )
+    ).status_code == 204
+    assert (
+        await api_client.delete(
+            f"/api/v1/admin/types-horaire/{th['id']}",
+            headers=admin_auth_headers,
+        )
+    ).status_code == 204
+
+
+def test_assert_service_access_and_acces_planning_all_roles() -> None:
+    admin = User(matricule="A1", nom="A", prenom="A", role=UserRole.admin, service_id=1)
+    cadre = User(matricule="C1", nom="C", prenom="C", role=UserRole.cadre, service_id=1)
+    manager = User(matricule="M1", nom="M", prenom="M", role=UserRole.manager, service_id=1)
+    agent = User(matricule="U1", nom="U", prenom="U", role=UserRole.agent, service_id=1)
+    unassigned = User(matricule="U2", nom="U", prenom="U", role=UserRole.agent, service_id=None)
+
+    assert admin.acces_planning == AccesPlanning.ecriture_tout
+    assert cadre.acces_planning == AccesPlanning.ecriture_service
+    assert manager.acces_planning == AccesPlanning.ecriture_equipe
+    assert agent.acces_planning == AccesPlanning.lecture_seul
+
+    # Admin accède à tous les services
+    assert_service_access(admin, 1)
+    assert_service_access(admin, 2)
+
+    # Autres rôles limités à leur service_id
+    for user in (cadre, manager, agent):
+        assert_service_access(user, 1)
+        with pytest.raises(AppError) as exc_info:
+            assert_service_access(user, 2)
+        assert exc_info.value.status_code == 403
+        assert exc_info.value.code == "SERVICE_ACCESS_DENIED"
+
+    with pytest.raises(AppError) as exc_unassigned:
+        assert_service_access(unassigned, 1)
+    assert exc_unassigned.value.status_code == 403
+    assert exc_unassigned.value.code == "SERVICE_ACCESS_DENIED"

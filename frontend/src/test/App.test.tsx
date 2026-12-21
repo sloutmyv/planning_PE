@@ -16,19 +16,10 @@ function makeUser(overrides: Partial<AuthUser> = {}): AuthUser {
     role: "admin",
     statut: "encadrant",
     type_agent: "enercal",
-    manager: true,
-    cadre: true,
-    acces_planning: "ecriture_globale",
+    acces_planning: "ecriture_tout",
     equipe_id: null,
     departement_id: null,
-    site_id: 1,
-    eligible_derogation_60h: false,
-    quotite: 100,
-    contrat_heures: 2100,
-    is_cadre_astreinte: false,
-    is_chef_centrale: false,
-    is_delegataire_chef: false,
-    is_top5: false,
+    service_id: 1,
     ...overrides,
   };
 }
@@ -50,7 +41,7 @@ function renderWithRouter(initialEntry: string) {
   );
 }
 
-describe("Planning PE — Administration (Bloc 1.3)", () => {
+describe("Planning PE — Administration", () => {
   it("redirige un utilisateur non authentifié de /admin vers /login", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -71,7 +62,7 @@ describe("Planning PE — Administration (Bloc 1.3)", () => {
     );
   });
 
-  it("connecte un admin via /login et affiche le layout admin avec les 6 compteurs", async () => {
+  it("connecte un admin via /login et affiche le layout admin avec les 6 compteurs et le lien parcours", async () => {
     const adminUser = makeUser({
       id: 10,
       matricule: "ADMIN1",
@@ -89,7 +80,7 @@ describe("Planning PE — Administration (Bloc 1.3)", () => {
 
     const dashboardPayload: AdminDashboardData = {
       counts: {
-        sites: 3,
+        services: 3,
         departements: 7,
         teams: 12,
         postes: 18,
@@ -125,7 +116,9 @@ describe("Planning PE — Administration (Bloc 1.3)", () => {
     await user.click(submitButton);
 
     expect(await screen.findByText("Planning PE — Admin")).toBeInTheDocument();
-    expect(await screen.findByRole("heading", { name: /Tableau de bord administration/i })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: /Tableau de bord administration/i }),
+    ).toBeInTheDocument();
 
     expect(await screen.findByText("3")).toBeInTheDocument();
     expect(screen.getByText("7")).toBeInTheDocument();
@@ -133,6 +126,9 @@ describe("Planning PE — Administration (Bloc 1.3)", () => {
     expect(screen.getByText("18")).toBeInTheDocument();
     expect(screen.getByText("45")).toBeInTheDocument();
     expect(screen.getByText("9")).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: /Ouvrir le parcours de démarrage/i }),
+    ).toHaveAttribute("href", "/admin/parcours");
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
@@ -152,10 +148,8 @@ describe("Planning PE — Administration (Bloc 1.3)", () => {
       matricule: "USER42",
       nom: "Bernard",
       prenom: "Luc",
-      role: "user",
-      manager: false,
-      cadre: false,
-      acces_planning: "lecture",
+      role: "agent",
+      acces_planning: "lecture_seul",
     });
 
     const tokenPayload: TokenResponse = {
@@ -176,7 +170,9 @@ describe("Planning PE — Administration (Bloc 1.3)", () => {
     renderWithRouter("/admin");
 
     expect(await screen.findByRole("heading", { name: /Accès non autorisé/i })).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: /Tableau de bord administration/i })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: /Tableau de bord administration/i }),
+    ).not.toBeInTheDocument();
     expect(fetchMock).not.toHaveBeenCalledWith("/api/v1/admin/dashboard", expect.anything());
   });
 });

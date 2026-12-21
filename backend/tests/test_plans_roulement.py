@@ -7,7 +7,7 @@ from app.models.user import User, UserRole
 
 
 async def _user_headers(db_session: AsyncSession, matricule: str) -> dict[str, str]:
-    user = User(matricule=matricule, nom="Agent", prenom="Simple", role=UserRole.user)
+    user = User(matricule=matricule, nom="Agent", prenom="Simple", role=UserRole.agent)
     db_session.add(user)
     await db_session.commit()
     await db_session.refresh(user)
@@ -19,16 +19,16 @@ async def _seed_refs(
     api_client: httpx.AsyncClient,
     admin_auth_headers: dict[str, str],
 ) -> dict[str, dict]:
-    site1 = (
+    service1 = (
         await api_client.post(
-            "/api/v1/admin/sites",
+            "/api/v1/admin/services",
             headers=admin_auth_headers,
             json={"code": "DON", "nom": "Doniambo"},
         )
     ).json()
-    site2 = (
+    service2 = (
         await api_client.post(
-            "/api/v1/admin/sites",
+            "/api/v1/admin/services",
             headers=admin_auth_headers,
             json={"code": "PRO", "nom": "Prony"},
         )
@@ -64,7 +64,7 @@ async def _seed_refs(
             json={
                 "nom": "Jour 07-19",
                 "type_horaire_id": t_jour["id"],
-                "site_id": site1["id"],
+                "service_id": service1["id"],
                 "heure_debut": "07:00:00",
                 "heure_fin": "19:00:00",
             },
@@ -77,7 +77,7 @@ async def _seed_refs(
             json={
                 "nom": "Nuit 19-07",
                 "type_horaire_id": t_jour["id"],
-                "site_id": site1["id"],
+                "service_id": service1["id"],
                 "heure_debut": "19:00:00",
                 "heure_fin": "07:00:00",
             },
@@ -88,9 +88,9 @@ async def _seed_refs(
             "/api/v1/admin/plans-journalier",
             headers=admin_auth_headers,
             json={
-                "nom": "CP site 1",
+                "nom": "CP service 1",
                 "type_horaire_id": t_cp["id"],
-                "site_id": site1["id"],
+                "service_id": service1["id"],
             },
         )
     ).json()
@@ -101,14 +101,14 @@ async def _seed_refs(
             json={
                 "nom": "Jour Prony",
                 "type_horaire_id": t_jour["id"],
-                "site_id": site2["id"],
+                "service_id": service2["id"],
             },
         )
     ).json()
 
     return {
-        "site1": site1,
-        "site2": site2,
+        "service1": service1,
+        "service2": service2,
         "pj_s1_jour": pj_s1_jour,
         "pj_s1_nuit": pj_s1_nuit,
         "pj_s1_cp": pj_s1_cp,
@@ -121,8 +121,8 @@ async def test_plans_roulement_crud_cycles_and_52_weeks(
     admin_auth_headers: dict[str, str],
 ) -> None:
     refs = await _seed_refs(api_client, admin_auth_headers)
-    s1 = refs["site1"]
-    s2 = refs["site2"]
+    s1 = refs["service1"]
+    s2 = refs["service2"]
     pj_jour = refs["pj_s1_jour"]
     pj_nuit = refs["pj_s1_nuit"]
 
@@ -136,7 +136,7 @@ async def test_plans_roulement_crud_cycles_and_52_weeks(
             "type": "journee",
             "temps_pause": 45,
             "duree_semaines": 1,
-            "site_id": s1["id"],
+            "service_id": s1["id"],
             "sequence": [
                 {
                     "semaine": 1,
@@ -156,7 +156,7 @@ async def test_plans_roulement_crud_cycles_and_52_weeks(
     assert p1["type"] == "journee"
     assert p1["temps_pause"] == 45
     assert p1["duree_semaines"] == 1
-    assert p1["site_nom"] == "Doniambo"
+    assert p1["service_nom"] == "Doniambo"
     assert len(p1["sequence"]) == 1
     assert p1["sequence"][0]["jours"][2]["plan_journalier_id"] is None
 
@@ -170,7 +170,7 @@ async def test_plans_roulement_crud_cycles_and_52_weeks(
             "type": "quart",
             "temps_pause": 30,
             "duree_semaines": 4,
-            "site_id": s1["id"],
+            "service_id": s1["id"],
             "sequence": [
                 {
                     "semaine": 1,
@@ -197,7 +197,7 @@ async def test_plans_roulement_crud_cycles_and_52_weeks(
             "type": "journee",
             "temps_pause": 0,
             "duree_semaines": 52,
-            "site_id": s1["id"],
+            "service_id": s1["id"],
             "sequence": [
                 {
                     "semaine": 52,
@@ -240,21 +240,21 @@ async def test_plans_roulement_crud_cycles_and_52_weeks(
     )
     assert null_upd.status_code == 422
 
-    # Même nom autorisé sur 2 sites différents -> 201
-    other_site = await api_client.post(
+    # Même nom autorisé sur 2 services différents -> 201
+    other_service = await api_client.post(
         "/api/v1/admin/plans-roulement",
         headers=admin_auth_headers,
         json={
             "nom": "Quart 4x8",
             "type": "quart",
             "duree_semaines": 4,
-            "site_id": s2["id"],
+            "service_id": s2["id"],
             "sequence": [],
         },
     )
-    assert other_site.status_code == 201
+    assert other_service.status_code == 201
 
-    # Doublon (site_id, nom) -> 409 CONFLICT_DUPLICATE
+    # Doublon (service_id, nom) -> 409 CONFLICT_DUPLICATE
     dup = await api_client.post(
         "/api/v1/admin/plans-roulement",
         headers=admin_auth_headers,
@@ -262,7 +262,7 @@ async def test_plans_roulement_crud_cycles_and_52_weeks(
             "nom": "Quart 4x8",
             "type": "quart",
             "duree_semaines": 4,
-            "site_id": s1["id"],
+            "service_id": s1["id"],
             "sequence": [],
         },
     )
@@ -280,13 +280,13 @@ async def test_plans_roulement_crud_cycles_and_52_weeks(
     assert body["pages"] == 2
     assert len(body["items"]) == 2
 
-    by_site = await api_client.get(
-        f"/api/v1/admin/plans-roulement?site_id={s2['id']}",
+    by_service = await api_client.get(
+        f"/api/v1/admin/plans-roulement?service_id={s2['id']}",
         headers=admin_auth_headers,
     )
-    assert by_site.status_code == 200
-    assert by_site.json()["total"] == 1
-    assert by_site.json()["items"][0]["site_nom"] == "Prony"
+    assert by_service.status_code == 200
+    assert by_service.json()["total"] == 1
+    assert by_service.json()["items"][0]["service_nom"] == "Prony"
 
     by_type = await api_client.get(
         "/api/v1/admin/plans-roulement?type=quart",
@@ -322,17 +322,17 @@ async def test_plans_roulement_validation_errors(
     admin_auth_headers: dict[str, str],
 ) -> None:
     refs = await _seed_refs(api_client, admin_auth_headers)
-    s1 = refs["site1"]
-    s2 = refs["site2"]
+    s1 = refs["service1"]
+    s2 = refs["service2"]
     pj_s1_jour = refs["pj_s1_jour"]
     pj_s1_cp = refs["pj_s1_cp"]
     pj_s2_jour = refs["pj_s2_jour"]
 
     # duree_semaines = 0 ou 53 -> 422 ; temps_pause = -1 -> 422
     for invalid_payload in (
-        {"nom": "Bad 0", "duree_semaines": 0, "site_id": s1["id"]},
-        {"nom": "Bad 53", "duree_semaines": 53, "site_id": s1["id"]},
-        {"nom": "Bad pause", "temps_pause": -1, "site_id": s1["id"]},
+        {"nom": "Bad 0", "duree_semaines": 0, "service_id": s1["id"]},
+        {"nom": "Bad 53", "duree_semaines": 53, "service_id": s1["id"]},
+        {"nom": "Bad pause", "temps_pause": -1, "service_id": s1["id"]},
     ):
         resp = await api_client.post(
             "/api/v1/admin/plans-roulement",
@@ -348,7 +348,7 @@ async def test_plans_roulement_validation_errors(
         json={
             "nom": "Semaine trop grande",
             "duree_semaines": 2,
-            "site_id": s1["id"],
+            "service_id": s1["id"],
             "sequence": [{"semaine": 3, "jours": []}],
         },
     )
@@ -361,7 +361,7 @@ async def test_plans_roulement_validation_errors(
         json={
             "nom": "Doublon semaine",
             "duree_semaines": 2,
-            "site_id": s1["id"],
+            "service_id": s1["id"],
             "sequence": [
                 {"semaine": 1, "jours": []},
                 {"semaine": 1, "jours": []},
@@ -377,7 +377,7 @@ async def test_plans_roulement_validation_errors(
         json={
             "nom": "Doublon jour",
             "duree_semaines": 1,
-            "site_id": s1["id"],
+            "service_id": s1["id"],
             "sequence": [
                 {
                     "semaine": 1,
@@ -398,7 +398,7 @@ async def test_plans_roulement_validation_errors(
         json={
             "nom": "PJ inconnu",
             "duree_semaines": 1,
-            "site_id": s1["id"],
+            "service_id": s1["id"],
             "sequence": [
                 {
                     "semaine": 1,
@@ -417,7 +417,7 @@ async def test_plans_roulement_validation_errors(
         json={
             "nom": "PJ CP",
             "duree_semaines": 1,
-            "site_id": s1["id"],
+            "service_id": s1["id"],
             "sequence": [
                 {
                     "semaine": 1,
@@ -429,14 +429,14 @@ async def test_plans_roulement_validation_errors(
     assert ineligible_pj.status_code == 422
     assert ineligible_pj.json()["code"] == "SHIFT_TYPE_NOT_ROTATION_ELIGIBLE"
 
-    # plan_journalier_id d'un autre site sur POST -> 422 PLAN_JOURNALIER_SITE_MISMATCH
+    # plan_journalier_id d'un autre service sur POST -> 422 PLAN_JOURNALIER_SERVICE_MISMATCH
     mismatch_post = await api_client.post(
         "/api/v1/admin/plans-roulement",
         headers=admin_auth_headers,
         json={
-            "nom": "PJ autre site",
+            "nom": "PJ autre service",
             "duree_semaines": 1,
-            "site_id": s1["id"],
+            "service_id": s1["id"],
             "sequence": [
                 {
                     "semaine": 1,
@@ -446,7 +446,7 @@ async def test_plans_roulement_validation_errors(
         },
     )
     assert mismatch_post.status_code == 422
-    assert mismatch_post.json()["code"] == "PLAN_JOURNALIER_SITE_MISMATCH"
+    assert mismatch_post.json()["code"] == "PLAN_JOURNALIER_SERVICE_MISMATCH"
 
     # Créer un plan valide sur 3 semaines avec semaine 3 renseignée pour tester PUT
     created = (
@@ -456,7 +456,7 @@ async def test_plans_roulement_validation_errors(
             json={
                 "nom": "Plan PUT tests",
                 "duree_semaines": 3,
-                "site_id": s1["id"],
+                "service_id": s1["id"],
                 "sequence": [
                     {
                         "semaine": 3,
@@ -476,14 +476,14 @@ async def test_plans_roulement_validation_errors(
     assert reduce_dur.status_code == 422
     assert reduce_dur.json()["code"] == "INVALID_SEQUENCE"
 
-    # Changement de site_id sur PUT avec séquence référençant site1 -> 422 PLAN_JOURNALIER_SITE_MISMATCH
-    change_site = await api_client.put(
+    # Changement de service_id sur PUT avec séquence référençant service1 -> 422 PLAN_JOURNALIER_SERVICE_MISMATCH
+    change_service = await api_client.put(
         f"/api/v1/admin/plans-roulement/{created['id']}",
         headers=admin_auth_headers,
-        json={"site_id": s2["id"]},
+        json={"service_id": s2["id"]},
     )
-    assert change_site.status_code == 422
-    assert change_site.json()["code"] == "PLAN_JOURNALIER_SITE_MISMATCH"
+    assert change_service.status_code == 422
+    assert change_service.json()["code"] == "PLAN_JOURNALIER_SERVICE_MISMATCH"
 
 
 async def test_delete_plan_journalier_protected_by_plan_roulement(
@@ -491,7 +491,7 @@ async def test_delete_plan_journalier_protected_by_plan_roulement(
     admin_auth_headers: dict[str, str],
 ) -> None:
     refs = await _seed_refs(api_client, admin_auth_headers)
-    s1 = refs["site1"]
+    s1 = refs["service1"]
     pj_jour = refs["pj_s1_jour"]
 
     roulement = (
@@ -501,7 +501,7 @@ async def test_delete_plan_journalier_protected_by_plan_roulement(
             json={
                 "nom": "Roulement protect",
                 "duree_semaines": 1,
-                "site_id": s1["id"],
+                "service_id": s1["id"],
                 "sequence": [
                     {
                         "semaine": 1,

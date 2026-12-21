@@ -201,12 +201,12 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Objectif** : Aligner les référentiels sur les décisions métier validées.
 
 **Livrables** :
-- [ ] Renommage complet `Site` → `Service` (tables `services`, `service_id`, `service_nom`, routes `/admin/services`, URLs `/admin/services`)
-- [ ] Simplification des rôles (`admin` / `cadre` / `manager` / `agent`, `acces_planning` dérivé lecture seule, cloisonnement planning par service) et retrait des champs supprimés (`manager`, `cadre`, `eligible_derogation_60h`, `quotite`, `contrat_heures`, validateurs métier, temps partiel)
-- [ ] Table `EquipePoste` (`equipe_postes`) + `AffectationAgentPoste` (`affectations_agent_poste`) et vue **Composition** dans `/admin/equipes`
-- [ ] Page **Parcours démarrage** (`/admin/parcours`, `GET /api/v1/admin/setup-status`) + prérequis bloquants/guidés
-- [ ] Verrouillage strict des suppressions (`RESTRICT`, `409 CONFLICT_IN_USE` enrichi avec `context.links`, endpoints `POST /admin/{services,departements,equipes,postes,agents}/{id}/detach-links` et boîte d'avertissement UX)
-- [ ] Éditeur plans de roulement multi-semaines (`+ Ajouter une semaine`, `Dupliquer`, `Supprimer`, badge `Cycle de N semaine(s)`)
+- [x] Renommage complet `Site` → `Service` (tables `services`, `service_id`, `service_nom`, routes `/admin/services`, URLs `/admin/services`)
+- [x] Simplification des rôles (`admin` / `cadre` / `manager` / `agent`, `acces_planning` dérivé lecture seule, cloisonnement planning par service) et retrait des champs supprimés (`manager`, `cadre`, `eligible_derogation_60h`, `quotite`, `contrat_heures`, validateurs métier, temps partiel)
+- [x] Table `EquipePoste` (`equipe_postes`) + `AffectationAgentPoste` (`affectations_agent_poste`) et vue **Composition** dans `/admin/equipes`
+- [x] Page **Parcours démarrage** (`/admin/parcours`, `GET /api/v1/admin/setup-status`) + prérequis bloquants/guidés
+- [x] Verrouillage strict des suppressions (`RESTRICT`, `409 CONFLICT_IN_USE` enrichi avec `context.links`, endpoints `POST /admin/{services,departements,equipes,postes,agents}/{id}/detach-links` et boîte d'avertissement UX)
+- [x] Éditeur plans de roulement multi-semaines (`+ Ajouter une semaine`, `Dupliquer`, `Supprimer`, badge `Cycle de N semaine(s)`)
 
 **Critères d'acceptation** :
 - Aucune occurrence métier résiduelle `Site`/`/admin/sites` (hors `AS_SITE`, `FORM_SITE`, « sur site »)
@@ -507,7 +507,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 2 | 2.3 Agents | Validé | 2026-12-21 | 2026-12-21 | 6b2fb71 |
 | 2 | 2.4 Types/Plans J | Validé | 2026-12-21 | 2026-12-21 | 67ab104 |
 | 2 | 2.5 Plans R | Validé | 2026-12-21 | 2026-12-21 | 30b143c |
-| 2 | 2.6 Raffinements ref | À faire | — | — | — |
+| 2 | 2.6 Raffinements ref | Validé | 2026-12-21 | 2026-12-21 | — |
 | 3 | 3.1 Affectations | À faire | — | — | — |
 | 3 | 3.2 Génération | À faire | — | — | — |
 | 3 | 3.3 Régénération | À faire | — | — | — |

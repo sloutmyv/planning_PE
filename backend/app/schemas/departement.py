@@ -18,7 +18,7 @@ def _validate_non_empty_str(value: str, field_label: str) -> str:
 class DepartementBase(BaseModel):
     code: str = Field(..., max_length=20)
     nom: str = Field(..., max_length=100)
-    site_id: int
+    service_id: int
     couleur: str | None = None
     date_cloture: date | None = None
 
@@ -45,7 +45,7 @@ class DepartementCreate(DepartementBase):
 class DepartementUpdate(BaseModel):
     code: str | None = Field(default=None, max_length=20)
     nom: str | None = Field(default=None, max_length=100)
-    site_id: int | None = None
+    service_id: int | None = None
     couleur: str | None = None
     date_cloture: date | None = None
 
@@ -70,7 +70,7 @@ class DepartementUpdate(BaseModel):
 
     @model_validator(mode="after")
     def reject_null_required_fields(self) -> "DepartementUpdate":
-        for field_name in ("code", "nom", "site_id"):
+        for field_name in ("code", "nom", "service_id"):
             if field_name in self.model_fields_set and getattr(self, field_name) is None:
                 raise ValueError(f"Le champ '{field_name}' ne peut pas être nul")
         return self
@@ -82,9 +82,13 @@ class DepartementOut(BaseModel):
     id: int
     code: str
     nom: str
-    site_id: int
-    site_nom: str | None = None
+    service_id: int
+    service_nom: str | None = None
     couleur: str | None = None
     date_cloture: date | None = None
     created_at: datetime
     updated_at: datetime
+
+
+class DepartementDetachLinksRequest(BaseModel):
+    target_departement_id: int

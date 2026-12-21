@@ -13,16 +13,6 @@ _REQUIRED_UPDATE_FIELDS: tuple[str, ...] = (
     "role",
     "statut",
     "type_agent",
-    "manager",
-    "cadre",
-    "acces_planning",
-    "eligible_derogation_60h",
-    "quotite",
-    "contrat_heures",
-    "is_cadre_astreinte",
-    "is_chef_centrale",
-    "is_delegataire_chef",
-    "is_top5",
     "is_active",
 )
 
@@ -42,21 +32,11 @@ class AgentBase(BaseModel):
     prenom: str = Field(..., max_length=100)
     email: str | None = Field(default=None, max_length=255)
     telephone: str | None = Field(default=None, max_length=30)
-    role: UserRole = UserRole.user
+    role: UserRole = UserRole.agent
     statut: UserStatut = UserStatut.executant
     type_agent: TypeAgent = TypeAgent.enercal
-    manager: bool = False
-    cadre: bool = False
-    acces_planning: AccesPlanning = AccesPlanning.lecture_seul
-    eligible_derogation_60h: bool = False
-    quotite: int = Field(default=100, ge=1, le=100)
-    contrat_heures: int = Field(default=2100, gt=0)
-    is_cadre_astreinte: bool = False
-    is_chef_centrale: bool = False
-    is_delegataire_chef: bool = False
-    is_top5: bool = False
     date_depart: date | None = None
-    site_id: int | None = None
+    service_id: int | None = None
     departement_id: int | None = None
     equipe_id: int | None = None
     is_active: bool = True
@@ -100,18 +80,8 @@ class AgentUpdate(BaseModel):
     role: UserRole | None = None
     statut: UserStatut | None = None
     type_agent: TypeAgent | None = None
-    manager: bool | None = None
-    cadre: bool | None = None
-    acces_planning: AccesPlanning | None = None
-    eligible_derogation_60h: bool | None = None
-    quotite: int | None = Field(default=None, ge=1, le=100)
-    contrat_heures: int | None = Field(default=None, gt=0)
-    is_cadre_astreinte: bool | None = None
-    is_chef_centrale: bool | None = None
-    is_delegataire_chef: bool | None = None
-    is_top5: bool | None = None
     date_depart: date | None = None
-    site_id: int | None = None
+    service_id: int | None = None
     departement_id: int | None = None
     equipe_id: int | None = None
     is_active: bool | None = None
@@ -167,19 +137,10 @@ class AgentOut(BaseModel):
     role: UserRole
     statut: UserStatut
     type_agent: TypeAgent
-    manager: bool
-    cadre: bool
     acces_planning: AccesPlanning
-    eligible_derogation_60h: bool
-    quotite: int
-    contrat_heures: int
-    is_cadre_astreinte: bool
-    is_chef_centrale: bool
-    is_delegataire_chef: bool
-    is_top5: bool
     date_depart: date | None = None
-    site_id: int | None = None
-    site_nom: str | None = None
+    service_id: int | None = None
+    service_nom: str | None = None
     departement_id: int | None = None
     departement_nom: str | None = None
     equipe_id: int | None = None

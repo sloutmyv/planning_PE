@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { AlertCircle, Loader2, Pencil, Plus, Search, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
+import { AlertCircle, AlertTriangle, Loader2, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import ColorPickerField from "../../components/admin/ColorPickerField";
 import ConfirmDialog from "../../components/admin/ConfirmDialog";
 import Modal from "../../components/admin/Modal";
@@ -7,12 +8,15 @@ import Pagination from "../../components/admin/Pagination";
 import {
   createDepartement,
   deleteDepartement,
+  detachDepartementLinks,
+  extractDeletionBlockContext,
   listDepartements,
-  listSites,
+  listServices,
   updateDepartement,
+  type DeletionBlockContext,
   type Departement,
   type DepartementPayload,
-  type Site,
+  type Service,
 } from "../../lib/adminApi";
 import { ApiError } from "../../lib/api";
 
@@ -21,7 +25,7 @@ const PAGE_SIZE = 20;
 interface DepartementFormState {
   code: string;
   nom: string;
-  site_id: string;
+  service_id: string;
   couleur: string | null;
   date_cloture: string;
 }
@@ -29,10 +33,14 @@ interface DepartementFormState {
 const INITIAL_FORM_STATE: DepartementFormState = {
   code: "",
   nom: "",
-  site_id: "",
+  service_id: "",
   couleur: null,
   date_cloture: "",
 };
+
+function getTodayIso(): string {
+  return new Date().toISOString().slice(0, 10);
+}
 
 function getErrorMessage(err: unknown, fallback: string): string {
   if (err instanceof ApiError) {
@@ -43,13 +51,15 @@ function getErrorMessage(err: unknown, fallback: string): string {
 
 export default function DepartementsPage() {
   const [departements, setDepartements] = useState<Departement[]>([]);
-  const [sites, setSites] = useState<Site[]>([]);
+  const [allDepartements, setAllDepartements] = useState<Departement[]>([]);
+  const [services, setServices] = useState<Service[]>([]);
+  const [servicesLoaded, setServicesLoaded] = useState(false);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [pages, setPages] = useState(1);
 
   const [search, setSearch] = useState("");
-  const [siteFilter, setSiteFilter] = useState<string>("");
+  const [serviceFilter, setServiceFilter] = useState<string>("");
   const [includeClosed, setIncludeClosed] = useState(false);
 
   const [loading, setLoading] = useState(true);
@@ -63,28 +73,43 @@ export default function DepartementsPage() {
 
   const [deletingDepartement, setDeletingDepartement] = useState<Departement | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [blockedContext, setBlockedContext] = useState<DeletionBlockContext | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+
+  const loadAllDepartements = useCallback(async () => {
+    try {
+      const response = await listDepartements({ page: 1, page_size: 200 });
+      setAllDepartements(response.items);
+    } catch {
+      // Utilisé uniquement pour la réaffectation lors d'une suppression bloquée
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
 
-    async function loadSites() {
+    async function loadServices() {
       try {
-        const response = await listSites({ page: 1, page_size: 200 });
+        const response = await listServices({ page: 1, page_size: 200 });
         if (active) {
-          setSites(response.items);
+          setServices(response.items);
         }
       } catch {
         // Les erreurs de liste principale sont gérées séparément
+      } finally {
+        if (active) {
+          setServicesLoaded(true);
+        }
       }
     }
 
-    void loadSites();
+    void loadServices();
+    void loadAllDepartements();
 
     return () => {
       active = false;
     };
-  }, []);
+  }, [loadAllDepartements]);
 
   const fetchDepartements = useCallback(async () => {
     setLoading(true);
@@ -94,7 +119,7 @@ export default function DepartementsPage() {
         page,
         page_size: PAGE_SIZE,
         search: search.trim() || undefined,
-        site_id: siteFilter ? Number(siteFilter) : undefined,
+        service_id: serviceFilter ? Number(serviceFilter) : undefined,
         include_closed: includeClosed,
       });
       setDepartements(response.items);
@@ -105,19 +130,31 @@ export default function DepartementsPage() {
     } finally {
       setLoading(false);
     }
-  }, [page, search, siteFilter, includeClosed]);
+  }, [page, search, serviceFilter, includeClosed]);
 
   useEffect(() => {
     void fetchDepartements();
   }, [fetchDepartements]);
+
+  const missingServicePrerequisite = servicesLoaded && services.length === 0;
+
+  const reassignOptions = useMemo(() => {
+    if (!deletingDepartement) {
+      return [];
+    }
+    const source = allDepartements.length > 0 ? allDepartements : departements;
+    return source
+      .filter((item) => item.id !== deletingDepartement.id)
+      .map((item) => ({ id: item.id, label: `${item.nom} (${item.code})` }));
+  }, [allDepartements, departements, deletingDepartement]);
 
   const handleSearchChange = (value: string) => {
     setSearch(value);
     setPage(1);
   };
 
-  const handleSiteFilterChange = (value: string) => {
-    setSiteFilter(value);
+  const handleServiceFilterChange = (value: string) => {
+    setServiceFilter(value);
     setPage(1);
   };
 
@@ -127,10 +164,13 @@ export default function DepartementsPage() {
   };
 
   const openCreateModal = () => {
+    if (missingServicePrerequisite) {
+      return;
+    }
     setEditingDepartement(null);
     setForm({
       ...INITIAL_FORM_STATE,
-      site_id: siteFilter || "",
+      service_id: serviceFilter || "",
     });
     setFormError(null);
     setIsModalOpen(true);
@@ -141,7 +181,7 @@ export default function DepartementsPage() {
     setForm({
       code: departement.code,
       nom: departement.nom,
-      site_id: String(departement.site_id),
+      service_id: String(departement.service_id),
       couleur: departement.couleur,
       date_cloture: departement.date_cloture ?? "",
     });
@@ -164,17 +204,17 @@ export default function DepartementsPage() {
 
     const trimmedCode = form.code.trim();
     const trimmedNom = form.nom.trim();
-    const siteId = Number(form.site_id);
+    const serviceId = Number(form.service_id);
 
-    if (!trimmedCode || !trimmedNom || !form.site_id || Number.isNaN(siteId)) {
-      setFormError("Veuillez renseigner le code, le nom et le site.");
+    if (!trimmedCode || !trimmedNom || !form.service_id || Number.isNaN(serviceId)) {
+      setFormError("Veuillez renseigner le code, le nom et le service.");
       return;
     }
 
     const payload: DepartementPayload = {
       code: trimmedCode,
       nom: trimmedNom,
-      site_id: siteId,
+      service_id: serviceId,
       couleur: form.couleur && form.couleur.trim() !== "" ? form.couleur.trim() : null,
       date_cloture: form.date_cloture.trim() === "" ? null : form.date_cloture.trim(),
     };
@@ -188,7 +228,7 @@ export default function DepartementsPage() {
       }
       setIsModalOpen(false);
       setEditingDepartement(null);
-      await fetchDepartements();
+      await Promise.all([fetchDepartements(), loadAllDepartements()]);
     } catch (err) {
       setFormError(getErrorMessage(err, "Une erreur est survenue lors de l'enregistrement."));
     } finally {
@@ -199,6 +239,7 @@ export default function DepartementsPage() {
   const openDeleteDialog = (departement: Departement) => {
     setDeletingDepartement(departement);
     setDeleteError(null);
+    setBlockedContext(null);
   };
 
   const closeDeleteDialog = () => {
@@ -207,6 +248,19 @@ export default function DepartementsPage() {
     }
     setDeletingDepartement(null);
     setDeleteError(null);
+    setBlockedContext(null);
+  };
+
+  const handleAfterDelete = async () => {
+    setDeletingDepartement(null);
+    setBlockedContext(null);
+    setDeleteError(null);
+    if (departements.length === 1 && page > 1) {
+      setPage(page - 1);
+      await loadAllDepartements();
+    } else {
+      await Promise.all([fetchDepartements(), loadAllDepartements()]);
+    }
   };
 
   const handleConfirmDelete = async () => {
@@ -215,16 +269,64 @@ export default function DepartementsPage() {
     }
     setIsDeleting(true);
     setDeleteError(null);
+    setBlockedContext(null);
     try {
       await deleteDepartement(deletingDepartement.id);
-      setDeletingDepartement(null);
-      if (departements.length === 1 && page > 1) {
-        setPage(page - 1);
-      } else {
-        await fetchDepartements();
-      }
+      await handleAfterDelete();
     } catch (err) {
+      const ctx = extractDeletionBlockContext(err);
+      if (ctx) {
+        setBlockedContext(ctx);
+      }
       setDeleteError(getErrorMessage(err, "Impossible de supprimer ce département."));
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  const handleCloseDepartement = async () => {
+    if (!deletingDepartement) {
+      return;
+    }
+    setIsDeleting(true);
+    setDeleteError(null);
+    try {
+      await updateDepartement(deletingDepartement.id, {
+        code: deletingDepartement.code,
+        nom: deletingDepartement.nom,
+        service_id: deletingDepartement.service_id,
+        couleur: deletingDepartement.couleur,
+        date_cloture: getTodayIso(),
+      });
+      await handleAfterDelete();
+    } catch (err) {
+      setDeleteError(getErrorMessage(err, "Impossible de clôturer ce département."));
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  const handleDetachAndDelete = async (targetId: number | null) => {
+    if (!deletingDepartement || targetId === null) {
+      return;
+    }
+    setIsDeleting(true);
+    setDeleteError(null);
+    try {
+      await detachDepartementLinks(deletingDepartement.id, targetId);
+      await deleteDepartement(deletingDepartement.id);
+      await handleAfterDelete();
+    } catch (err) {
+      const ctx = extractDeletionBlockContext(err);
+      if (ctx) {
+        setBlockedContext(ctx);
+      }
+      setDeleteError(
+        getErrorMessage(
+          err,
+          "Impossible de réaffecter les éléments liés et supprimer ce département.",
+        ),
+      );
     } finally {
       setIsDeleting(false);
     }
@@ -236,18 +338,43 @@ export default function DepartementsPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">Départements</h1>
           <p className="mt-1 text-sm text-slate-600">
-            Gestion des départements rattachés aux sites d&apos;exploitation.
+            Gestion des départements rattachés aux services d&apos;exploitation.
           </p>
         </div>
         <button
           type="button"
           onClick={openCreateModal}
-          className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:ring-offset-2 transition-colors"
+          disabled={missingServicePrerequisite}
+          className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:ring-offset-2 transition-colors disabled:cursor-not-allowed disabled:opacity-50"
         >
           <Plus className="h-4 w-4" aria-hidden="true" />
           <span>Nouveau département</span>
         </button>
       </div>
+
+      {missingServicePrerequisite && (
+        <div
+          role="alert"
+          className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle
+              className="h-4 w-4 mt-0.5 shrink-0 text-amber-600"
+              aria-hidden="true"
+            />
+            <span>
+              Aucun service n&apos;est encore configuré. Créez d&apos;abord un service avant
+              d&apos;ajouter un département.
+            </span>
+          </div>
+          <Link
+            to="/admin/services"
+            className="shrink-0 font-semibold text-amber-950 underline hover:text-amber-700"
+          >
+            Créer un service
+          </Link>
+        </div>
+      )}
 
       {/* Barre de filtres */}
       <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -268,15 +395,15 @@ export default function DepartementsPage() {
           </div>
 
           <select
-            value={siteFilter}
-            onChange={(event) => handleSiteFilterChange(event.target.value)}
-            aria-label="Filtrer par site"
+            value={serviceFilter}
+            onChange={(event) => handleServiceFilterChange(event.target.value)}
+            aria-label="Filtrer par service"
             className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
           >
-            <option value="">Tous les sites</option>
-            {sites.map((site) => (
-              <option key={site.id} value={site.id}>
-                {site.nom} ({site.code})
+            <option value="">Tous les services</option>
+            {services.map((service) => (
+              <option key={service.id} value={service.id}>
+                {service.nom} ({service.code})
               </option>
             ))}
           </select>
@@ -325,7 +452,7 @@ export default function DepartementsPage() {
                   scope="col"
                   className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
                 >
-                  Site
+                  Service
                 </th>
                 <th
                   scope="col"
@@ -371,7 +498,7 @@ export default function DepartementsPage() {
                     </td>
                     <td className="px-4 py-3 text-slate-900 whitespace-nowrap">{dept.nom}</td>
                     <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
-                      {dept.site_nom ?? `Site #${dept.site_id}`}
+                      {dept.service_nom ?? `Service #${dept.service_id}`}
                     </td>
                     <td className="px-4 py-3 whitespace-nowrap">
                       {dept.couleur ? (
@@ -477,20 +604,20 @@ export default function DepartementsPage() {
           </div>
 
           <div className="space-y-1.5">
-            <label htmlFor="dept-site" className="block text-sm font-medium text-slate-700">
-              Site <span className="text-red-600">*</span>
+            <label htmlFor="dept-service" className="block text-sm font-medium text-slate-700">
+              Service <span className="text-red-600">*</span>
             </label>
             <select
-              id="dept-site"
+              id="dept-service"
               required
-              value={form.site_id}
-              onChange={(event) => setForm((prev) => ({ ...prev, site_id: event.target.value }))}
+              value={form.service_id}
+              onChange={(event) => setForm((prev) => ({ ...prev, service_id: event.target.value }))}
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
             >
-              <option value="">Sélectionner un site...</option>
-              {sites.map((site) => (
-                <option key={site.id} value={site.id}>
-                  {site.nom} ({site.code})
+              <option value="">Sélectionner un service...</option>
+              {services.map((service) => (
+                <option key={service.id} value={service.id}>
+                  {service.nom} ({service.code})
                 </option>
               ))}
             </select>
@@ -551,8 +678,13 @@ export default function DepartementsPage() {
         confirmLabel="Supprimer"
         isLoading={isDeleting}
         error={deleteError}
+        blockedContext={blockedContext}
+        reassignOptions={reassignOptions}
+        reassignLabel="Réaffecter les éléments liés vers un autre département"
         onConfirm={handleConfirmDelete}
         onCancel={closeDeleteDialog}
+        onCloseEntity={handleCloseDepartement}
+        onDetachAndDelete={handleDetachAndDelete}
       />
     </div>
   );

@@ -1,4 +1,4 @@
-"""Modèle Site (centrale / site géographique)."""
+"""Modèle Service (organisation / centrale)."""
 from typing import TYPE_CHECKING
 
 from sqlalchemy import String, Text
@@ -10,8 +10,8 @@ if TYPE_CHECKING:
     from app.models.departement import Departement
 
 
-class Site(TimestampMixin, Base):
-    __tablename__ = "sites"
+class Service(TimestampMixin, Base):
+    __tablename__ = "services"
 
     id: Mapped[int] = mapped_column(primary_key=True)
     code: Mapped[str] = mapped_column(String(10), unique=True, nullable=False, index=True)
@@ -22,5 +22,5 @@ class Site(TimestampMixin, Base):
     adresse: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     departements: Mapped[list["Departement"]] = relationship(
-        "Departement", back_populates="site"
+        "Departement", back_populates="service"
     )

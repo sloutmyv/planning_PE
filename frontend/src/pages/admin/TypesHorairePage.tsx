@@ -7,8 +7,10 @@ import Pagination from "../../components/admin/Pagination";
 import {
   createTypeHoraire,
   deleteTypeHoraire,
+  extractDeletionBlockContext,
   listTypesHoraire,
   updateTypeHoraire,
+  type DeletionBlockContext,
   type ShiftType,
   type ShiftTypePayload,
 } from "../../lib/adminApi";
@@ -61,6 +63,7 @@ export default function TypesHorairePage() {
 
   const [deletingType, setDeletingType] = useState<ShiftType | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [blockedContext, setBlockedContext] = useState<DeletionBlockContext | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
   const fetchTypesHoraire = useCallback(async () => {
@@ -173,6 +176,7 @@ export default function TypesHorairePage() {
   const openDeleteDialog = (shiftType: ShiftType) => {
     setDeletingType(shiftType);
     setDeleteError(null);
+    setBlockedContext(null);
   };
 
   const closeDeleteDialog = () => {
@@ -181,6 +185,7 @@ export default function TypesHorairePage() {
     }
     setDeletingType(null);
     setDeleteError(null);
+    setBlockedContext(null);
   };
 
   const handleConfirmDelete = async () => {
@@ -189,15 +194,21 @@ export default function TypesHorairePage() {
     }
     setIsDeleting(true);
     setDeleteError(null);
+    setBlockedContext(null);
     try {
       await deleteTypeHoraire(deletingType.id);
       setDeletingType(null);
+      setBlockedContext(null);
       if (typesHoraire.length === 1 && page > 1) {
         setPage(page - 1);
       } else {
         await fetchTypesHoraire();
       }
     } catch (err) {
+      const ctx = extractDeletionBlockContext(err);
+      if (ctx) {
+        setBlockedContext(ctx);
+      }
       setDeleteError(getErrorMessage(err, "Impossible de supprimer ce type horaire."));
     } finally {
       setIsDeleting(false);
@@ -487,6 +498,11 @@ export default function TypesHorairePage() {
         confirmLabel="Supprimer"
         isLoading={isDeleting}
         error={deleteError}
+        blockedContext={blockedContext}
+        blockedHint={{
+          label: "Voir les plans journaliers",
+          to: "/admin/plans-journalier",
+        }}
         onConfirm={handleConfirmDelete}
         onCancel={closeDeleteDialog}
       />

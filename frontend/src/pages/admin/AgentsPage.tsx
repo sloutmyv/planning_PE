@@ -1,21 +1,24 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { AlertCircle, Loader2, Pencil, Plus, Search, Trash2 } from "lucide-react";
+import { AlertCircle, Info, Loader2, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import ConfirmDialog from "../../components/admin/ConfirmDialog";
 import Modal from "../../components/admin/Modal";
 import Pagination from "../../components/admin/Pagination";
 import {
   createAgent,
   deleteAgent,
+  detachAgentLinks,
+  extractDeletionBlockContext,
   listAgents,
   listDepartements,
   listEquipes,
-  listSites,
+  listServices,
   updateAgent,
   type AccesPlanning,
   type Agent,
   type AgentPayload,
+  type DeletionBlockContext,
   type Departement,
-  type Site,
+  type Service,
   type Team,
   type TypeAgent,
   type UserStatut,
@@ -36,15 +39,23 @@ const TYPE_AGENT_LABELS: Record<TypeAgent, string> = {
 };
 
 const ROLE_LABELS: Record<UserRole, string> = {
-  admin: "Administrateur",
-  manager: "Manager",
+  admin: "Admin",
   cadre: "Cadre",
-  user: "Agent",
+  manager: "Manager",
+  agent: "Agent",
+};
+
+const ROLE_PLANNING_SCOPE: Record<UserRole, string> = {
+  admin: "Accès interface d'administration (tous les services)",
+  cadre: "Modification des plannings de tout son service",
+  manager: "Modification des plannings de son équipe",
+  agent: "Lecture seule sur le planning de son service",
 };
 
 const ACCES_PLANNING_LABELS: Record<AccesPlanning, string> = {
   lecture_seul: "Lecture seule",
   ecriture_equipe: "Écriture équipe",
+  ecriture_service: "Écriture service",
   ecriture_tout: "Écriture globale",
 };
 
@@ -57,17 +68,7 @@ interface AgentFormState {
   role: UserRole;
   statut: UserStatut;
   type_agent: TypeAgent;
-  manager: boolean;
-  cadre: boolean;
-  acces_planning: AccesPlanning;
-  quotite: string;
-  contrat_heures: string;
-  eligible_derogation_60h: boolean;
-  is_cadre_astreinte: boolean;
-  is_chef_centrale: boolean;
-  is_delegataire_chef: boolean;
-  is_top5: boolean;
-  site_id: string;
+  service_id: string;
   departement_id: string;
   equipe_id: string;
   date_depart: string;
@@ -80,39 +81,18 @@ const INITIAL_FORM_STATE: AgentFormState = {
   prenom: "",
   email: "",
   telephone: "",
-  role: "user",
+  role: "agent",
   statut: "executant",
   type_agent: "enercal",
-  manager: false,
-  cadre: false,
-  acces_planning: "lecture_seul",
-  quotite: "100",
-  contrat_heures: "2100",
-  eligible_derogation_60h: false,
-  is_cadre_astreinte: false,
-  is_chef_centrale: false,
-  is_delegataire_chef: false,
-  is_top5: false,
-  site_id: "",
+  service_id: "",
   departement_id: "",
   equipe_id: "",
   date_depart: "",
   is_active: true,
 };
 
-function formatMinutesAsHours(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (trimmed === "") {
-    return null;
-  }
-  const minutes = Number(trimmed);
-  if (!Number.isFinite(minutes) || minutes < 0) {
-    return null;
-  }
-  const rounded = Math.round(minutes);
-  const hours = Math.floor(rounded / 60);
-  const remainder = rounded % 60;
-  return `= ${hours}h${String(remainder).padStart(2, "0")}`;
+function getTodayIso(): string {
+  return new Date().toISOString().slice(0, 10);
 }
 
 function getErrorMessage(err: unknown, fallback: string): string {
@@ -133,7 +113,7 @@ function parseOptionalId(value: string): number | null {
 
 export default function AgentsPage() {
   const [agents, setAgents] = useState<Agent[]>([]);
-  const [sites, setSites] = useState<Site[]>([]);
+  const [services, setServices] = useState<Service[]>([]);
   const [departements, setDepartements] = useState<Departement[]>([]);
   const [equipes, setEquipes] = useState<Team[]>([]);
 
@@ -157,6 +137,7 @@ export default function AgentsPage() {
 
   const [deletingAgent, setDeletingAgent] = useState<Agent | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [blockedContext, setBlockedContext] = useState<DeletionBlockContext | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
   useEffect(() => {
@@ -164,13 +145,13 @@ export default function AgentsPage() {
 
     async function loadReferences() {
       try {
-        const [sitesRes, deptsRes, equipesRes] = await Promise.all([
-          listSites({ page: 1, page_size: 200 }),
+        const [servicesRes, deptsRes, equipesRes] = await Promise.all([
+          listServices({ page: 1, page_size: 200 }),
           listDepartements({ page: 1, page_size: 200 }),
           listEquipes({ page: 1, page_size: 200 }),
         ]);
         if (active) {
-          setSites(sitesRes.items);
+          setServices(servicesRes.items);
           setDepartements(deptsRes.items);
           setEquipes(equipesRes.items);
         }
@@ -213,12 +194,12 @@ export default function AgentsPage() {
   }, [fetchAgents]);
 
   const filteredDepartements = useMemo(() => {
-    if (!form.site_id) {
+    if (!form.service_id) {
       return departements;
     }
-    const siteId = Number(form.site_id);
-    return departements.filter((dept) => dept.site_id === siteId);
-  }, [departements, form.site_id]);
+    const serviceId = Number(form.service_id);
+    return departements.filter((dept) => dept.service_id === serviceId);
+  }, [departements, form.service_id]);
 
   const filteredEquipes = useMemo(() => {
     if (!form.departement_id) {
@@ -227,11 +208,6 @@ export default function AgentsPage() {
     const deptId = Number(form.departement_id);
     return equipes.filter((eq) => eq.departement_id === deptId);
   }, [equipes, form.departement_id]);
-
-  const formattedContratHeures = useMemo(
-    () => formatMinutesAsHours(form.contrat_heures),
-    [form.contrat_heures],
-  );
 
   const handleSearchChange = (value: string) => {
     setSearch(value);
@@ -271,17 +247,7 @@ export default function AgentsPage() {
       role: agent.role,
       statut: agent.statut,
       type_agent: agent.type_agent,
-      manager: agent.manager,
-      cadre: agent.cadre,
-      acces_planning: agent.acces_planning,
-      quotite: String(agent.quotite),
-      contrat_heures: String(agent.contrat_heures),
-      eligible_derogation_60h: agent.eligible_derogation_60h,
-      is_cadre_astreinte: agent.is_cadre_astreinte,
-      is_chef_centrale: agent.is_chef_centrale,
-      is_delegataire_chef: agent.is_delegataire_chef,
-      is_top5: agent.is_top5,
-      site_id: agent.site_id !== null ? String(agent.site_id) : "",
+      service_id: agent.service_id !== null ? String(agent.service_id) : "",
       departement_id: agent.departement_id !== null ? String(agent.departement_id) : "",
       equipe_id: agent.equipe_id !== null ? String(agent.equipe_id) : "",
       date_depart: agent.date_depart ?? "",
@@ -300,24 +266,21 @@ export default function AgentsPage() {
     setFormError(null);
   };
 
-  const handleSiteChange = (siteId: string) => {
+  const handleServiceChange = (serviceId: string) => {
     setForm((prev) => {
       const nextDeptId =
         prev.departement_id &&
-        siteId &&
+        serviceId &&
         !departements.some(
-          (d) => String(d.id) === prev.departement_id && String(d.site_id) === siteId,
+          (d) => String(d.id) === prev.departement_id && String(d.service_id) === serviceId,
         )
           ? ""
           : prev.departement_id;
       const nextEquipeId =
-        prev.equipe_id &&
-        nextDeptId !== prev.departement_id
-          ? ""
-          : prev.equipe_id;
+        prev.equipe_id && nextDeptId !== prev.departement_id ? "" : prev.equipe_id;
       return {
         ...prev,
-        site_id: siteId,
+        service_id: serviceId,
         departement_id: nextDeptId,
         equipe_id: nextEquipeId,
       };
@@ -355,18 +318,6 @@ export default function AgentsPage() {
       return;
     }
 
-    const quotite = Number(form.quotite);
-    if (!Number.isInteger(quotite) || quotite < 1 || quotite > 100) {
-      setFormError("La quotité doit être un entier compris entre 1 et 100 %.");
-      return;
-    }
-
-    const contratHeures = Number(form.contrat_heures);
-    if (!Number.isInteger(contratHeures) || contratHeures <= 0) {
-      setFormError("Le contrat horaire (minutes/semaine) doit être un entier strictement positif.");
-      return;
-    }
-
     const payload: AgentPayload = {
       matricule,
       nom,
@@ -376,18 +327,8 @@ export default function AgentsPage() {
       role: form.role,
       statut: form.statut,
       type_agent: form.type_agent,
-      manager: form.manager,
-      cadre: form.cadre,
-      acces_planning: form.acces_planning,
-      eligible_derogation_60h: form.eligible_derogation_60h,
-      quotite,
-      contrat_heures: contratHeures,
-      is_cadre_astreinte: form.is_cadre_astreinte,
-      is_chef_centrale: form.is_chef_centrale,
-      is_delegataire_chef: form.is_delegataire_chef,
-      is_top5: form.is_top5,
       date_depart: form.date_depart.trim() === "" ? null : form.date_depart.trim(),
-      site_id: parseOptionalId(form.site_id),
+      service_id: parseOptionalId(form.service_id),
       departement_id: parseOptionalId(form.departement_id),
       equipe_id: parseOptionalId(form.equipe_id),
       is_active: form.is_active,
@@ -413,6 +354,7 @@ export default function AgentsPage() {
   const openDeleteDialog = (agent: Agent) => {
     setDeletingAgent(agent);
     setDeleteError(null);
+    setBlockedContext(null);
   };
 
   const closeDeleteDialog = () => {
@@ -421,6 +363,18 @@ export default function AgentsPage() {
     }
     setDeletingAgent(null);
     setDeleteError(null);
+    setBlockedContext(null);
+  };
+
+  const handleAfterDelete = async () => {
+    setDeletingAgent(null);
+    setBlockedContext(null);
+    setDeleteError(null);
+    if (agents.length === 1 && page > 1) {
+      setPage(page - 1);
+    } else {
+      await fetchAgents();
+    }
   };
 
   const handleConfirmDelete = async () => {
@@ -429,16 +383,69 @@ export default function AgentsPage() {
     }
     setIsDeleting(true);
     setDeleteError(null);
+    setBlockedContext(null);
     try {
       await deleteAgent(deletingAgent.id);
-      setDeletingAgent(null);
-      if (agents.length === 1 && page > 1) {
-        setPage(page - 1);
-      } else {
-        await fetchAgents();
-      }
+      await handleAfterDelete();
     } catch (err) {
+      const ctx = extractDeletionBlockContext(err);
+      if (ctx) {
+        setBlockedContext(ctx);
+      }
       setDeleteError(getErrorMessage(err, "Impossible de supprimer cet agent."));
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  const handleCloseAgent = async () => {
+    if (!deletingAgent) {
+      return;
+    }
+    setIsDeleting(true);
+    setDeleteError(null);
+    try {
+      await updateAgent(deletingAgent.id, {
+        matricule: deletingAgent.matricule,
+        nom: deletingAgent.nom,
+        prenom: deletingAgent.prenom,
+        email: deletingAgent.email,
+        telephone: deletingAgent.telephone,
+        role: deletingAgent.role,
+        statut: deletingAgent.statut,
+        type_agent: deletingAgent.type_agent,
+        date_depart: getTodayIso(),
+        service_id: deletingAgent.service_id,
+        departement_id: deletingAgent.departement_id,
+        equipe_id: deletingAgent.equipe_id,
+        is_active: false,
+      });
+      await handleAfterDelete();
+    } catch (err) {
+      setDeleteError(getErrorMessage(err, "Impossible de clôturer cet agent."));
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  const handleDetachAndDelete = async (_targetId: number | null) => {
+    if (!deletingAgent) {
+      return;
+    }
+    setIsDeleting(true);
+    setDeleteError(null);
+    try {
+      await detachAgentLinks(deletingAgent.id);
+      await deleteAgent(deletingAgent.id);
+      await handleAfterDelete();
+    } catch (err) {
+      const ctx = extractDeletionBlockContext(err);
+      if (ctx) {
+        setBlockedContext(ctx);
+      }
+      setDeleteError(
+        getErrorMessage(err, "Impossible de détacher les liens et supprimer cet agent."),
+      );
     } finally {
       setIsDeleting(false);
     }
@@ -450,7 +457,7 @@ export default function AgentsPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">Agents</h1>
           <p className="mt-1 text-sm text-slate-600">
-            Gestion des collaborateurs, de leurs droits d&apos;accès, contrats et validateurs métier.
+            Gestion des collaborateurs, de leur rôle planning et de leur rattachement.
           </p>
         </div>
         <button
@@ -554,19 +561,13 @@ export default function AgentsPage() {
                   scope="col"
                   className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
                 >
-                  Accès planning
+                  Rôle / Accès planning
                 </th>
                 <th
                   scope="col"
                   className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
                 >
-                  Validateurs / 60h
-                </th>
-                <th
-                  scope="col"
-                  className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
-                >
-                  Quotité
+                  Rattachement
                 </th>
                 <th
                   scope="col"
@@ -585,7 +586,7 @@ export default function AgentsPage() {
             <tbody className="divide-y divide-slate-200 bg-white">
               {loading ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-10 text-center text-slate-500">
+                  <td colSpan={7} className="px-4 py-10 text-center text-slate-500">
                     <span className="inline-flex items-center gap-2">
                       <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                       <span>Chargement des agents...</span>
@@ -594,19 +595,18 @@ export default function AgentsPage() {
                 </tr>
               ) : agents.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-10 text-center text-slate-500">
+                  <td colSpan={7} className="px-4 py-10 text-center text-slate-500">
                     Aucun agent trouvé.
                   </td>
                 </tr>
               ) : (
                 agents.map((agent) => {
                   const isDeparted = Boolean(agent.date_depart);
-                  const hasBadge =
-                    agent.eligible_derogation_60h ||
-                    agent.is_cadre_astreinte ||
-                    agent.is_chef_centrale ||
-                    agent.is_delegataire_chef ||
-                    agent.is_top5;
+                  const attachmentParts = [
+                    agent.service_nom,
+                    agent.departement_nom,
+                    agent.equipe_nom,
+                  ].filter((part): part is string => Boolean(part));
 
                   return (
                     <tr
@@ -632,44 +632,16 @@ export default function AgentsPage() {
                           {TYPE_AGENT_LABELS[agent.type_agent]}
                         </div>
                       </td>
-                      <td className="px-4 py-3 text-slate-700 whitespace-nowrap">
-                        {ACCES_PLANNING_LABELS[agent.acces_planning]}
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <div className="font-medium text-slate-900">
+                          {ROLE_LABELS[agent.role]}
+                        </div>
+                        <div className="text-xs text-slate-500">
+                          {ACCES_PLANNING_LABELS[agent.acces_planning]}
+                        </div>
                       </td>
-                      <td className="px-4 py-3">
-                        {hasBadge ? (
-                          <div className="flex flex-wrap gap-1">
-                            {agent.eligible_derogation_60h && (
-                              <span className="inline-flex items-center rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-800">
-                                60h
-                              </span>
-                            )}
-                            {agent.is_cadre_astreinte && (
-                              <span className="inline-flex items-center rounded bg-blue-100 px-1.5 py-0.5 text-[11px] font-medium text-blue-800">
-                                Ast.
-                              </span>
-                            )}
-                            {agent.is_chef_centrale && (
-                              <span className="inline-flex items-center rounded bg-purple-100 px-1.5 py-0.5 text-[11px] font-medium text-purple-800">
-                                Chef
-                              </span>
-                            )}
-                            {agent.is_delegataire_chef && (
-                              <span className="inline-flex items-center rounded bg-indigo-100 px-1.5 py-0.5 text-[11px] font-medium text-indigo-800">
-                                Dél.
-                              </span>
-                            )}
-                            {agent.is_top5 && (
-                              <span className="inline-flex items-center rounded bg-emerald-100 px-1.5 py-0.5 text-[11px] font-medium text-emerald-800">
-                                TOP 5
-                              </span>
-                            )}
-                          </div>
-                        ) : (
-                          <span className="text-slate-400">—</span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-slate-700 whitespace-nowrap">
-                        {agent.quotite} %
+                      <td className="px-4 py-3 text-slate-600 max-w-xs truncate">
+                        {attachmentParts.length > 0 ? attachmentParts.join(" · ") : "—"}
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
                         {agent.date_depart ? (
@@ -737,13 +709,14 @@ export default function AgentsPage() {
 
           {/* Section 1 : Identité */}
           <fieldset className="space-y-4 rounded-lg border border-slate-200 p-4">
-            <legend className="px-2 text-sm font-semibold text-slate-900">
-              1. Identité
-            </legend>
+            <legend className="px-2 text-sm font-semibold text-slate-900">1. Identité</legend>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div className="space-y-1.5">
-                <label htmlFor="agent-matricule" className="block text-sm font-medium text-slate-700">
+                <label
+                  htmlFor="agent-matricule"
+                  className="block text-sm font-medium text-slate-700"
+                >
                   Matricule <span className="text-red-600">*</span>
                 </label>
                 <input
@@ -786,7 +759,9 @@ export default function AgentsPage() {
                   required
                   maxLength={100}
                   value={form.prenom}
-                  onChange={(event) => setForm((prev) => ({ ...prev, prenom: event.target.value }))}
+                  onChange={(event) =>
+                    setForm((prev) => ({ ...prev, prenom: event.target.value }))
+                  }
                   placeholder="Ex. Jean"
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
                 />
@@ -810,7 +785,10 @@ export default function AgentsPage() {
               </div>
 
               <div className="space-y-1.5">
-                <label htmlFor="agent-telephone" className="block text-sm font-medium text-slate-700">
+                <label
+                  htmlFor="agent-telephone"
+                  className="block text-sm font-medium text-slate-700"
+                >
                   Téléphone
                 </label>
                 <input
@@ -831,10 +809,10 @@ export default function AgentsPage() {
           {/* Section 2 : Rôle & droits */}
           <fieldset className="space-y-4 rounded-lg border border-slate-200 p-4">
             <legend className="px-2 text-sm font-semibold text-slate-900">
-              2. Rôle &amp; droits
+              2. Rôle &amp; accès planning
             </legend>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div className="space-y-1.5">
                 <label htmlFor="agent-role" className="block text-sm font-medium text-slate-700">
                   Rôle
@@ -894,210 +872,38 @@ export default function AgentsPage() {
                   ))}
                 </select>
               </div>
-
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="agent-acces-planning"
-                  className="block text-sm font-medium text-slate-700"
-                >
-                  Accès planning
-                </label>
-                <select
-                  id="agent-acces-planning"
-                  value={form.acces_planning}
-                  onChange={(event) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      acces_planning: event.target.value as AccesPlanning,
-                    }))
-                  }
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-                >
-                  {(Object.keys(ACCES_PLANNING_LABELS) as AccesPlanning[]).map((acces) => (
-                    <option key={acces} value={acces}>
-                      {ACCES_PLANNING_LABELS[acces]}
-                    </option>
-                  ))}
-                </select>
-              </div>
             </div>
 
-            <div className="flex flex-wrap gap-6 pt-1">
-              <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={form.manager}
-                  onChange={(event) =>
-                    setForm((prev) => ({ ...prev, manager: event.target.checked }))
-                  }
-                  className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
-                />
-                <span>Manager</span>
-              </label>
-
-              <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={form.cadre}
-                  onChange={(event) =>
-                    setForm((prev) => ({ ...prev, cadre: event.target.checked }))
-                  }
-                  className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
-                />
-                <span>Cadre</span>
-              </label>
+            <div className="flex items-start gap-2 rounded-lg bg-slate-50 px-3 py-2.5 text-xs text-slate-700 border border-slate-200/80">
+              <Info className="h-4 w-4 mt-0.5 shrink-0 text-blue-600" aria-hidden="true" />
+              <span>
+                <span className="font-semibold">Accès planning associé :</span>{" "}
+                {ROLE_PLANNING_SCOPE[form.role]}
+              </span>
             </div>
           </fieldset>
 
-          {/* Section 3 : Contrat & temps de travail */}
+          {/* Section 3 : Rattachement & départ */}
           <fieldset className="space-y-4 rounded-lg border border-slate-200 p-4">
             <legend className="px-2 text-sm font-semibold text-slate-900">
-              3. Contrat &amp; temps de travail
-            </legend>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="space-y-1.5">
-                <label htmlFor="agent-quotite" className="block text-sm font-medium text-slate-700">
-                  Quotité (%)
-                </label>
-                <input
-                  id="agent-quotite"
-                  type="number"
-                  required
-                  min={1}
-                  max={100}
-                  step={1}
-                  value={form.quotite}
-                  onChange={(event) =>
-                    setForm((prev) => ({ ...prev, quotite: event.target.value }))
-                  }
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="agent-contrat-heures"
-                  className="block text-sm font-medium text-slate-700"
-                >
-                  Contrat horaire (min / sem)
-                </label>
-                <div className="flex items-center gap-3">
-                  <input
-                    id="agent-contrat-heures"
-                    type="number"
-                    required
-                    min={1}
-                    step={1}
-                    value={form.contrat_heures}
-                    onChange={(event) =>
-                      setForm((prev) => ({ ...prev, contrat_heures: event.target.value }))
-                    }
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-                  />
-                  {formattedContratHeures && (
-                    <span className="shrink-0 rounded-md bg-slate-100 px-2.5 py-2 text-xs font-medium text-slate-700 whitespace-nowrap">
-                      {formattedContratHeures}
-                    </span>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={form.eligible_derogation_60h}
-                onChange={(event) =>
-                  setForm((prev) => ({
-                    ...prev,
-                    eligible_derogation_60h: event.target.checked,
-                  }))
-                }
-                className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
-              />
-              <span>Éligible dérogation 60h</span>
-            </label>
-          </fieldset>
-
-          {/* Section 4 : Validateurs métier */}
-          <fieldset className="space-y-3 rounded-lg border border-slate-200 p-4">
-            <legend className="px-2 text-sm font-semibold text-slate-900">
-              4. Validateurs métier
-            </legend>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={form.is_cadre_astreinte}
-                  onChange={(event) =>
-                    setForm((prev) => ({ ...prev, is_cadre_astreinte: event.target.checked }))
-                  }
-                  className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
-                />
-                <span>Cadre d&apos;astreinte</span>
-              </label>
-
-              <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={form.is_chef_centrale}
-                  onChange={(event) =>
-                    setForm((prev) => ({ ...prev, is_chef_centrale: event.target.checked }))
-                  }
-                  className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
-                />
-                <span>Chef de centrale</span>
-              </label>
-
-              <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={form.is_delegataire_chef}
-                  onChange={(event) =>
-                    setForm((prev) => ({ ...prev, is_delegataire_chef: event.target.checked }))
-                  }
-                  className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
-                />
-                <span>Délégataire chef de centrale</span>
-              </label>
-
-              <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={form.is_top5}
-                  onChange={(event) =>
-                    setForm((prev) => ({ ...prev, is_top5: event.target.checked }))
-                  }
-                  className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
-                />
-                <span>TOP 5</span>
-              </label>
-            </div>
-          </fieldset>
-
-          {/* Section 5 : Affectation & départ */}
-          <fieldset className="space-y-4 rounded-lg border border-slate-200 p-4">
-            <legend className="px-2 text-sm font-semibold text-slate-900">
-              5. Affectation &amp; départ
+              3. Rattachement &amp; départ
             </legend>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div className="space-y-1.5">
-                <label htmlFor="agent-site" className="block text-sm font-medium text-slate-700">
-                  Site
+                <label htmlFor="agent-service" className="block text-sm font-medium text-slate-700">
+                  Service
                 </label>
                 <select
-                  id="agent-site"
-                  value={form.site_id}
-                  onChange={(event) => handleSiteChange(event.target.value)}
+                  id="agent-service"
+                  value={form.service_id}
+                  onChange={(event) => handleServiceChange(event.target.value)}
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
                 >
-                  <option value="">— Aucun site —</option>
-                  {sites.map((site) => (
-                    <option key={site.id} value={site.id}>
-                      {site.nom} ({site.code})
+                  <option value="">— Aucun service —</option>
+                  {services.map((service) => (
+                    <option key={service.id} value={service.id}>
+                      {service.nom} ({service.code})
                     </option>
                   ))}
                 </select>
@@ -1213,8 +1019,12 @@ export default function AgentsPage() {
         confirmLabel="Supprimer"
         isLoading={isDeleting}
         error={deleteError}
+        blockedContext={blockedContext}
+        allowDetachWithoutTarget
         onConfirm={handleConfirmDelete}
         onCancel={closeDeleteDialog}
+        onCloseEntity={handleCloseAgent}
+        onDetachAndDelete={handleDetachAndDelete}
       />
     </div>
   );

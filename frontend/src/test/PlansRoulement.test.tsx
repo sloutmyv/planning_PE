@@ -8,7 +8,7 @@ import type {
   PaginatedResponse,
   PlanJournalier,
   PlanRoulement,
-  Site,
+  Service,
 } from "../lib/adminApi";
 import type { AuthUser, TokenResponse } from "../lib/api";
 
@@ -22,19 +22,10 @@ function makeAdminUser(): AuthUser {
     role: "admin",
     statut: "encadrant",
     type_agent: "enercal",
-    manager: true,
-    cadre: true,
-    acces_planning: "ecriture_globale",
+    acces_planning: "ecriture_tout",
     equipe_id: null,
     departement_id: null,
-    site_id: 1,
-    eligible_derogation_60h: false,
-    quotite: 100,
-    contrat_heures: 2100,
-    is_cadre_astreinte: false,
-    is_chef_centrale: false,
-    is_delegataire_chef: false,
-    is_top5: false,
+    service_id: 1,
   };
 }
 
@@ -64,13 +55,13 @@ function renderWithRouter(initialEntry: string) {
   );
 }
 
-describe("Planning PE — CRUD Plans roulement (Bloc 2.5)", () => {
+describe("Planning PE — CRUD Plans roulement multi-semaines", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it("charge les plans journaliers éligibles, édite la séquence sur 2 semaines, met à jour l'aperçu et soumet le payload structuré", async () => {
-    const sites: Site[] = [
+  it("permet d'ajouter et dupliquer une semaine, met à jour l'aperçu et soumet le payload structuré", async () => {
+    const services: Service[] = [
       {
         id: 1,
         code: "NOU",
@@ -94,48 +85,62 @@ describe("Planning PE — CRUD Plans roulement (Bloc 2.5)", () => {
         type_horaire_utilisable_dans_roulement: true,
         heure_debut: "07:00:00",
         heure_fin: "19:00:00",
-        site_id: 1,
-        site_nom: "Centrale Nouméa",
+        service_id: 1,
+        service_nom: "Centrale Nouméa",
         created_at: "2026-01-01T00:00:00Z",
         updated_at: "2026-01-01T00:00:00Z",
       },
     ];
 
+    const expectedSequence = [
+      {
+        semaine: 1,
+        jours: [
+          { jour: 1, plan_journalier_id: 10 },
+          { jour: 2, plan_journalier_id: null },
+          { jour: 3, plan_journalier_id: null },
+          { jour: 4, plan_journalier_id: null },
+          { jour: 5, plan_journalier_id: null },
+          { jour: 6, plan_journalier_id: null },
+          { jour: 7, plan_journalier_id: null },
+        ],
+      },
+      {
+        semaine: 2,
+        jours: [
+          { jour: 1, plan_journalier_id: null },
+          { jour: 2, plan_journalier_id: 10 },
+          { jour: 3, plan_journalier_id: null },
+          { jour: 4, plan_journalier_id: null },
+          { jour: 5, plan_journalier_id: null },
+          { jour: 6, plan_journalier_id: null },
+          { jour: 7, plan_journalier_id: null },
+        ],
+      },
+      {
+        semaine: 3,
+        jours: [
+          { jour: 1, plan_journalier_id: 10 },
+          { jour: 2, plan_journalier_id: null },
+          { jour: 3, plan_journalier_id: null },
+          { jour: 4, plan_journalier_id: null },
+          { jour: 5, plan_journalier_id: null },
+          { jour: 6, plan_journalier_id: null },
+          { jour: 7, plan_journalier_id: null },
+        ],
+      },
+    ];
+
     const createdRoulement: PlanRoulement = {
       id: 50,
-      nom: "Cycle 2 semaines",
+      nom: "Cycle 3 semaines",
       description: "Roulement test",
       type: "quart",
       temps_pause: 30,
-      duree_semaines: 2,
-      sequence: [
-        {
-          semaine: 1,
-          jours: [
-            { jour: 1, plan_journalier_id: 10 },
-            { jour: 2, plan_journalier_id: null },
-            { jour: 3, plan_journalier_id: null },
-            { jour: 4, plan_journalier_id: null },
-            { jour: 5, plan_journalier_id: null },
-            { jour: 6, plan_journalier_id: null },
-            { jour: 7, plan_journalier_id: null },
-          ],
-        },
-        {
-          semaine: 2,
-          jours: [
-            { jour: 1, plan_journalier_id: null },
-            { jour: 2, plan_journalier_id: 10 },
-            { jour: 3, plan_journalier_id: null },
-            { jour: 4, plan_journalier_id: null },
-            { jour: 5, plan_journalier_id: null },
-            { jour: 6, plan_journalier_id: null },
-            { jour: 7, plan_journalier_id: null },
-          ],
-        },
-      ],
-      site_id: 1,
-      site_nom: "Centrale Nouméa",
+      duree_semaines: 3,
+      sequence: expectedSequence,
+      service_id: 1,
+      service_nom: "Centrale Nouméa",
       created_at: "2026-01-02T00:00:00Z",
       updated_at: "2026-01-02T00:00:00Z",
     };
@@ -150,10 +155,10 @@ describe("Planning PE — CRUD Plans roulement (Bloc 2.5)", () => {
         return jsonResponse(makeTokenResponse(), 200);
       }
 
-      if (url.startsWith("/api/v1/admin/sites") && method === "GET") {
-        const response: PaginatedResponse<Site> = {
-          items: sites,
-          total: sites.length,
+      if (url.startsWith("/api/v1/admin/services") && method === "GET") {
+        const response: PaginatedResponse<Service> = {
+          items: services,
+          total: services.length,
           page: 1,
           page_size: 200,
           pages: 1,
@@ -206,15 +211,14 @@ describe("Planning PE — CRUD Plans roulement (Bloc 2.5)", () => {
 
     const dialog = await screen.findByRole("dialog", { name: /Nouveau plan roulement/i });
 
-    await user.type(within(dialog).getByLabelText(/^Nom/i), "Cycle 2 semaines");
-    await user.selectOptions(within(dialog).getByLabelText(/^Site/i), "1");
+    await user.type(within(dialog).getByLabelText(/^Nom/i), "Cycle 3 semaines");
+    await user.selectOptions(within(dialog).getByLabelText(/^Service/i), "1");
     await user.selectOptions(within(dialog).getByLabelText(/^Type/i), "quart");
     fireEvent.change(within(dialog).getByLabelText(/Temps de pause/i), {
       target: { value: "30" },
     });
     await user.type(within(dialog).getByLabelText(/Description/i), "Roulement test");
 
-    // Vérifier que listPlansJournalier est appelé avec utilisable_dans_roulement=true et site_id=1
     await waitFor(() => {
       const calledUrls = fetchMock.mock.calls.map(([input]) =>
         typeof input === "string" ? input : input.toString(),
@@ -223,16 +227,17 @@ describe("Planning PE — CRUD Plans roulement (Bloc 2.5)", () => {
         calledUrls.some(
           (url) =>
             url.startsWith("/api/v1/admin/plans-journalier?") &&
-            url.includes("site_id=1") &&
+            url.includes("service_id=1") &&
             url.includes("utilisable_dans_roulement=true"),
         ),
       ).toBe(true);
     });
 
-    // Passer la durée à 2 semaines
-    fireEvent.change(within(dialog).getByLabelText(/Durée \(semaines\)/i), {
-      target: { value: "2" },
-    });
+    expect(within(dialog).getByText("Cycle de 1 semaine(s)")).toBeInTheDocument();
+
+    // Ajouter une semaine -> 2 semaines
+    await user.click(within(dialog).getByRole("button", { name: /Ajouter une semaine/i }));
+    expect(within(dialog).getByText("Cycle de 2 semaine(s)")).toBeInTheDocument();
 
     const s1Lundi = await within(dialog).findByLabelText("Semaine 1 - Lundi");
     const s2Mardi = await within(dialog).findByLabelText("Semaine 2 - Mardi");
@@ -246,17 +251,21 @@ describe("Planning PE — CRUD Plans roulement (Bloc 2.5)", () => {
     await user.selectOptions(s1Lundi, "10");
     await user.selectOptions(s2Mardi, "10");
 
-    // Vérifier la mise à jour de l'aperçu calendrier type
+    // Dupliquer la semaine 1 -> 3 semaines (copie lundi = 10 en S3)
+    await user.click(within(dialog).getByRole("button", { name: "Dupliquer la semaine 1" }));
+    expect(within(dialog).getByText("Cycle de 3 semaine(s)")).toBeInTheDocument();
+
+    // Aperçu calendrier type mis à jour (3 cellules QJ)
     const previewHeading = within(dialog).getByRole("heading", { name: "Aperçu calendrier type" });
     const previewSection = previewHeading.closest("section");
     expect(previewSection).not.toBeNull();
-    expect(within(previewSection as HTMLElement).getAllByText("QJ")).toHaveLength(2);
-    expect(within(previewSection as HTMLElement).getAllByText("07:00–19:00")).toHaveLength(2);
+    expect(within(previewSection as HTMLElement).getAllByText("QJ")).toHaveLength(3);
+    expect(within(previewSection as HTMLElement).getAllByText("07:00–19:00")).toHaveLength(3);
 
     await user.click(within(dialog).getByRole("button", { name: "Créer" }));
 
-    expect(await screen.findByText("Cycle 2 semaines")).toBeInTheDocument();
-    expect(screen.getByText("2 sem.")).toBeInTheDocument();
+    expect(await screen.findByText("Cycle 3 semaines")).toBeInTheDocument();
+    expect(screen.getByText("3 sem.")).toBeInTheDocument();
     expect(screen.getByText("30 min")).toBeInTheDocument();
 
     await waitFor(() => {
@@ -266,13 +275,13 @@ describe("Planning PE — CRUD Plans roulement (Bloc 2.5)", () => {
           method: "POST",
           credentials: "include",
           body: JSON.stringify({
-            nom: "Cycle 2 semaines",
+            nom: "Cycle 3 semaines",
             description: "Roulement test",
             type: "quart",
             temps_pause: 30,
-            duree_semaines: 2,
-            sequence: createdRoulement.sequence,
-            site_id: 1,
+            duree_semaines: 3,
+            sequence: expectedSequence,
+            service_id: 1,
           }),
         }),
       );

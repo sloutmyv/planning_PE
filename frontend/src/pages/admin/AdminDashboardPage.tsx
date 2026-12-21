@@ -1,6 +1,8 @@
 import { useEffect, useState, type ComponentType } from "react";
+import { Link } from "react-router-dom";
 import {
   AlertCircle,
+  ArrowRight,
   Building2,
   CheckCircle2,
   ClipboardList,
@@ -21,8 +23,8 @@ interface SummaryCardConfig {
 
 const SUMMARY_CARDS: SummaryCardConfig[] = [
   {
-    key: "sites",
-    label: "Sites",
+    key: "services",
+    label: "Services",
     icon: Building2,
     iconColor: "text-blue-700",
     bgColor: "bg-blue-50",
@@ -172,22 +174,26 @@ export default function AdminDashboardPage() {
       )}
 
       <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-        <div className="flex items-start gap-3">
-          <CheckCircle2 className="h-5 w-5 mt-0.5 shrink-0 text-emerald-600" aria-hidden="true" />
-          <div>
-            <h2 className="text-base font-semibold text-slate-900">
-              État Phase 1 — Fondations
-            </h2>
-            <p className="mt-1 text-sm text-slate-600">
-              Les fondations techniques sont opérationnelles : schéma de base de données,
-              authentification LDAP/JWT avec rafraîchissement sécurisé par cookie httpOnly et
-              contrôle d&apos;accès administrateur.
-            </p>
-            <p className="mt-2 text-sm text-slate-600">
-              Les écrans de gestion CRUD des sites, départements, équipes, postes, agents et
-              types d&apos;horaire seront activés en Phase 2.
-            </p>
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <CheckCircle2 className="h-5 w-5 mt-0.5 shrink-0 text-emerald-600" aria-hidden="true" />
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                Configuration guidée des référentiels
+              </h2>
+              <p className="mt-1 text-sm text-slate-600">
+                Suivez l&apos;ordre recommandé pour initialiser la structure organisationnelle
+                et les plans de roulement sans blocage.
+              </p>
+            </div>
           </div>
+          <Link
+            to="/admin/parcours"
+            className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+          >
+            <span>Ouvrir le parcours de démarrage</span>
+            <ArrowRight className="h-4 w-4" aria-hidden="true" />
+          </Link>
         </div>
       </section>
     </div>

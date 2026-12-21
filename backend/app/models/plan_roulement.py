@@ -1,4 +1,4 @@
-"""Modèle PlanRoulement (plan de roulement multi-semaines rattaché à un site)."""
+"""Modèle PlanRoulement (plan de roulement multi-semaines rattaché à un service)."""
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
@@ -17,7 +17,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base, TimestampMixin
 
 if TYPE_CHECKING:
-    from app.models.site import Site
+    from app.models.service import Service
 
 
 class TypePlanRoulement(str, Enum):
@@ -33,7 +33,7 @@ class PlanRoulement(TimestampMixin, Base):
             "duree_semaines >= 1 AND duree_semaines <= 52",
             name="duree_semaines_range",
         ),
-        UniqueConstraint("site_id", "nom", name="uq_plans_roulement_site_nom"),
+        UniqueConstraint("service_id", "nom", name="uq_plans_roulement_service_nom"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -49,10 +49,10 @@ class PlanRoulement(TimestampMixin, Base):
     sequence: Mapped[list[dict[str, Any]]] = mapped_column(
         JSON, nullable=False, default=list
     )
-    site_id: Mapped[int] = mapped_column(
-        ForeignKey("sites.id", ondelete="RESTRICT"),
+    service_id: Mapped[int] = mapped_column(
+        ForeignKey("services.id", ondelete="RESTRICT"),
         nullable=False,
         index=True,
     )
 
-    site: Mapped["Site"] = relationship("Site")
+    service: Mapped["Service"] = relationship("Service")
