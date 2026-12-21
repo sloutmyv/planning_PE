@@ -2,7 +2,7 @@
 
 ## 1. Vision
 
-Application web de planning d'équipes pour entreprises industrielles et tertiaires. Versatile : roulements postés, horaires variables, gestion multi-sites. Déployable en un container Docker, authentification entreprise intégrée.
+Application web de planning d'équipes pour entreprises industrielles et tertiaires. Outil de management opérationnel : projection sur plusieurs mois/années avec plans de roulement définis en amont, puis modification en temps réel pour coller à la réalité terrain. Réutilisable et modulable.
 
 ## 2. Objectifs techniques
 
@@ -34,7 +34,7 @@ Application web de planning d'équipes pour entreprises industrielles et tertiai
 - **Container** : Docker multi-stage (Python + Node build, runtime slim)
 - **Reverse proxy** : Nginx intégré au container
 - **WSGI** : Uvicorn workers + Gunicorn
-- **Auth** : LDAP/AD via `ldap3` + fallback local (matricule + mot de passe)
+- **Auth** : LDAP/AD via `ldap3` + fallback local (matricule + mot de passe Windows)
 
 ### Pourquoi ces choix
 - **FastAPI async** : 500 users parallèles = I/O bound, async gère mieux que sync
@@ -83,7 +83,7 @@ Application web de planning d'équipes pour entreprises industrielles et tertiai
 ## 6. Fonctionnalités prioritaires
 
 ### Phase 1 — MVP (Semaines 1-4)
-- [ ] Auth LDAP + fallback local (matricule + mdp)
+- [ ] Auth LDAP + fallback local (matricule + mdp Windows)
 - [ ] CRUD Users, Teams, Shifts, Sites
 - [ ] Calendrier hebdomadaire (vue équipe)
 - [ ] Affectation manuelle shift/user/date (drag & drop)
@@ -97,7 +97,7 @@ Application web de planning d'équipes pour entreprises industrielles et tertiai
 - [ ] Notifications email (rappel shift)
 
 ### Phase 3 — Avancé (Semaines 9-12)
-- [ ] Demandes d'échange de shift entre users
+- [ ] Demandes d'échange de shift
 - [ ] Validation manager workflow
 - [ ] Statistiques (heures travaillées, couverture)
 - [ ] API publique (REST + webhooks)
@@ -199,4 +199,4 @@ planning_pe/
 
 ---
 
-*Dernière mise à jour : 2026-12-20*
+*Dernière mise à jour : 2026-12-21*

@@ -7,13 +7,13 @@
 | Rôle | Périmètre | Droits |
 |------|-----------|--------|
 | `admin` | Tous sites | Tout : config, users, rotations, validation |
-| `manager` | Son équipe uniquement | Planning équipe, validation échanges, exports |
-| `user` | Soi-même | Consultation, demande échange, disponibilités |
+| `manager` | Son équipe / service | Planning équipe, validation échanges, exports |
+| `user` | Soi-même | Consultation planning, demande congé, demande échange |
 
 ### 1.2 Règles d'accès
 
-- Un `user` ne voit que son planning et celui de son équipe (lecture seule)
-- Un `manager` peut modifier les affectations de son équipe, pas les autres
+- Un `user` voit le planning de son service (toutes équipes) en lecture seule
+- Un `manager` peut modifier les affectations de son périmètre (équipe ou service)
 - Un `admin` peut tout modifier, y compris les rotations et la config LDAP
 - Les modifications sont auditées : qui, quand, ancienne valeur, nouvelle valeur
 
@@ -21,11 +21,11 @@
 
 ### 2.1 Authentification
 
-**LDAP/AD (prioritaire)**
+**LDAP/AD (obligatoire)**
 - Bind avec matricule (sAMAccountName ou uid) + mot de passe Windows
 - Recherche dans l'OU configurée (ex: `OU=Users,DC=entreprise,DC=local`)
 - Attributs synchronisés : `displayName`, `mail`, `department`, `memberOf`
-- Si LDAP indisponible : fallback local avec comptes de secours (admin uniquement)
+- Fallback local uniquement pour admin de secours
 
 **Session**
 - JWT access token : 15 minutes
@@ -60,7 +60,7 @@ Un site = une entité géographique avec fuseau horaire.
 
 ### 3.2 Équipes
 
-Une équipe appartient à un site, a un manager.
+Une équipe appartient à un site, a un manager. Une équipe peut être rattachée à un service (groupe d'équipes).
 
 | Attribut | Type | Obligatoire |
 |----------|------|-------------|
@@ -71,9 +71,31 @@ Une équipe appartient à un site, a un manager.
 | Rotation active | FK Rotation | Non |
 | Effectif cible | int | Non |
 
-### 3.3 Shifts (types de poste)
+### 3.3 Services (nouveau)
 
-Un shift = un créneau horaire type.
+Un service regroupe plusieurs équipes. Permet la vue planning multi-équipes.
+
+| Attribut | Type | Obligatoire |
+|----------|------|-------------|
+| Code | string(20) | Oui |
+| Nom | string(100) | Oui |
+| Site | FK | Oui |
+| Responsable | FK User | Oui |
+
+### 3.4 Types d'horaire (nouveau)
+
+Regroupement visuel des shifts. C'est le type d'horaire qui s'affiche sur le planning (couleur).
+
+| Attribut | Type | Obligatoire |
+|----------|------|-------------|
+| Code | string(10) | Oui |
+| Nom | string(50) | Oui |
+| Couleur | hex | Oui |
+| Site | FK | Oui |
+
+### 3.5 Shifts (types de poste)
+
+Un shift = un créneau horaire type, rattaché à un type d'horaire.
 
 | Attribut | Type | Exemple |
 |----------|------|---------|
@@ -82,7 +104,7 @@ Un shift = un créneau horaire type.
 | Heure début | time | `06:00` |
 | Heure fin | time | `14:00` |
 | Durée effective | int (minutes) | `480` (pause déduite) |
-| Couleur | hex | `#3B82F6` |
+| Type horaire | FK | `JOUR`, `NUIT` |
 | Site | FK | Peut varier par site |
 
 ## 4. Rotations (roulements)
@@ -176,7 +198,7 @@ User A demande échange → User B accepte → Manager valide → Effectif
 - Manager peut refuser sans justification (ou avec commentaire optionnel)
 - Échange annulable tant que pas validé par manager
 
-### 6.3 Demandes d'absence
+### 6.3 Demandes d'absence / congés
 
 - User déclare absence (congé, maladie, formation)
 - Manager valide → statut `absent` sur les shifts concernés
@@ -184,25 +206,48 @@ User A demande échange → User B accepte → Manager valide → Effectif
 
 ## 7. Vues calendrier
 
-### 7.1 Vue hebdomadaire (défaut)
+### 7.1 Vue service (accueil — nouveau)
+
+- **Page d'accueil** : planning du service avec toutes les équipes, au jour J sur 1 mois
+- Grille : jours en colonnes, users en lignes, regroupés par équipe
+- Cellule = shift affecté (couleur du type d'horaire + code)
+- Filtres : équipe, shift, statut, type d'horaire
+- Options : période affichée (1 semaine, 2 semaines, 1 mois, 3 mois, 1 an)
+
+### 7.2 Vue hebdomadaire
 
 - Grille : jours en colonnes, users en lignes
 - Cellule = shift affecté (couleur + code)
 - Drag & drop pour réaffecter (manager uniquement)
 - Filtres : équipe, shift, statut
 
-### 7.2 Vue mensuelle
+### 7.3 Vue mensuelle
 
 - Vue condensée : une ligne par user, pastilles colorées par jour
 - Click sur jour → détail + édition
 - Indicateurs : couverture (effectif présent / cible)
 
-### 7.3 Vue équipe (coverage)
+### 7.4 Vue équipe (coverage)
 
 - Vue par shift : combien de users affectés par shift par jour
 - Alertes visuelles : sous-effectif (rouge), sureffectif (orange)
 
-## 8. Notifications
+## 8. Suivi d'activité (nouveau)
+
+### 8.1 Compteurs
+
+- Heures travaillées (par période, par user, par équipe)
+- Jours de congés (consommés / restants)
+- Jours de formation
+- Jours d'absence (maladie, autre)
+
+### 8.2 Alertes et déviations
+
+- Détection automatique des écarts aux règles métier (repos min, heures max, etc.)
+- Affichage des déviations sur le planning (icône warning)
+- Rapport de non-conformité exportable
+
+## 9. Notifications
 
 | Événement | Canal | Destinataire |
 |-----------|-------|--------------|
@@ -212,7 +257,7 @@ User A demande échange → User B accepte → Manager valide → Effectif
 | Absence déclarée | Email | Manager |
 | Rappel shift J-1 | Email | User (optionnel) |
 
-## 9. Exports
+## 10. Exports
 
 | Format | Contenu | Destinataire |
 |--------|---------|--------------|
@@ -221,31 +266,31 @@ User A demande échange → User B accepte → Manager valide → Effectif
 | ICS | Calendrier personnel | User |
 | CSV | Export comptable (heures, primes) | Admin |
 
-## 10. Règles métier spécifiques
+## 11. Règles métier spécifiques
 
-### 10.1 Calcul des heures
+### 11.1 Calcul des heures
 
 - Heures travaillées = somme durée effective des shifts `realise`
 - Heures supplémentaires = au-delà du contrat (défini par user ou équipe)
 - Nuit = shift dont >50% de la durée tombe entre 21h et 6h (configurable)
 
-### 10.2 Jours fériés
+### 11.2 Jours fériés
 
 - Calendrier par site (import manuel ou API publique)
 - Majoration automatique si shift tombe un férié (taux configurable)
 
-### 10.3 Temps partiel
+### 11.3 Temps partiel
 
 - User avec quotité < 100% : affectation proportionnelle
 - Vérification : heures planifiées ≤ quotité × heures max
 
-## 11. Audit et historique
+## 12. Audit et historique
 
 - Toute modification d'affectation : log avec `user_id`, `timestamp`, `old_value`, `new_value`, `reason`
 - Historique consultable par manager (son équipe) et admin (tout)
 - Rétention : 2 ans (configurable)
 
-## 12. Configuration système
+## 13. Configuration système
 
 | Paramètre | Défaut | Modifiable par |
 |-----------|--------|----------------|
@@ -259,4 +304,4 @@ User A demande échange → User B accepte → Manager valide → Effectif
 
 ---
 
-*Dernière mise à jour : 2026-12-20*
+*Dernière mise à jour : 2026-12-21*

@@ -36,7 +36,7 @@ Format erreur :
 
 ### POST /auth/login
 
-Login LDAP ou local.
+Login LDAP (matricule + mot de passe Windows).
 
 **Request**
 ```json
@@ -61,6 +61,7 @@ Login LDAP ou local.
     "email": "j.dupont@entreprise.com",
     "role": "user",
     "team_id": 5,
+    "service_id": 2,
     "site_id": 1
   }
 }
@@ -95,62 +96,52 @@ Invalide les tokens (blacklist Redis).
 
 ## 2. Planning
 
-### GET /planning/week
+### GET /planning/service
 
-Vue hebdomadaire.
+Vue service (page d'accueil) : toutes les équipes d'un service.
 
 **Query params**
 | Param | Type | Défaut | Description |
 |-------|------|--------|-------------|
-| date | date | aujourd'hui | N'importe quel jour de la semaine cible |
-| team_id | int | user.team_id | Équipe (manager peut voir autres) |
-| site_id | int | user.site_id | Site |
+| date | date | aujourd'hui | N'importe quel jour de la période cible |
+| service_id | int | user.service_id | Service |
+| period | string | `1m` | `1w`, `2w`, `1m`, `3m`, `1y` |
+| team_id | int | — | Filtre équipe optionnel |
+| shift_type_id | int | — | Filtre type d'horaire optionnel |
 
 **Response 200**
 ```json
 {
-  "week_start": "2026-12-21",
-  "week_end": "2026-12-27",
-  "days": [
+  "period_start": "2026-12-01",
+  "period_end": "2026-12-31",
+  "service": {"id": 2, "nom": "Production", "code": "PROD"},
+  "teams": [
     {
-      "date": "2026-12-21",
-      "is_holiday": false,
-      "shifts": [
+      "id": 5,
+      "nom": "Équipe A",
+      "code": "EA",
+      "users": [
         {
           "id": 1,
-          "code": "MAT",
-          "nom": "Matin",
-          "heure_debut": "06:00",
-          "heure_fin": "14:00",
-          "couleur": "#3B82F6",
+          "matricule": "E2884",
+          "nom": "Dupont",
+          "prenom": "Jean",
           "assignments": [
-            {
-              "id": 101,
-              "user_id": 1,
-              "user": {"matricule": "E2884", "nom": "Dupont", "prenom": "Jean"},
-              "statut": "confirme"
-            }
+            {"date": "2026-12-01", "shift_id": 1, "shift_code": "MAT", "shift_type_code": "JOUR", "shift_type_color": "#3B82F6", "statut": "confirme"}
           ]
         }
       ]
     }
   ],
-  "users": [
-    {
-      "id": 1,
-      "matricule": "E2884",
-      "nom": "Dupont",
-      "prenom": "Jean",
-      "assignments": [
-        {"date": "2026-12-21", "shift_id": 1, "shift_code": "MAT", "statut": "confirme"}
-      ]
-    }
-  ],
   "coverage": {
-    "2026-12-21": {"MAT": {"present": 3, "cible": 4}, "SOI": {"present": 2, "cible": 3}}
+    "2026-12-01": {"MAT": {"present": 3, "cible": 4}, "SOI": {"present": 2, "cible": 3}}
   }
 }
 ```
+
+### GET /planning/week
+
+Vue hebdomadaire (alias /planning/service avec period=1w).
 
 ### GET /planning/month
 
@@ -336,7 +327,7 @@ Annulation (par A ou B tant que pas validé).
 
 ---
 
-## 6. Absences
+## 6. Absences / Congés
 
 ### POST /absences
 
@@ -470,4 +461,4 @@ Enregistrer un webhook.
 
 ---
 
-*Dernière mise à jour : 2026-12-20*
+*Dernière mise à jour : 2026-12-21*

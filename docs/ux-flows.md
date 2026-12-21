@@ -6,7 +6,7 @@
 
 ```
 [Page login]
-  → Saisie matricule + mot de passe
+  → Saisie matricule + mot de passe Windows
   → Click "Connexion"
   → Validation LDAP
   → Succès : redirection /planning
@@ -20,18 +20,19 @@
 - Lien "Mot de passe oublié ?" → page info (contacter admin, pas de reset self-service)
 - Bouton "Connexion"
 
-### 1.2 Consultation planning
+### 1.2 Consultation planning (accueil)
 
 ```
 [Dashboard /planning]
-  → Vue hebdo par défaut (semaine courante)
-  → Sélecteur semaine : précédent / suivant / aujourd'hui
-  → Filtre équipe (si multi-équipes)
+  → Vue service par défaut : toutes les équipes du service, au jour J sur 1 mois
+  → Sélecteur période : 1 semaine / 2 semaines / 1 mois / 3 mois / 1 an
+  → Navigation : précédent / suivant / aujourd'hui
+  → Filtres : équipe, type d'horaire, shift, statut
   → Click sur shift → popup détail
 ```
 
 **Popup détail shift**
-- Date, shift (nom, horaires), équipe
+- Date, shift (nom, horaires), type d'horaire (couleur), équipe
 - Coéquipiers affectés même shift
 - Bouton "Demander échange" (si délai modification dépassé)
 - Bouton "Signaler absence" (si J-1 ou avant)
@@ -53,7 +54,7 @@
 - Boutons : Accepter / Refuser
 - Si accepté → notification Manager pour validation
 
-### 1.4 Signalement absence
+### 1.4 Demande de congé / absence
 
 ```
 [Popup shift] → Click "Signaler absence"
@@ -65,11 +66,11 @@
 
 ## 2. Parcours utilisateur : Manager
 
-### 2.1 Vue équipe
+### 2.1 Vue service / équipe
 
 ```
-[Dashboard /planning] → Vue "Mon équipe"
-  → Même vue hebdo mais éditable
+[Dashboard /planning] → Vue "Mon service" ou "Mon équipe"
+  → Même vue que user mais éditable
   → Indicateurs : couverture par shift (présents/cible)
   → Alertes : sous-effectif, conflits, demandes en attente
 ```
@@ -77,14 +78,14 @@
 ### 2.2 Affectation manuelle
 
 ```
-[Vue hebdo] → Drag shift depuis palette vers cellule user/date
+[Vue planning] → Drag shift depuis palette vers cellule user/date
   → Vérification conflits (double affectation, repos min)
   → Si OK : affectation créée, statut "planifie"
   → Si conflit : message explicite, possibilité override
 ```
 
 **Palette shifts**
-- Liste shifts disponibles (codes + couleurs)
+- Liste shifts disponibles (codes + couleurs du type d'horaire)
 - Click pour sélectionner, puis click cellule pour affecter
 - Ou drag & drop direct
 
@@ -155,12 +156,12 @@
   → Sauvegarde
 ```
 
-### 3.4 Gestion sites et équipes
+### 3.4 Gestion sites, équipes et services
 
 ```
-[Admin] → [Sites] / [Équipes]
+[Admin] → [Sites] / [Équipes] / [Services]
   → CRUD standard
-  → Équipe : assignation manager (liste users), rotation active
+  → Équipe : assignation manager (liste users), rotation active, service parent
 ```
 
 ## 4. Composants UI réutilisables
@@ -168,13 +169,14 @@
 ### 4.1 CalendarGrid
 
 - Grille CSS Grid : 7 colonnes (jours) × N lignes (users)
-- Cellule : shift coloré, code, icône statut
+- Cellule : shift coloré (couleur du type d'horaire), code, icône statut
 - Drag & drop HTML5 natif
 - Responsive : scroll horizontal mobile, sticky headers
+- Vue service : regroupement users par équipe (séparateurs visuels)
 
 ### 4.2 ShiftBadge
 
-- Pastille colorée avec code shift
+- Pastille colorée avec code shift (couleur du type d'horaire)
 - Variantes : planifie (bordure), confirme (plein), absent (hachuré)
 - Taille : sm (vue mensuelle), md (vue hebdo), lg (popup)
 
@@ -205,6 +207,7 @@
 | Utilisateurs | Admin | /admin/users |
 | Rotations | Admin | /admin/rotations |
 | Sites | Admin | /admin/sites |
+| Services | Admin | /admin/services |
 | Paramètres | Admin | /admin/settings |
 | Profil | Tous | /profile |
 
@@ -246,4 +249,4 @@
 
 ---
 
-*Dernière mise à jour : 2026-12-20*
+*Dernière mise à jour : 2026-12-21*
