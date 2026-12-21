@@ -1,0 +1,671 @@
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { AlertCircle, Loader2, Pencil, Plus, Search, Trash2 } from "lucide-react";
+import ConfirmDialog from "../../components/admin/ConfirmDialog";
+import Modal from "../../components/admin/Modal";
+import Pagination from "../../components/admin/Pagination";
+import {
+  createPlanJournalier,
+  deletePlanJournalier,
+  listPlansJournalier,
+  listSites,
+  listTypesHoraire,
+  updatePlanJournalier,
+  type PlanJournalier,
+  type PlanJournalierPayload,
+  type ShiftType,
+  type Site,
+} from "../../lib/adminApi";
+import { ApiError } from "../../lib/api";
+
+const PAGE_SIZE = 20;
+const DEFAULT_HEURE_DEBUT = "07:00";
+const DEFAULT_HEURE_FIN = "19:00";
+
+interface PlanJournalierFormState {
+  nom: string;
+  site_id: string;
+  type_horaire_id: string;
+  heure_debut: string;
+  heure_fin: string;
+  description: string;
+}
+
+const INITIAL_FORM_STATE: PlanJournalierFormState = {
+  nom: "",
+  site_id: "",
+  type_horaire_id: "",
+  heure_debut: DEFAULT_HEURE_DEBUT,
+  heure_fin: DEFAULT_HEURE_FIN,
+  description: "",
+};
+
+function formatTime(value: string): string {
+  return value.slice(0, 5);
+}
+
+function isNightShift(heureDebut: string, heureFin: string): boolean {
+  const start = formatTime(heureDebut);
+  const end = formatTime(heureFin);
+  return start !== "" && end !== "" && end < start;
+}
+
+function getErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof ApiError) {
+    return err.message;
+  }
+  return fallback;
+}
+
+export default function PlansJournalierPage() {
+  const [plans, setPlans] = useState<PlanJournalier[]>([]);
+  const [sites, setSites] = useState<Site[]>([]);
+  const [shiftTypes, setShiftTypes] = useState<ShiftType[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [pages, setPages] = useState(1);
+
+  const [search, setSearch] = useState("");
+  const [siteFilter, setSiteFilter] = useState<string>("");
+
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editingPlan, setEditingPlan] = useState<PlanJournalier | null>(null);
+  const [form, setForm] = useState<PlanJournalierFormState>(INITIAL_FORM_STATE);
+  const [onlyRoulement, setOnlyRoulement] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const [deletingPlan, setDeletingPlan] = useState<PlanJournalier | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadOptions() {
+      try {
+        const [sitesRes, typesRes] = await Promise.all([
+          listSites({ page: 1, page_size: 200 }),
+          listTypesHoraire({ page: 1, page_size: 200 }),
+        ]);
+        if (active) {
+          setSites(sitesRes.items);
+          setShiftTypes(typesRes.items);
+        }
+      } catch {
+        // Les erreurs de liste principale sont gérées séparément
+      }
+    }
+
+    void loadOptions();
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const fetchPlans = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const response = await listPlansJournalier({
+        page,
+        page_size: PAGE_SIZE,
+        search: search.trim() || undefined,
+        site_id: siteFilter ? Number(siteFilter) : undefined,
+      });
+      setPlans(response.items);
+      setTotal(response.total);
+      setPages(Math.max(response.pages, 1));
+    } catch (err) {
+      setError(getErrorMessage(err, "Impossible de charger la liste des plans journalier."));
+    } finally {
+      setLoading(false);
+    }
+  }, [page, search, siteFilter]);
+
+  useEffect(() => {
+    void fetchPlans();
+  }, [fetchPlans]);
+
+  const availableShiftTypes = useMemo(() => {
+    if (!onlyRoulement) {
+      return shiftTypes;
+    }
+    return shiftTypes.filter((st) => st.utilisable_dans_roulement);
+  }, [onlyRoulement, shiftTypes]);
+
+  const handleSearchChange = (value: string) => {
+    setSearch(value);
+    setPage(1);
+  };
+
+  const handleSiteFilterChange = (value: string) => {
+    setSiteFilter(value);
+    setPage(1);
+  };
+
+  const handleOnlyRoulementChange = (checked: boolean) => {
+    setOnlyRoulement(checked);
+    if (checked && form.type_horaire_id) {
+      const selected = shiftTypes.find((st) => String(st.id) === form.type_horaire_id);
+      if (selected && !selected.utilisable_dans_roulement) {
+        setForm((prev) => ({ ...prev, type_horaire_id: "" }));
+      }
+    }
+  };
+
+  const openCreateModal = () => {
+    setEditingPlan(null);
+    setOnlyRoulement(false);
+    setForm({
+      ...INITIAL_FORM_STATE,
+      site_id: siteFilter || "",
+    });
+    setFormError(null);
+    setIsModalOpen(true);
+  };
+
+  const openEditModal = (plan: PlanJournalier) => {
+    setEditingPlan(plan);
+    setOnlyRoulement(false);
+    setForm({
+      nom: plan.nom,
+      site_id: String(plan.site_id),
+      type_horaire_id: String(plan.type_horaire_id),
+      heure_debut: formatTime(plan.heure_debut),
+      heure_fin: formatTime(plan.heure_fin),
+      description: plan.description ?? "",
+    });
+    setFormError(null);
+    setIsModalOpen(true);
+  };
+
+  const closeModal = () => {
+    if (isSubmitting) {
+      return;
+    }
+    setIsModalOpen(false);
+    setEditingPlan(null);
+    setFormError(null);
+  };
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setFormError(null);
+
+    const trimmedNom = form.nom.trim();
+    const siteId = Number(form.site_id);
+    const typeHoraireId = Number(form.type_horaire_id);
+    const heureDebut = formatTime(form.heure_debut.trim());
+    const heureFin = formatTime(form.heure_fin.trim());
+
+    if (!trimmedNom || !form.site_id || Number.isNaN(siteId)) {
+      setFormError("Veuillez renseigner le nom et le site.");
+      return;
+    }
+
+    if (!form.type_horaire_id || Number.isNaN(typeHoraireId)) {
+      setFormError("Veuillez sélectionner un type horaire.");
+      return;
+    }
+
+    if (!heureDebut || !heureFin) {
+      setFormError("Veuillez renseigner les heures de début et de fin.");
+      return;
+    }
+
+    if (heureFin === heureDebut) {
+      setFormError("L'heure de fin ne peut pas être identique à l'heure de début.");
+      return;
+    }
+
+    const payload: PlanJournalierPayload = {
+      nom: trimmedNom,
+      description: form.description.trim() === "" ? null : form.description.trim(),
+      type_horaire_id: typeHoraireId,
+      heure_debut: heureDebut,
+      heure_fin: heureFin,
+      site_id: siteId,
+    };
+
+    setIsSubmitting(true);
+    try {
+      if (editingPlan) {
+        await updatePlanJournalier(editingPlan.id, payload);
+      } else {
+        await createPlanJournalier(payload);
+      }
+      setIsModalOpen(false);
+      setEditingPlan(null);
+      await fetchPlans();
+    } catch (err) {
+      setFormError(getErrorMessage(err, "Une erreur est survenue lors de l'enregistrement."));
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const openDeleteDialog = (plan: PlanJournalier) => {
+    setDeletingPlan(plan);
+    setDeleteError(null);
+  };
+
+  const closeDeleteDialog = () => {
+    if (isDeleting) {
+      return;
+    }
+    setDeletingPlan(null);
+    setDeleteError(null);
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deletingPlan) {
+      return;
+    }
+    setIsDeleting(true);
+    setDeleteError(null);
+    try {
+      await deletePlanJournalier(deletingPlan.id);
+      setDeletingPlan(null);
+      if (plans.length === 1 && page > 1) {
+        setPage(page - 1);
+      } else {
+        await fetchPlans();
+      }
+    } catch (err) {
+      setDeleteError(getErrorMessage(err, "Impossible de supprimer ce plan journalier."));
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Plans journalier</h1>
+          <p className="mt-1 text-sm text-slate-600">
+            Modèles de journées associant un type horaire, un site et des plages horaires.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={openCreateModal}
+          className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:ring-offset-2 transition-colors"
+        >
+          <Plus className="h-4 w-4" aria-hidden="true" />
+          <span>Nouveau plan journalier</span>
+        </button>
+      </div>
+
+      {/* Barre de filtres */}
+      <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <div className="flex flex-col md:flex-row md:items-center gap-3">
+          <div className="relative flex-1 max-w-md">
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={search}
+              onChange={(event) => handleSearchChange(event.target.value)}
+              placeholder="Rechercher par nom ou description..."
+              aria-label="Rechercher un plan journalier"
+              className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+            />
+          </div>
+
+          <select
+            value={siteFilter}
+            onChange={(event) => handleSiteFilterChange(event.target.value)}
+            aria-label="Filtrer par site"
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+          >
+            <option value="">Tous les sites</option>
+            {sites.map((site) => (
+              <option key={site.id} value={site.id}>
+                {site.nom} ({site.code})
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {error && (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
+        >
+          <AlertCircle className="h-4 w-4 mt-0.5 shrink-0 text-red-600" aria-hidden="true" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {/* Tableau */}
+      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+        <div className="overflow-x-auto">
+          <table className="min-w-full divide-y divide-slate-200 text-sm">
+            <thead className="bg-slate-50">
+              <tr>
+                <th
+                  scope="col"
+                  className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
+                >
+                  Nom
+                </th>
+                <th
+                  scope="col"
+                  className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
+                >
+                  Site
+                </th>
+                <th
+                  scope="col"
+                  className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
+                >
+                  Type horaire
+                </th>
+                <th
+                  scope="col"
+                  className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
+                >
+                  Horaires
+                </th>
+                <th
+                  scope="col"
+                  className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
+                >
+                  Description
+                </th>
+                <th
+                  scope="col"
+                  className="px-4 py-3 text-right font-semibold text-slate-700 whitespace-nowrap"
+                >
+                  Actions
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 bg-white">
+              {loading ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
+                    <span className="inline-flex items-center gap-2">
+                      <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                      <span>Chargement des plans journalier...</span>
+                    </span>
+                  </td>
+                </tr>
+              ) : plans.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
+                    Aucun plan journalier trouvé.
+                  </td>
+                </tr>
+              ) : (
+                plans.map((plan) => {
+                  const start = formatTime(plan.heure_debut);
+                  const end = formatTime(plan.heure_fin);
+                  const night = isNightShift(start, end);
+                  return (
+                    <tr key={plan.id} className="hover:bg-slate-50/80 transition-colors">
+                      <td className="px-4 py-3 font-medium text-slate-900 whitespace-nowrap">
+                        {plan.nom}
+                      </td>
+                      <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
+                        {plan.site_nom ?? `Site #${plan.site_id}`}
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <span className="inline-flex items-center gap-2 text-slate-700">
+                          {plan.type_horaire_couleur && (
+                            <span
+                              className="inline-block h-3.5 w-3.5 rounded-full border border-slate-300 shrink-0"
+                              style={{ backgroundColor: plan.type_horaire_couleur }}
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span>
+                            {plan.type_horaire_code && plan.type_horaire_nom
+                              ? `${plan.type_horaire_code} — ${plan.type_horaire_nom}`
+                              : `Type #${plan.type_horaire_id}`}
+                          </span>
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <span className="inline-flex items-center gap-2 font-mono text-xs text-slate-900">
+                          <span>
+                            {start} – {end}
+                          </span>
+                          {night && (
+                            <span className="rounded-full bg-indigo-50 px-2 py-0.5 font-sans text-[11px] font-medium text-indigo-700 ring-1 ring-inset ring-indigo-600/20">
+                              Nuit
+                            </span>
+                          )}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3 text-slate-600 max-w-xs truncate">
+                        {plan.description ?? "—"}
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(plan)}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                          >
+                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Modifier</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openDeleteDialog(plan)}
+                            className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-red-600"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Supprimer</span>
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <Pagination
+          page={page}
+          pages={pages}
+          total={total}
+          pageSize={PAGE_SIZE}
+          onPageChange={setPage}
+        />
+      </div>
+
+      {/* Modal création / édition */}
+      <Modal
+        isOpen={isModalOpen}
+        onClose={closeModal}
+        title={editingPlan ? "Modifier le plan journalier" : "Nouveau plan journalier"}
+        size="md"
+      >
+        <form onSubmit={handleSubmit} className="space-y-4">
+          {formError && (
+            <div
+              role="alert"
+              className="flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-800"
+            >
+              <AlertCircle className="h-4 w-4 mt-0.5 shrink-0 text-red-600" aria-hidden="true" />
+              <span>{formError}</span>
+            </div>
+          )}
+
+          <div className="space-y-1.5">
+            <label htmlFor="plan-nom" className="block text-sm font-medium text-slate-700">
+              Nom <span className="text-red-600">*</span>
+            </label>
+            <input
+              id="plan-nom"
+              type="text"
+              required
+              maxLength={100}
+              value={form.nom}
+              onChange={(event) => setForm((prev) => ({ ...prev, nom: event.target.value }))}
+              placeholder="Ex. Quart Jour 12h"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="plan-site" className="block text-sm font-medium text-slate-700">
+              Site <span className="text-red-600">*</span>
+            </label>
+            <select
+              id="plan-site"
+              required
+              value={form.site_id}
+              onChange={(event) => setForm((prev) => ({ ...prev, site_id: event.target.value }))}
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+            >
+              <option value="">Sélectionner un site...</option>
+              {sites.map((site) => (
+                <option key={site.id} value={site.id}>
+                  {site.nom} ({site.code})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="space-y-2">
+            <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={onlyRoulement}
+                onChange={(event) => handleOnlyRoulementChange(event.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+              />
+              <span>Uniquement utilisables en roulement</span>
+            </label>
+
+            <div className="space-y-1.5">
+              <label htmlFor="plan-type-horaire" className="block text-sm font-medium text-slate-700">
+                Type horaire <span className="text-red-600">*</span>
+              </label>
+              <select
+                id="plan-type-horaire"
+                required
+                value={form.type_horaire_id}
+                onChange={(event) =>
+                  setForm((prev) => ({ ...prev, type_horaire_id: event.target.value }))
+                }
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+              >
+                <option value="">Sélectionner un type horaire...</option>
+                {availableShiftTypes.map((st) => (
+                  <option key={st.id} value={st.id}>
+                    {st.code} — {st.nom}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <label htmlFor="plan-heure-debut" className="block text-sm font-medium text-slate-700">
+                Heure début <span className="text-red-600">*</span>
+              </label>
+              <input
+                id="plan-heure-debut"
+                type="time"
+                required
+                value={form.heure_debut}
+                onChange={(event) =>
+                  setForm((prev) => ({ ...prev, heure_debut: event.target.value }))
+                }
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="plan-heure-fin" className="block text-sm font-medium text-slate-700">
+                Heure fin <span className="text-red-600">*</span>
+              </label>
+              <input
+                id="plan-heure-fin"
+                type="time"
+                required
+                value={form.heure_fin}
+                onChange={(event) =>
+                  setForm((prev) => ({ ...prev, heure_fin: event.target.value }))
+                }
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+              />
+            </div>
+          </div>
+
+          {isNightShift(form.heure_debut, form.heure_fin) && (
+            <p className="text-xs font-medium text-indigo-700">
+              Quart de nuit détecté (l&apos;heure de fin se termine le lendemain).
+            </p>
+          )}
+
+          <div className="space-y-1.5">
+            <label htmlFor="plan-description" className="block text-sm font-medium text-slate-700">
+              Description
+            </label>
+            <textarea
+              id="plan-description"
+              rows={3}
+              value={form.description}
+              onChange={(event) =>
+                setForm((prev) => ({ ...prev, description: event.target.value }))
+              }
+              placeholder="Informations complémentaires (optionnel)..."
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+            />
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={closeModal}
+              disabled={isSubmitting}
+              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Annuler
+            </button>
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {isSubmitting && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+              <span>{editingPlan ? "Enregistrer" : "Créer"}</span>
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Dialog de confirmation de suppression */}
+      <ConfirmDialog
+        isOpen={deletingPlan !== null}
+        title="Supprimer le plan journalier"
+        message={
+          deletingPlan
+            ? `Voulez-vous vraiment supprimer le plan journalier « ${deletingPlan.nom} » ?`
+            : ""
+        }
+        confirmLabel="Supprimer"
+        isLoading={isDeleting}
+        error={deleteError}
+        onConfirm={handleConfirmDelete}
+        onCancel={closeDeleteDialog}
+      />
+    </div>
+  );
+}

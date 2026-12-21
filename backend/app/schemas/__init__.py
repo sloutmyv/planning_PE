@@ -16,7 +16,19 @@ from app.schemas.departement import (
     DepartementOut,
     DepartementUpdate,
 )
+from app.schemas.plan_journalier import (
+    PlanJournalierBase,
+    PlanJournalierCreate,
+    PlanJournalierOut,
+    PlanJournalierUpdate,
+)
 from app.schemas.poste import PosteBase, PosteCreate, PosteOut, PosteUpdate
+from app.schemas.shift_type import (
+    ShiftTypeBase,
+    ShiftTypeCreate,
+    ShiftTypeOut,
+    ShiftTypeUpdate,
+)
 from app.schemas.site import SiteBase, SiteCreate, SiteOut, SiteUpdate
 from app.schemas.team import (
     ManagerOptionOut,
@@ -41,10 +53,18 @@ __all__ = [
     "LoginRequest",
     "ManagerOptionOut",
     "PaginatedResponse",
+    "PlanJournalierBase",
+    "PlanJournalierCreate",
+    "PlanJournalierOut",
+    "PlanJournalierUpdate",
     "PosteBase",
     "PosteCreate",
     "PosteOut",
     "PosteUpdate",
+    "ShiftTypeBase",
+    "ShiftTypeCreate",
+    "ShiftTypeOut",
+    "ShiftTypeUpdate",
     "SiteBase",
     "SiteCreate",
     "SiteOut",

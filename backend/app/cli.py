@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import AsyncSessionLocal
 from app.core.security import hash_password
+from app.core.seed import seed_default_shift_types
 from app.models.user import AccesPlanning, TypeAgent, User, UserRole, UserStatut
 
 _MIN_PASSWORD_LENGTH = 8
@@ -100,6 +101,11 @@ async def _run_create_admin(args: argparse.Namespace) -> User:
         )
 
 
+async def _run_seed_shift_types() -> int:
+    async with AsyncSessionLocal() as session:
+        return await seed_default_shift_types(session)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m app.cli",
@@ -131,6 +137,10 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Met à jour le mot de passe si le matricule existe déjà",
     )
+    subparsers.add_parser(
+        "seed-shift-types",
+        help="Insère les 28 types d'horaire par défaut de manière idempotente",
+    )
     return parser
 
 
@@ -149,6 +159,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         action = "mis à jour" if args.update_password else "créé"
         print(f"Administrateur '{user.matricule}' {action} avec succès.")
+        return 0
+
+    if args.command == "seed-shift-types":
+        created = asyncio.run(_run_seed_shift_types())
+        print(f"{created} type(s) d'horaire créé(s).")
         return 0
 
     return 1

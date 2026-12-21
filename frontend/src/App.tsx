@@ -14,8 +14,10 @@ import AdminDashboardPage from "./pages/admin/AdminDashboardPage";
 import AgentsPage from "./pages/admin/AgentsPage";
 import DepartementsPage from "./pages/admin/DepartementsPage";
 import EquipesPage from "./pages/admin/EquipesPage";
+import PlansJournalierPage from "./pages/admin/PlansJournalierPage";
 import PostesPage from "./pages/admin/PostesPage";
 import SitesPage from "./pages/admin/SitesPage";
+import TypesHorairePage from "./pages/admin/TypesHorairePage";
 import ForbiddenPage from "./pages/ForbiddenPage";
 import LoginPage from "./pages/LoginPage";
 import PlanningPlaceholderPage from "./pages/PlanningPlaceholderPage";
@@ -118,6 +120,8 @@ export function AppRoutes() {
         <Route path="equipes" element={<EquipesPage />} />
         <Route path="postes" element={<PostesPage />} />
         <Route path="agents" element={<AgentsPage />} />
+        <Route path="types-horaire" element={<TypesHorairePage />} />
+        <Route path="plans-journalier" element={<PlansJournalierPage />} />
         <Route path="*" element={<Navigate to="/admin" replace />} />
       </Route>
       <Route path="*" element={<NotFoundPage />} />
