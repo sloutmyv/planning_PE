@@ -167,7 +167,8 @@
   → Table : matricule, nom, email, équipe, site, rôle, cadre (flag), n° chambre, arrêt navette, statut
   → Actions : éditer (équipe, rôle, site, cadre, chambre, navette), désactiver, réinitialiser mot de passe local
   → Import CSV : matricules → sync LDAP pour infos manquantes
-  → Export JSON : dump complet config (users, équipes, rotations, etc.)
+  → Export JSON : dump complet base de données (users, équipes, rotations, shifts, arrêts, chambres, etc.)
+  → Import JSON : restauration complète config
 ```
 
 ### 3.3 Gestion rotations
@@ -207,8 +208,9 @@
 
 ```
 [Admin] → [Transport]
-  → Arrêts de navette : CRUD
-  → Trajets : CRUD (nom, arrêts ordonnés, durée)
+  → Arrêts de navette : CRUD (nom, adresse, site)
+  → Affectation agents → arrêts : par période (date début/fin)
+  → Trajets : CRUD (nom, type aller/retour, arrêts ordonnés avec heures estimées)
   → Email notifications : configuration email transporteur
 ```
 
@@ -217,6 +219,7 @@
 ```
 [Admin] → [Base Vie]
   → Chambres : CRUD (numéro, bâtiment, étage, site)
+  → Affectation agents → chambres : par période (date début/fin)
 ```
 
 ### 3.9 Journal des actions

@@ -239,8 +239,13 @@ Le système détecte et affiche les écarts :
 
 | Condition | Action |
 |-----------|--------|
-| Rien ne précède un JT (Jour Travaillé) | Transport généré pour amener l'agent sur site |
-| Rien ne succède un JT, une AS, un JTC | Navette générée pour faire partir l'agent du site |
+| Agent affecté JT le lundi, dimanche = rien (repos) | Navette générée lundi matin pour amener sur site |
+| Agent termine JT le jeudi, vendredi = rien | Navette générée jeudi fin de journée pour ramener chez lui |
+| Agent sur site, rien le lendemain | Considéré comme départ chez lui → navette retour |
+
+**Principe général**
+- Agent pas sur site = considéré chez lui
+- Agent sur site = départ chez lui si rien le lendemain
 
 ### 7.3 Modèle Transport
 
@@ -249,10 +254,11 @@ Le système détecte et affiche les écarts :
 | id | int | Identifiant |
 | user_id | FK | Agent |
 | date | date | Date du transport |
-| type | enum | `aller` / `retour` |
+| type | enum | `aller` (domicile→site) / `retour` (site→domicile) |
 | arret_navette_id | FK | Point de ramassage |
-| trajet_id | FK | Trajet (défini en admin) |
+| trajet_id | FK | Trajet (ordre arrêts défini par centrale) |
 | statut | enum | `planifie` / `confirme` / `annule` |
+| heure_estimee | time | Horaire précis (généré par règle) |
 
 ### 7.4 Arrêts de navette
 
@@ -260,19 +266,33 @@ Le système détecte et affiche les écarts :
 |-------|------|-------------|
 | id | int | Identifiant |
 | nom | string | Nom de l'arrêt |
+| adresse | text | Adresse complète |
 | site_id | FK | Site |
 | actif | bool | Actif ou non |
 
-### 7.5 Trajets
+### 7.5 Affectation agent → arrêt (période)
+
+| Champ | Type | Description |
+|-------|------|-------------|
+| id | int | Identifiant |
+| user_id | FK | Agent |
+| arret_navette_id | FK | Arrêt |
+| date_debut | date | Début affectation |
+| date_fin | date | Fin affectation (null = indéfini) |
+
+### 7.6 Trajets
 
 | Champ | Type | Description |
 |-------|------|-------------|
 | id | int | Identifiant |
 | nom | string | Nom du trajet |
-| arrets | JSON | Liste ordonnée des arrêts |
-| duree_estimee | int (minutes) | Durée estimée |
+| type | enum | `aller` (vers centrale) / `retour` (depuis centrale) |
+| arrets_ordonnes | JSON | Liste ordonnée des arrêts avec heures estimées |
+| site_id | FK | Site |
 
-### 7.6 Notifications transport
+**Note** : Horaires de prise aux arrêts gérés par transporteur, pas par la centrale. La centrale définit juste l'ordre des arrêts.
+
+### 7.7 Notifications transport
 
 - Email au transporteur avec listing des transports du jour/semaine
 - Configurable en admin (email transporteur)
@@ -296,21 +316,32 @@ Le système détecte et affiche les écarts :
 | etage | int | Étage (optionnel) |
 | actif | bool | Active ou non |
 
-### 8.3 Modèle Mise à Blanc
+### 8.3 Affectation agent → chambre (période)
+
+| Champ | Type | Description |
+|-------|------|-------------|
+| id | int | Identifiant |
+| user_id | FK | Agent |
+| chambre_id | FK | Chambre |
+| date_debut | date | Début affectation |
+| date_fin | date | Fin affectation (null = indéfini) |
+
+### 8.4 Modèle Mise à Blanc
 
 | Champ | Type | Description |
 |-------|------|-------------|
 | id | int | Identifiant |
 | chambre_id | FK | Chambre |
 | date | date | Date de la mise à blanc |
-| agent_id | FK | Agent affecté au nettoyage (optionnel) |
 | statut | enum | `planifie` / `realise` / `annule` |
 | commentaire | text | Commentaire |
 
-### 8.4 Règles de génération
+**Note** : Nettoyage fait par entreprise externe. Pas d'horaire précis, juste planification jour.
+
+### 8.5 Règles de génération
 
 - Chambre nettoyée la veille d'une arrivée sur site d'un agent
-- Affectation automatique ou manuelle de l'agent de nettoyage
+- Génération automatique des mises à blanc selon roulement
 
 ## 9. Affectations (Assignments)
 
@@ -437,7 +468,7 @@ User A demande échange → User B accepte → Manager valide → Effectif
 | Excel | Données brutes + synthèse heures | Manager/Admin |
 | ICS | Calendrier personnel | User |
 | CSV | Export comptable (heures, primes) | Admin |
-| JSON | Données planning + suivi heures + config (import/export) | Admin/Intégration |
+| JSON | Dump complet base de données (import/export pour migration/sauvegarde) | Admin |
 
 ## 15. Règles métier spécifiques
 
