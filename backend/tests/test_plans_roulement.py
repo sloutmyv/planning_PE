@@ -1,4 +1,6 @@
-"""Tests CRUD, validations métier, protection suppression et RBAC pour Plans de roulement (Bloc 2.5)."""
+"""Tests CRUD, validations métier, protection suppression et RBAC pour Plans de roulement (Bloc 2.5 & 2.7)."""
+from datetime import date, timedelta
+
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -542,3 +544,166 @@ async def test_plans_roulement_rbac_non_admin_403(
     resp = await api_client.get("/api/v1/admin/plans-roulement", headers=headers)
     assert resp.status_code == 403
     assert resp.json()["code"] == "ADMIN_REQUIRED"
+
+
+async def test_affectation_plan_poste_lifecycle_validation_and_protection(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+) -> None:
+    refs = await _seed_refs(api_client, admin_auth_headers)
+    s1 = refs["service1"]
+    s2 = refs["service2"]
+
+    dept1 = (
+        await api_client.post(
+            "/api/v1/admin/departements",
+            headers=admin_auth_headers,
+            json={"code": "D1", "nom": "Exploitation", "service_id": s1["id"]},
+        )
+    ).json()
+    team1 = (
+        await api_client.post(
+            "/api/v1/admin/equipes",
+            headers=admin_auth_headers,
+            json={"code": "Q1", "nom": "Quart 1", "departement_id": dept1["id"]},
+        )
+    ).json()
+    poste = (
+        await api_client.post(
+            "/api/v1/admin/postes",
+            headers=admin_auth_headers,
+            json={"code": "CB", "nom": "Chef de bloc"},
+        )
+    ).json()
+    await api_client.post(
+        f"/api/v1/admin/equipes/{team1['id']}/postes",
+        headers=admin_auth_headers,
+        json={"poste_id": poste["id"]},
+    )
+
+    pr_s1 = (
+        await api_client.post(
+            "/api/v1/admin/plans-roulement",
+            headers=admin_auth_headers,
+            json={"nom": "Cycle S1", "duree_semaines": 1, "service_id": s1["id"]},
+        )
+    ).json()
+    pr_s1_b = (
+        await api_client.post(
+            "/api/v1/admin/plans-roulement",
+            headers=admin_auth_headers,
+            json={"nom": "Cycle S1 B", "duree_semaines": 2, "service_id": s1["id"]},
+        )
+    ).json()
+    pr_s2 = (
+        await api_client.post(
+            "/api/v1/admin/plans-roulement",
+            headers=admin_auth_headers,
+            json={"nom": "Cycle S2", "duree_semaines": 1, "service_id": s2["id"]},
+        )
+    ).json()
+
+    today = date.today()
+
+    # Service mismatch -> 422 PLAN_ROULEMENT_SERVICE_MISMATCH
+    mismatch = await api_client.post(
+        f"/api/v1/admin/equipes/{team1['id']}/postes/{poste['id']}/plans-roulement",
+        headers=admin_auth_headers,
+        json={
+            "plan_roulement_id": pr_s2["id"],
+            "date_debut": today.isoformat(),
+        },
+    )
+    assert mismatch.status_code == 422
+    assert mismatch.json()["code"] == "PLAN_ROULEMENT_SERVICE_MISMATCH"
+
+    # Affectation passée (historique)
+    past_aff = await api_client.post(
+        f"/api/v1/admin/equipes/{team1['id']}/postes/{poste['id']}/plans-roulement",
+        headers=admin_auth_headers,
+        json={
+            "plan_roulement_id": pr_s1["id"],
+            "date_debut": (today - timedelta(days=60)).isoformat(),
+            "date_fin": (today - timedelta(days=1)).isoformat(),
+        },
+    )
+    assert past_aff.status_code == 201
+    assert past_aff.json()["active"] is False
+
+    # Affectation active
+    cur_aff = await api_client.post(
+        f"/api/v1/admin/equipes/{team1['id']}/postes/{poste['id']}/plans-roulement",
+        headers=admin_auth_headers,
+        json={
+            "plan_roulement_id": pr_s1_b["id"],
+            "date_debut": today.isoformat(),
+            "date_fin": None,
+        },
+    )
+    assert cur_aff.status_code == 201
+    assert cur_aff.json()["active"] is True
+    cur_id = cur_aff.json()["affectation_id"]
+
+    # Chevauchement -> 409 CONFLICT_OVERLAP
+    overlap = await api_client.post(
+        f"/api/v1/admin/equipes/{team1['id']}/postes/{poste['id']}/plans-roulement",
+        headers=admin_auth_headers,
+        json={
+            "plan_roulement_id": pr_s1["id"],
+            "date_debut": (today + timedelta(days=2)).isoformat(),
+        },
+    )
+    assert overlap.status_code == 409
+    assert overlap.json()["code"] == "CONFLICT_OVERLAP"
+
+    # PUT modification dates
+    upd = await api_client.put(
+        f"/api/v1/admin/equipes/{team1['id']}/affectations-plan/{cur_id}",
+        headers=admin_auth_headers,
+        json={"date_fin": (today + timedelta(days=30)).isoformat()},
+    )
+    assert upd.status_code == 200
+    assert upd.json()["date_fin"] == (today + timedelta(days=30)).isoformat()
+
+    # Composition distingue plans_roulement et plans_roulement_historique
+    comp = (
+        await api_client.get(
+            f"/api/v1/admin/equipes/{team1['id']}/composition",
+            headers=admin_auth_headers,
+        )
+    ).json()
+    p_comp = comp["postes"][0]
+    assert len(p_comp["plans_roulement"]) == 1
+    assert p_comp["plans_roulement"][0]["plan_roulement_id"] == pr_s1_b["id"]
+    assert len(p_comp["plans_roulement_historique"]) == 1
+    assert p_comp["plans_roulement_historique"][0]["plan_roulement_id"] == pr_s1["id"]
+
+    # Suppression plan roulement protégée -> 409 CONFLICT_IN_USE
+    del_blocked = await api_client.delete(
+        f"/api/v1/admin/plans-roulement/{pr_s1_b['id']}",
+        headers=admin_auth_headers,
+    )
+    assert del_blocked.status_code == 409
+    assert del_blocked.json()["code"] == "CONFLICT_IN_USE"
+
+    # detach-links puis suppression OK
+    detach = await api_client.post(
+        f"/api/v1/admin/plans-roulement/{pr_s1_b['id']}/detach-links",
+        headers=admin_auth_headers,
+    )
+    assert detach.status_code == 200
+    assert detach.json()["detached"] == {"affectations_plan_poste": 1}
+    assert (
+        await api_client.delete(
+            f"/api/v1/admin/plans-roulement/{pr_s1_b['id']}",
+            headers=admin_auth_headers,
+        )
+    ).status_code == 204
+
+    # DELETE affectation-plan directe -> 204
+    assert (
+        await api_client.delete(
+            f"/api/v1/admin/equipes/{team1['id']}/affectations-plan/{past_aff.json()['affectation_id']}",
+            headers=admin_auth_headers,
+        )
+    ).status_code == 204

@@ -1,13 +1,17 @@
 """CLI d'administration Planning PE (création/mise à jour du compte admin local)."""
 import argparse
 import asyncio
+import json
 import sys
 from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import AsyncSessionLocal
+from app.core.importer import import_agents_from_data, import_postes_from_data
 from app.core.security import hash_password
 from app.core.seed import seed_default_shift_types
 from app.models.user import TypeAgent, User, UserRole, UserStatut
@@ -103,6 +107,26 @@ async def _run_seed_shift_types() -> int:
         return await seed_default_shift_types(session)
 
 
+def _load_json_input(file_arg: str) -> dict[str, Any]:
+    raw = sys.stdin.read() if file_arg == "-" else Path(file_arg).read_text(encoding="utf-8")
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError("Le JSON racine doit être un objet")
+    return data
+
+
+async def _run_import_postes(data: dict[str, Any]) -> dict[str, int]:
+    async with AsyncSessionLocal() as session:
+        return await import_postes_from_data(session, data)
+
+
+async def _run_import_agents(
+    data: dict[str, Any], service_code: str | None
+) -> dict[str, int]:
+    async with AsyncSessionLocal() as session:
+        return await import_agents_from_data(session, data, service_code=service_code)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m app.cli",
@@ -138,6 +162,22 @@ def _build_parser() -> argparse.ArgumentParser:
         "seed-shift-types",
         help="Insère les 28 types d'horaire par défaut de manière idempotente",
     )
+    import_postes = subparsers.add_parser(
+        "import-postes",
+        help="Importe un référentiel de postes depuis un fichier JSON (ou '-' pour stdin)",
+    )
+    import_postes.add_argument("file", help="Chemin du fichier JSON ou '-' pour stdin")
+
+    import_agents = subparsers.add_parser(
+        "import-agents",
+        help="Importe une liste d'agents depuis un fichier JSON (ou '-' pour stdin)",
+    )
+    import_agents.add_argument("file", help="Chemin du fichier JSON ou '-' pour stdin")
+    import_agents.add_argument(
+        "--service-code",
+        default=None,
+        help="Code du service auquel rattacher les agents importés",
+    )
     return parser
 
 
@@ -161,6 +201,30 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "seed-shift-types":
         created = asyncio.run(_run_seed_shift_types())
         print(f"{created} type(s) d'horaire créé(s).")
+        return 0
+
+    if args.command == "import-postes":
+        try:
+            data = _load_json_input(args.file)
+            stats = asyncio.run(_run_import_postes(data))
+        except (ValueError, OSError, json.JSONDecodeError) as exc:
+            print(f"Erreur : {exc}", file=sys.stderr)
+            sys.exit(1)
+        print(
+            f"Postes importés : {stats['created']} créé(s), {stats['skipped']} ignoré(s)."
+        )
+        return 0
+
+    if args.command == "import-agents":
+        try:
+            data = _load_json_input(args.file)
+            stats = asyncio.run(_run_import_agents(data, args.service_code))
+        except (ValueError, OSError, json.JSONDecodeError) as exc:
+            print(f"Erreur : {exc}", file=sys.stderr)
+            sys.exit(1)
+        print(
+            f"Agents importés : {stats['created']} créé(s), {stats['skipped']} ignoré(s)."
+        )
         return 0
 
     return 1

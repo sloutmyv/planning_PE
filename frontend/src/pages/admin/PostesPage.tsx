@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { AlertCircle, Loader2, Pencil, Plus, Search, Trash2 } from "lucide-react";
-import ColorPickerField from "../../components/admin/ColorPickerField";
 import ConfirmDialog from "../../components/admin/ConfirmDialog";
 import Modal from "../../components/admin/Modal";
 import Pagination from "../../components/admin/Pagination";
@@ -23,7 +22,6 @@ interface PosteFormState {
   code: string;
   nom: string;
   description: string;
-  couleur: string | null;
   date_cloture: string;
 }
 
@@ -31,7 +29,6 @@ const INITIAL_FORM_STATE: PosteFormState = {
   code: "",
   nom: "",
   description: "",
-  couleur: null,
   date_cloture: "",
 };
 
@@ -116,7 +113,6 @@ export default function PostesPage() {
       code: poste.code,
       nom: poste.nom,
       description: poste.description ?? "",
-      couleur: poste.couleur,
       date_cloture: poste.date_cloture ?? "",
     });
     setFormError(null);
@@ -148,7 +144,6 @@ export default function PostesPage() {
       code: trimmedCode,
       nom: trimmedNom,
       description: form.description.trim() === "" ? null : form.description.trim(),
-      couleur: form.couleur && form.couleur.trim() !== "" ? form.couleur.trim() : null,
       date_cloture: form.date_cloture.trim() === "" ? null : form.date_cloture.trim(),
     };
 
@@ -227,7 +222,6 @@ export default function PostesPage() {
         code: deletingPoste.code,
         nom: deletingPoste.nom,
         description: deletingPoste.description,
-        couleur: deletingPoste.couleur,
         date_cloture: getTodayIso(),
       });
       await handleAfterDelete();
@@ -346,12 +340,6 @@ export default function PostesPage() {
                   scope="col"
                   className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
                 >
-                  Couleur
-                </th>
-                <th
-                  scope="col"
-                  className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
-                >
                   Date clôture
                 </th>
                 <th
@@ -365,7 +353,7 @@ export default function PostesPage() {
             <tbody className="divide-y divide-slate-200 bg-white">
               {loading ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
+                  <td colSpan={5} className="px-4 py-10 text-center text-slate-500">
                     <span className="inline-flex items-center gap-2">
                       <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                       <span>Chargement des postes...</span>
@@ -374,7 +362,7 @@ export default function PostesPage() {
                 </tr>
               ) : postes.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
+                  <td colSpan={5} className="px-4 py-10 text-center text-slate-500">
                     Aucun poste trouvé.
                   </td>
                 </tr>
@@ -387,20 +375,6 @@ export default function PostesPage() {
                     <td className="px-4 py-3 text-slate-900 whitespace-nowrap">{poste.nom}</td>
                     <td className="px-4 py-3 text-slate-600 max-w-xs truncate">
                       {poste.description ?? "—"}
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap">
-                      {poste.couleur ? (
-                        <span className="inline-flex items-center gap-2 text-slate-700">
-                          <span
-                            className="inline-block h-4 w-4 rounded-full border border-slate-300 shrink-0"
-                            style={{ backgroundColor: poste.couleur }}
-                            aria-hidden="true"
-                          />
-                          <span className="font-mono text-xs">{poste.couleur}</span>
-                        </span>
-                      ) : (
-                        <span className="text-slate-400">—</span>
-                      )}
                     </td>
                     <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
                       {poste.date_cloture ?? "—"}
@@ -506,13 +480,6 @@ export default function PostesPage() {
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
             />
           </div>
-
-          <ColorPickerField
-            id="poste-couleur"
-            label="Couleur"
-            value={form.couleur}
-            onChange={(value) => setForm((prev) => ({ ...prev, couleur: value }))}
-          />
 
           <div className="space-y-1.5">
             <label htmlFor="poste-cloture" className="block text-sm font-medium text-slate-700">

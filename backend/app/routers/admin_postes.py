@@ -8,7 +8,11 @@ from app.core.database import get_db
 from app.core.deps import require_admin
 from app.core.exceptions import AppError
 from app.models.affectation_agent_poste import AffectationAgentPoste
+from app.models.affectation_plan_poste import AffectationPlanPoste
 from app.models.equipe_poste import EquipePoste
+from app.models.equipe_poste_jour_ferie import EquipePosteJourFerie
+from app.models.jour_ferie import JourFerie
+from app.models.plan_roulement import PlanRoulement
 from app.models.poste import Poste
 from app.models.team import Team
 from app.models.user import User
@@ -181,6 +185,73 @@ async def delete_poste(
         ).all()
     ]
 
+    aff_plan_count = int(
+        (
+            await db.execute(
+                select(func.count(AffectationPlanPoste.id)).where(
+                    AffectationPlanPoste.poste_id == poste_id
+                )
+            )
+        ).scalar_one()
+    )
+    aff_plan_rows = [
+        (row.id, f"{row.equipe_code} — {row.plan_nom}")
+        for row in (
+            await db.execute(
+                select(
+                    AffectationPlanPoste.id,
+                    Team.code.label("equipe_code"),
+                    PlanRoulement.nom.label("plan_nom"),
+                )
+                .join(Team, AffectationPlanPoste.equipe_id == Team.id)
+                .join(
+                    PlanRoulement,
+                    AffectationPlanPoste.plan_roulement_id == PlanRoulement.id,
+                )
+                .where(AffectationPlanPoste.poste_id == poste_id)
+                .order_by(Team.nom, PlanRoulement.nom, AffectationPlanPoste.id)
+                .limit(10)
+            )
+        ).all()
+    ]
+
+    epjf_count = int(
+        (
+            await db.execute(
+                select(func.count(EquipePosteJourFerie.id))
+                .join(
+                    EquipePoste,
+                    EquipePosteJourFerie.equipe_poste_id == EquipePoste.id,
+                )
+                .where(EquipePoste.poste_id == poste_id)
+            )
+        ).scalar_one()
+    )
+    epjf_rows = [
+        (row.id, f"{row.equipe_code} — {row.jf_nom}")
+        for row in (
+            await db.execute(
+                select(
+                    EquipePosteJourFerie.id,
+                    Team.code.label("equipe_code"),
+                    JourFerie.nom.label("jf_nom"),
+                )
+                .join(
+                    EquipePoste,
+                    EquipePosteJourFerie.equipe_poste_id == EquipePoste.id,
+                )
+                .join(Team, EquipePoste.equipe_id == Team.id)
+                .join(
+                    JourFerie,
+                    EquipePosteJourFerie.jour_ferie_id == JourFerie.id,
+                )
+                .where(EquipePoste.poste_id == poste_id)
+                .order_by(Team.nom, JourFerie.date, EquipePosteJourFerie.id)
+                .limit(10)
+            )
+        ).all()
+    ]
+
     raise_conflict_in_use(
         entity="poste",
         entity_id=poste_id,
@@ -193,6 +264,18 @@ async def delete_poste(
                 "Affectations agent-poste",
                 aff_rows,
                 aff_count,
+            ),
+            build_link_group(
+                "affectations_plan_poste",
+                "Plans de roulement affectés",
+                aff_plan_rows,
+                aff_plan_count,
+            ),
+            build_link_group(
+                "equipe_poste_jours_feries",
+                "Jours fériés associés",
+                epjf_rows,
+                epjf_count,
             ),
         ],
         detail="Impossible de supprimer ce poste car il est référencé par d'autres enregistrements",
@@ -217,9 +300,20 @@ async def detach_poste_links(
     poste_id: int,
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, dict[str, int]]:
-    """Supprime toutes les liaisons équipes et affectations d'un poste."""
+    """Supprime toutes les liaisons équipes, affectations et jours fériés d'un poste."""
     await _get_poste_or_404(db, poste_id)
 
+    ep_ids_subq = select(EquipePoste.id).where(EquipePoste.poste_id == poste_id)
+    epjf_res = await db.execute(
+        delete(EquipePosteJourFerie).where(
+            EquipePosteJourFerie.equipe_poste_id.in_(ep_ids_subq)
+        )
+    )
+    aff_plan_res = await db.execute(
+        delete(AffectationPlanPoste).where(
+            AffectationPlanPoste.poste_id == poste_id
+        )
+    )
     aff_res = await db.execute(
         delete(AffectationAgentPoste).where(
             AffectationAgentPoste.poste_id == poste_id
@@ -233,6 +327,8 @@ async def detach_poste_links(
     return {
         "detached": {
             "affectations_agent_poste": int(aff_res.rowcount or 0),
+            "affectations_plan_poste": int(aff_plan_res.rowcount or 0),
+            "equipe_poste_jours_feries": int(epjf_res.rowcount or 0),
             "equipe_postes": int(ep_res.rowcount or 0),
         }
     }

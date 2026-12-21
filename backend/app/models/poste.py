@@ -14,5 +14,4 @@ class Poste(TimestampMixin, Base):
     code: Mapped[str] = mapped_column(String(20), unique=True, nullable=False, index=True)
     nom: Mapped[str] = mapped_column(String(100), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
-    couleur: Mapped[str | None] = mapped_column(String(7), nullable=True)
     date_cloture: Mapped[date | None] = mapped_column(Date, nullable=True)

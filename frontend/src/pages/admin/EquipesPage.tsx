@@ -10,6 +10,7 @@ import {
   Trash2,
   UserPlus,
   Users,
+  X,
 } from "lucide-react";
 import ColorPickerField from "../../components/admin/ColorPickerField";
 import ConfirmDialog from "../../components/admin/ConfirmDialog";
@@ -17,24 +18,35 @@ import Modal from "../../components/admin/Modal";
 import Pagination from "../../components/admin/Pagination";
 import {
   assignAgentToTeamPoste,
+  assignPlanToTeamPoste,
+  attachJourFerieToTeamPoste,
   attachPosteToTeam,
   createEquipe,
   deleteEquipe,
   detachEquipeLinks,
+  detachJourFerieFromTeamPoste,
   detachPosteFromTeam,
   extractDeletionBlockContext,
   getTeamComposition,
   listAgents,
   listDepartements,
   listEquipes,
+  listJoursFeries,
+  listPlansRoulement,
   listPostes,
   listTeamManagers,
   removeAgentAssignment,
+  removePlanAssignment,
+  updateAgentAssignment,
   updateEquipe,
+  updatePlanAssignment,
+  updateTeamPosteOrder,
   type Agent,
   type DeletionBlockContext,
   type Departement,
+  type JourFerie,
   type ManagerOption,
+  type PlanRoulement,
   type Poste,
   type Team,
   type TeamComposition,
@@ -51,6 +63,7 @@ interface TeamFormState {
   departement_id: string;
   manager_id: string;
   effectif_cible: string;
+  ordre: string;
   couleur: string | null;
   date_cloture: string;
 }
@@ -62,12 +75,32 @@ const INITIAL_FORM_STATE: TeamFormState = {
   departement_id: "",
   manager_id: "",
   effectif_cible: "",
+  ordre: "10",
   couleur: null,
   date_cloture: "",
 };
 
 function getTodayIso(): string {
   return new Date().toISOString().slice(0, 10);
+}
+
+function getYesterdayIso(): string {
+  const d = new Date();
+  d.setDate(d.getDate() - 1);
+  return d.toISOString().slice(0, 10);
+}
+
+function getCloseDate(dateDebut: string): string {
+  const yesterday = getYesterdayIso();
+  return dateDebut > yesterday ? dateDebut : yesterday;
+}
+
+function getNextOrdre(items: ReadonlyArray<{ ordre: number }>): number {
+  if (items.length === 0) {
+    return 10;
+  }
+  const maxOrdre = items.reduce((max, item) => (item.ordre > max ? item.ordre : max), 0);
+  return maxOrdre + 10;
 }
 
 function getErrorMessage(err: unknown, fallback: string): string {
@@ -79,6 +112,12 @@ function getErrorMessage(err: unknown, fallback: string): string {
 
 interface AssignFormState {
   user_id: string;
+  date_debut: string;
+  date_fin: string;
+}
+
+interface PlanAssignFormState {
+  plan_roulement_id: string;
   date_debut: string;
   date_fin: string;
 }
@@ -119,8 +158,16 @@ export default function EquipesPage() {
   const [compositionBusy, setCompositionBusy] = useState(false);
   const [allPostes, setAllPostes] = useState<Poste[]>([]);
   const [allAgents, setAllAgents] = useState<Agent[]>([]);
+  const [allPlans, setAllPlans] = useState<PlanRoulement[]>([]);
+  const [allJoursFeries, setAllJoursFeries] = useState<JourFerie[]>([]);
   const [selectedPosteId, setSelectedPosteId] = useState("");
+  const [newPosteOrdre, setNewPosteOrdre] = useState("10");
+  const [posteOrdreInputs, setPosteOrdreInputs] = useState<Record<number, string>>({});
   const [assignForms, setAssignForms] = useState<Record<number, AssignFormState>>({});
+  const [planForms, setPlanForms] = useState<Record<number, PlanAssignFormState>>({});
+  const [selectedJourFerieByPoste, setSelectedJourFerieByPoste] = useState<Record<number, string>>(
+    {},
+  );
 
   const loadAllEquipes = useCallback(async () => {
     try {
@@ -203,32 +250,63 @@ export default function EquipesPage() {
     return allPostes.filter((p) => !attachedIds.has(p.id));
   }, [allPostes, composition]);
 
-  const loadCompositionData = useCallback(async (teamId: number) => {
-    setCompositionLoading(true);
-    setCompositionError(null);
-    try {
-      const [comp, postesRes, agentsRes] = await Promise.all([
-        getTeamComposition(teamId),
-        listPostes({ page: 1, page_size: 200 }),
-        listAgents({ page: 1, page_size: 200 }),
-      ]);
-      setComposition(comp);
-      setAllPostes(postesRes.items);
-      setAllAgents(agentsRes.items);
-    } catch (err) {
-      setCompositionError(
-        getErrorMessage(err, "Impossible de charger la composition de l'équipe."),
-      );
-    } finally {
-      setCompositionLoading(false);
+  const sortedCompositionPostes = useMemo(() => {
+    if (!composition) {
+      return [];
     }
+    return [...composition.postes].sort((a, b) => a.ordre - b.ordre);
+  }, [composition]);
+
+  const syncPosteOrderState = useCallback((comp: TeamComposition) => {
+    const ordreMap: Record<number, string> = {};
+    for (const poste of comp.postes) {
+      ordreMap[poste.poste_id] = String(poste.ordre);
+    }
+    setPosteOrdreInputs(ordreMap);
+    setNewPosteOrdre(String(getNextOrdre(comp.postes)));
   }, []);
+
+  const loadCompositionData = useCallback(
+    async (team: Team) => {
+      setCompositionLoading(true);
+      setCompositionError(null);
+      const teamServiceId = departements.find((d) => d.id === team.departement_id)?.service_id;
+      try {
+        const [comp, postesRes, agentsRes, plansRes, jfRes] = await Promise.all([
+          getTeamComposition(team.id),
+          listPostes({ page: 1, page_size: 200 }),
+          listAgents({ page: 1, page_size: 200 }),
+          listPlansRoulement({ service_id: teamServiceId, page: 1, page_size: 200 }),
+          listJoursFeries({
+            service_id: teamServiceId,
+            include_global: true,
+            page: 1,
+            page_size: 200,
+          }),
+        ]);
+        setComposition(comp);
+        syncPosteOrderState(comp);
+        setAllPostes(postesRes.items);
+        setAllAgents(agentsRes.items);
+        setAllPlans(plansRes.items);
+        setAllJoursFeries(jfRes.items);
+      } catch (err) {
+        setCompositionError(
+          getErrorMessage(err, "Impossible de charger la composition de l'équipe."),
+        );
+      } finally {
+        setCompositionLoading(false);
+      }
+    },
+    [departements, syncPosteOrderState],
+  );
 
   const refreshComposition = useCallback(
     async (teamId: number) => {
       try {
         const comp = await getTeamComposition(teamId);
         setComposition(comp);
+        syncPosteOrderState(comp);
         await fetchEquipes();
       } catch (err) {
         setCompositionError(
@@ -236,15 +314,19 @@ export default function EquipesPage() {
         );
       }
     },
-    [fetchEquipes],
+    [fetchEquipes, syncPosteOrderState],
   );
 
   const openCompositionModal = (team: Team) => {
     setCompositionTeam(team);
     setComposition(null);
     setSelectedPosteId("");
+    setNewPosteOrdre("10");
+    setPosteOrdreInputs({});
     setAssignForms({});
-    void loadCompositionData(team.id);
+    setPlanForms({});
+    setSelectedJourFerieByPoste({});
+    void loadCompositionData(team);
   };
 
   const closeCompositionModal = () => {
@@ -255,7 +337,11 @@ export default function EquipesPage() {
     setComposition(null);
     setCompositionError(null);
     setSelectedPosteId("");
+    setNewPosteOrdre("10");
+    setPosteOrdreInputs({});
     setAssignForms({});
+    setPlanForms({});
+    setSelectedJourFerieByPoste({});
   };
 
   const handleAttachPoste = async () => {
@@ -263,17 +349,44 @@ export default function EquipesPage() {
       return;
     }
     const posteId = Number(selectedPosteId);
+    const parsedOrdre = Number(newPosteOrdre);
     if (Number.isNaN(posteId)) {
+      return;
+    }
+    if (newPosteOrdre.trim() === "" || !Number.isInteger(parsedOrdre) || parsedOrdre < 0) {
+      setCompositionError("L'ordre du poste doit être un entier positif ou nul.");
       return;
     }
     setCompositionBusy(true);
     setCompositionError(null);
     try {
-      await attachPosteToTeam(compositionTeam.id, posteId);
+      await attachPosteToTeam(compositionTeam.id, { poste_id: posteId, ordre: parsedOrdre });
       setSelectedPosteId("");
       await refreshComposition(compositionTeam.id);
     } catch (err) {
       setCompositionError(getErrorMessage(err, "Impossible d'associer ce poste."));
+    } finally {
+      setCompositionBusy(false);
+    }
+  };
+
+  const handleUpdatePosteOrder = async (posteId: number) => {
+    if (!compositionTeam) {
+      return;
+    }
+    const rawValue = posteOrdreInputs[posteId] ?? "";
+    const parsedOrdre = Number(rawValue);
+    if (rawValue.trim() === "" || !Number.isInteger(parsedOrdre) || parsedOrdre < 0) {
+      setCompositionError("L'ordre du poste doit être un entier positif ou nul.");
+      return;
+    }
+    setCompositionBusy(true);
+    setCompositionError(null);
+    try {
+      await updateTeamPosteOrder(compositionTeam.id, posteId, parsedOrdre);
+      await refreshComposition(compositionTeam.id);
+    } catch (err) {
+      setCompositionError(getErrorMessage(err, "Impossible de modifier l'ordre du poste."));
     } finally {
       setCompositionBusy(false);
     }
@@ -352,6 +465,24 @@ export default function EquipesPage() {
     }
   };
 
+  const handleCloseAgentAssignment = async (affectationId: number, dateDebut: string) => {
+    if (!compositionTeam) {
+      return;
+    }
+    setCompositionBusy(true);
+    setCompositionError(null);
+    try {
+      await updateAgentAssignment(compositionTeam.id, affectationId, {
+        date_fin: getCloseDate(dateDebut),
+      });
+      await refreshComposition(compositionTeam.id);
+    } catch (err) {
+      setCompositionError(getErrorMessage(err, "Impossible de clôturer cette affectation."));
+    } finally {
+      setCompositionBusy(false);
+    }
+  };
+
   const handleRemoveAssignment = async (affectationId: number) => {
     if (!compositionTeam) {
       return;
@@ -363,6 +494,138 @@ export default function EquipesPage() {
       await refreshComposition(compositionTeam.id);
     } catch (err) {
       setCompositionError(getErrorMessage(err, "Impossible de détacher cet agent."));
+    } finally {
+      setCompositionBusy(false);
+    }
+  };
+
+  const getPlanForm = (posteId: number): PlanAssignFormState => {
+    return (
+      planForms[posteId] ?? {
+        plan_roulement_id: "",
+        date_debut: getTodayIso(),
+        date_fin: "",
+      }
+    );
+  };
+
+  const updatePlanForm = (posteId: number, patch: Partial<PlanAssignFormState>) => {
+    setPlanForms((prev) => {
+      const current = prev[posteId] ?? {
+        plan_roulement_id: "",
+        date_debut: getTodayIso(),
+        date_fin: "",
+      };
+      return {
+        ...prev,
+        [posteId]: { ...current, ...patch },
+      };
+    });
+  };
+
+  const handleAssignPlan = async (event: FormEvent<HTMLFormElement>, posteId: number) => {
+    event.preventDefault();
+    if (!compositionTeam) {
+      return;
+    }
+    const state = getPlanForm(posteId);
+    const planId = Number(state.plan_roulement_id);
+    if (!state.plan_roulement_id || Number.isNaN(planId)) {
+      setCompositionError("Veuillez sélectionner un plan de roulement.");
+      return;
+    }
+    if (!state.date_debut) {
+      setCompositionError("Veuillez renseigner une date de début.");
+      return;
+    }
+    setCompositionBusy(true);
+    setCompositionError(null);
+    try {
+      await assignPlanToTeamPoste(compositionTeam.id, posteId, {
+        plan_roulement_id: planId,
+        date_debut: state.date_debut,
+        date_fin: state.date_fin.trim() === "" ? null : state.date_fin.trim(),
+      });
+      updatePlanForm(posteId, { plan_roulement_id: "", date_fin: "" });
+      await refreshComposition(compositionTeam.id);
+    } catch (err) {
+      setCompositionError(getErrorMessage(err, "Impossible d'associer ce plan de roulement."));
+    } finally {
+      setCompositionBusy(false);
+    }
+  };
+
+  const handleClosePlanAssignment = async (affectationId: number, dateDebut: string) => {
+    if (!compositionTeam) {
+      return;
+    }
+    setCompositionBusy(true);
+    setCompositionError(null);
+    try {
+      await updatePlanAssignment(compositionTeam.id, affectationId, {
+        date_fin: getCloseDate(dateDebut),
+      });
+      await refreshComposition(compositionTeam.id);
+    } catch (err) {
+      setCompositionError(
+        getErrorMessage(err, "Impossible de clôturer ce plan de roulement."),
+      );
+    } finally {
+      setCompositionBusy(false);
+    }
+  };
+
+  const handleRemovePlanAssignment = async (affectationId: number) => {
+    if (!compositionTeam) {
+      return;
+    }
+    setCompositionBusy(true);
+    setCompositionError(null);
+    try {
+      await removePlanAssignment(compositionTeam.id, affectationId);
+      await refreshComposition(compositionTeam.id);
+    } catch (err) {
+      setCompositionError(
+        getErrorMessage(err, "Impossible de retirer ce plan de roulement."),
+      );
+    } finally {
+      setCompositionBusy(false);
+    }
+  };
+
+  const handleAttachJourFerie = async (posteId: number) => {
+    if (!compositionTeam) {
+      return;
+    }
+    const rawId = selectedJourFerieByPoste[posteId] ?? "";
+    const jfId = Number(rawId);
+    if (!rawId || Number.isNaN(jfId)) {
+      return;
+    }
+    setCompositionBusy(true);
+    setCompositionError(null);
+    try {
+      await attachJourFerieToTeamPoste(compositionTeam.id, posteId, jfId);
+      setSelectedJourFerieByPoste((prev) => ({ ...prev, [posteId]: "" }));
+      await refreshComposition(compositionTeam.id);
+    } catch (err) {
+      setCompositionError(getErrorMessage(err, "Impossible d'associer ce jour férié."));
+    } finally {
+      setCompositionBusy(false);
+    }
+  };
+
+  const handleDetachJourFerie = async (posteId: number, jourFerieId: number) => {
+    if (!compositionTeam) {
+      return;
+    }
+    setCompositionBusy(true);
+    setCompositionError(null);
+    try {
+      await detachJourFerieFromTeamPoste(compositionTeam.id, posteId, jourFerieId);
+      await refreshComposition(compositionTeam.id);
+    } catch (err) {
+      setCompositionError(getErrorMessage(err, "Impossible de dissocier ce jour férié."));
     } finally {
       setCompositionBusy(false);
     }
@@ -387,10 +650,12 @@ export default function EquipesPage() {
     if (missingDeptPrerequisite) {
       return;
     }
+    const source = allEquipes.length > 0 ? allEquipes : equipes;
     setEditingTeam(null);
     setForm({
       ...INITIAL_FORM_STATE,
       departement_id: departementFilter || "",
+      ordre: String(getNextOrdre(source)),
     });
     setFormError(null);
     setIsModalOpen(true);
@@ -405,6 +670,7 @@ export default function EquipesPage() {
       departement_id: String(team.departement_id),
       manager_id: team.manager_id !== null ? String(team.manager_id) : "",
       effectif_cible: team.effectif_cible !== null ? String(team.effectif_cible) : "",
+      ordre: String(team.ordre),
       couleur: team.couleur,
       date_cloture: team.date_cloture ?? "",
     });
@@ -454,11 +720,18 @@ export default function EquipesPage() {
       effectifCible = parsedEffectif;
     }
 
+    const parsedOrdre = Number(form.ordre);
+    if (form.ordre.trim() === "" || !Number.isInteger(parsedOrdre) || parsedOrdre < 0) {
+      setFormError("L'ordre doit être un entier positif ou nul.");
+      return;
+    }
+
     const payload: TeamPayload = {
       code: trimmedCode,
       nom: trimmedNom,
       description: form.description.trim() === "" ? null : form.description.trim(),
       departement_id: departementId,
+      ordre: parsedOrdre,
       couleur: form.couleur && form.couleur.trim() !== "" ? form.couleur.trim() : null,
       date_cloture: form.date_cloture.trim() === "" ? null : form.date_cloture.trim(),
       manager_id: managerId,
@@ -542,6 +815,7 @@ export default function EquipesPage() {
         nom: deletingTeam.nom,
         description: deletingTeam.description,
         departement_id: deletingTeam.departement_id,
+        ordre: deletingTeam.ordre,
         couleur: deletingTeam.couleur,
         date_cloture: getTodayIso(),
         manager_id: deletingTeam.manager_id,
@@ -698,6 +972,18 @@ export default function EquipesPage() {
                   scope="col"
                   className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
                 >
+                  Ordre
+                </th>
+                <th
+                  scope="col"
+                  className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
+                >
+                  Couleur
+                </th>
+                <th
+                  scope="col"
+                  className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
+                >
                   Département
                 </th>
                 <th
@@ -735,7 +1021,7 @@ export default function EquipesPage() {
             <tbody className="divide-y divide-slate-200 bg-white">
               {loading ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-10 text-center text-slate-500">
+                  <td colSpan={10} className="px-4 py-10 text-center text-slate-500">
                     <span className="inline-flex items-center gap-2">
                       <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                       <span>Chargement des équipes...</span>
@@ -744,7 +1030,7 @@ export default function EquipesPage() {
                 </tr>
               ) : equipes.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-10 text-center text-slate-500">
+                  <td colSpan={10} className="px-4 py-10 text-center text-slate-500">
                     Aucune équipe trouvée.
                   </td>
                 </tr>
@@ -764,6 +1050,25 @@ export default function EquipesPage() {
                       </span>
                     </td>
                     <td className="px-4 py-3 text-slate-900 whitespace-nowrap">{team.nom}</td>
+                    <td className="px-4 py-3 text-slate-700 whitespace-nowrap">
+                      <span className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 font-mono text-xs font-medium text-slate-700">
+                        {team.ordre}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 whitespace-nowrap">
+                      {team.couleur ? (
+                        <span className="inline-flex items-center gap-2 text-slate-700">
+                          <span
+                            className="inline-block h-4 w-4 rounded-full border border-slate-300 shrink-0"
+                            style={{ backgroundColor: team.couleur }}
+                            aria-hidden="true"
+                          />
+                          <span className="font-mono text-xs">{team.couleur}</span>
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
+                    </td>
                     <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
                       {team.departement_nom ?? `Département #${team.departement_id}`}
                     </td>
@@ -923,7 +1228,26 @@ export default function EquipesPage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="space-y-1.5">
+              <label htmlFor="team-ordre" className="block text-sm font-medium text-slate-700">
+                Ordre <span className="text-red-600">*</span>
+              </label>
+              <input
+                id="team-ordre"
+                type="number"
+                required
+                min={0}
+                step={10}
+                value={form.ordre}
+                onChange={(event) =>
+                  setForm((prev) => ({ ...prev, ordre: event.target.value }))
+                }
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+              />
+              <p className="text-xs text-slate-500">Ex. 10, 20, 30…</p>
+            </div>
+
             <div className="space-y-1.5">
               <label htmlFor="team-effectif" className="block text-sm font-medium text-slate-700">
                 Effectif cible
@@ -1064,6 +1388,25 @@ export default function EquipesPage() {
                           </option>
                         ))}
                       </select>
+                      <div className="flex items-center gap-1.5">
+                        <label
+                          htmlFor="new-poste-ordre"
+                          className="text-xs font-medium text-slate-700 whitespace-nowrap"
+                        >
+                          Ordre
+                        </label>
+                        <input
+                          id="new-poste-ordre"
+                          type="number"
+                          min={0}
+                          step={10}
+                          value={newPosteOrdre}
+                          onChange={(event) => setNewPosteOrdre(event.target.value)}
+                          disabled={compositionBusy}
+                          aria-label="Ordre du poste à associer"
+                          className="w-20 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                        />
+                      </div>
                       <button
                         type="button"
                         onClick={() => void handleAttachPoste()}
@@ -1080,34 +1423,66 @@ export default function EquipesPage() {
                 {/* Postes associés */}
                 <section className="space-y-3">
                   <h3 className="text-sm font-semibold text-slate-900">
-                    Postes associés ({composition.postes.length})
+                    Postes associés ({sortedCompositionPostes.length})
                   </h3>
 
-                  {composition.postes.length === 0 ? (
+                  {sortedCompositionPostes.length === 0 ? (
                     <p className="rounded-lg border border-dashed border-slate-300 px-4 py-6 text-center text-sm text-slate-500">
                       Aucun poste n&apos;est encore associé à cette équipe.
                     </p>
                   ) : (
-                    <div className="space-y-3 max-h-[380px] overflow-y-auto pr-1">
-                      {composition.postes.map((poste) => {
+                    <div className="space-y-4 max-h-[460px] overflow-y-auto pr-1">
+                      {sortedCompositionPostes.map((poste) => {
                         const assignState = getAssignForm(poste.poste_id);
+                        const planState = getPlanForm(poste.poste_id);
+                        const attachedJfIds = new Set(poste.jours_feries.map((jf) => jf.id));
+                        const availableJfs = allJoursFeries.filter(
+                          (jf) => !attachedJfIds.has(jf.id),
+                        );
+                        const orderInputValue =
+                          posteOrdreInputs[poste.poste_id] ?? String(poste.ordre);
+
                         return (
                           <div
                             key={poste.poste_id}
-                            className="rounded-lg border border-slate-200 bg-white p-4 space-y-3"
+                            className="rounded-lg border border-slate-200 bg-white p-4 space-y-4"
                           >
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-2 min-w-0">
-                                <span
-                                  className="inline-block h-3.5 w-3.5 rounded-full border border-slate-300 shrink-0"
-                                  style={{ backgroundColor: poste.couleur ?? "#cbd5e1" }}
-                                  aria-hidden="true"
-                                />
+                            {/* En-tête poste */}
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                <span className="inline-flex items-center rounded bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700">
+                                  Ordre {poste.ordre}
+                                </span>
+                                <div className="inline-flex items-center gap-1">
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    step={10}
+                                    value={orderInputValue}
+                                    onChange={(event) =>
+                                      setPosteOrdreInputs((prev) => ({
+                                        ...prev,
+                                        [poste.poste_id]: event.target.value,
+                                      }))
+                                    }
+                                    disabled={compositionBusy}
+                                    aria-label={`Modifier l'ordre du poste ${poste.code}`}
+                                    className="w-16 rounded border border-slate-300 px-1.5 py-0.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleUpdatePosteOrder(poste.poste_id)}
+                                    disabled={compositionBusy}
+                                    className="rounded border border-slate-300 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
+                                  >
+                                    OK
+                                  </button>
+                                </div>
                                 <span className="font-mono text-xs font-semibold text-slate-700">
                                   {poste.code}
                                 </span>
                                 <span className="font-semibold text-sm text-slate-900 truncate">
-                                  {poste.nom}
+                                  — {poste.nom}
                                 </span>
                               </div>
                               <button
@@ -1120,128 +1495,446 @@ export default function EquipesPage() {
                               </button>
                             </div>
 
-                            {poste.agents.length === 0 ? (
-                              <p className="text-xs text-slate-500">
-                                Aucun agent affecté sur ce poste.
-                              </p>
-                            ) : (
-                              <ul className="divide-y divide-slate-100 rounded-md border border-slate-100">
-                                {poste.agents.map((ag) => (
-                                  <li
-                                    key={ag.affectation_id}
-                                    className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-3 py-2 text-xs"
-                                  >
-                                    <div className="min-w-0">
-                                      <span className="font-mono text-slate-500">
-                                        {ag.matricule}
-                                      </span>{" "}
-                                      <span className="font-medium text-slate-900">
-                                        {ag.prenom} {ag.nom}
-                                      </span>{" "}
-                                      <span className="text-slate-500">({ag.role})</span>
-                                      <div className="text-[11px] text-slate-500">
-                                        {ag.date_debut} → {ag.date_fin ?? "en cours"}
-                                      </div>
-                                    </div>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        void handleRemoveAssignment(ag.affectation_id)
-                                      }
-                                      disabled={compositionBusy}
-                                      className="self-start sm:self-center rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                            {/* Bloc Agents */}
+                            <div className="space-y-2.5">
+                              <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+                                Agents ({poste.agents.length})
+                              </h4>
+
+                              {poste.agents.length === 0 ? (
+                                <p className="text-xs text-slate-500">
+                                  Aucun agent actif ou à venir sur ce poste.
+                                </p>
+                              ) : (
+                                <ul className="divide-y divide-slate-100 rounded-md border border-slate-100">
+                                  {poste.agents.map((ag) => (
+                                    <li
+                                      key={ag.affectation_id}
+                                      className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-3 py-2 text-xs"
                                     >
-                                      Détacher
-                                    </button>
-                                  </li>
-                                ))}
-                              </ul>
-                            )}
-
-                            {/* Formulaire inline + Affecter un agent */}
-                            <form
-                              onSubmit={(event) => void handleAssignAgent(event, poste.poste_id)}
-                              className="flex flex-col sm:flex-row sm:items-end gap-2 border-t border-slate-100 pt-2.5"
-                            >
-                              <div className="flex-1 min-w-0">
-                                <label
-                                  htmlFor={`assign-agent-${poste.poste_id}`}
-                                  className="block text-[11px] font-medium text-slate-600 mb-1"
-                                >
-                                  Agent
-                                </label>
-                                <select
-                                  id={`assign-agent-${poste.poste_id}`}
-                                  value={assignState.user_id}
-                                  onChange={(event) =>
-                                    updateAssignForm(poste.poste_id, {
-                                      user_id: event.target.value,
-                                    })
-                                  }
-                                  disabled={compositionBusy}
-                                  className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
-                                >
-                                  <option value="">Choisir un agent...</option>
-                                  {allAgents.map((agent) => (
-                                    <option key={agent.id} value={agent.id}>
-                                      {agent.matricule} — {agent.prenom} {agent.nom}
-                                    </option>
+                                      <div className="min-w-0">
+                                        <span className="font-mono text-slate-500">
+                                          {ag.matricule}
+                                        </span>{" "}
+                                        <span className="font-medium text-slate-900">
+                                          {ag.prenom} {ag.nom}
+                                        </span>{" "}
+                                        <span className="text-slate-500">({ag.role})</span>
+                                        <div className="text-[11px] text-slate-500">
+                                          {ag.date_debut} → {ag.date_fin ?? "en cours"}
+                                        </div>
+                                      </div>
+                                      <div className="flex items-center gap-1.5 self-start sm:self-center">
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            void handleCloseAgentAssignment(
+                                              ag.affectation_id,
+                                              ag.date_debut,
+                                            )
+                                          }
+                                          disabled={compositionBusy}
+                                          className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-800 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
+                                        >
+                                          Clôturer
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            void handleRemoveAssignment(ag.affectation_id)
+                                          }
+                                          disabled={compositionBusy}
+                                          className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                                        >
+                                          Détacher
+                                        </button>
+                                      </div>
+                                    </li>
                                   ))}
-                                </select>
-                              </div>
+                                </ul>
+                              )}
 
-                              <div>
-                                <label
-                                  htmlFor={`assign-debut-${poste.poste_id}`}
-                                  className="block text-[11px] font-medium text-slate-600 mb-1"
-                                >
-                                  Début
-                                </label>
-                                <input
-                                  id={`assign-debut-${poste.poste_id}`}
-                                  type="date"
-                                  required
-                                  value={assignState.date_debut}
-                                  onChange={(event) =>
-                                    updateAssignForm(poste.poste_id, {
-                                      date_debut: event.target.value,
-                                    })
-                                  }
-                                  disabled={compositionBusy}
-                                  className="rounded border border-slate-300 px-2 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
-                                />
-                              </div>
-
-                              <div>
-                                <label
-                                  htmlFor={`assign-fin-${poste.poste_id}`}
-                                  className="block text-[11px] font-medium text-slate-600 mb-1"
-                                >
-                                  Fin (opt.)
-                                </label>
-                                <input
-                                  id={`assign-fin-${poste.poste_id}`}
-                                  type="date"
-                                  value={assignState.date_fin}
-                                  onChange={(event) =>
-                                    updateAssignForm(poste.poste_id, {
-                                      date_fin: event.target.value,
-                                    })
-                                  }
-                                  disabled={compositionBusy}
-                                  className="rounded border border-slate-300 px-2 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
-                                />
-                              </div>
-
-                              <button
-                                type="submit"
-                                disabled={compositionBusy || !assignState.user_id}
-                                className="inline-flex items-center justify-center gap-1 rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
+                              {/* Formulaire inline + Affecter un agent */}
+                              <form
+                                onSubmit={(event) => void handleAssignAgent(event, poste.poste_id)}
+                                className="flex flex-col sm:flex-row sm:items-end gap-2 pt-1"
                               >
-                                <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                                <span>Affecter</span>
-                              </button>
-                            </form>
+                                <div className="flex-1 min-w-0">
+                                  <label
+                                    htmlFor={`assign-agent-${poste.poste_id}`}
+                                    className="block text-[11px] font-medium text-slate-600 mb-1"
+                                  >
+                                    + Affecter un agent
+                                  </label>
+                                  <select
+                                    id={`assign-agent-${poste.poste_id}`}
+                                    value={assignState.user_id}
+                                    onChange={(event) =>
+                                      updateAssignForm(poste.poste_id, {
+                                        user_id: event.target.value,
+                                      })
+                                    }
+                                    disabled={compositionBusy}
+                                    className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                                  >
+                                    <option value="">Choisir un agent...</option>
+                                    {allAgents.map((agent) => (
+                                      <option key={agent.id} value={agent.id}>
+                                        {agent.matricule} — {agent.prenom} {agent.nom}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+
+                                <div>
+                                  <label
+                                    htmlFor={`assign-debut-${poste.poste_id}`}
+                                    className="block text-[11px] font-medium text-slate-600 mb-1"
+                                  >
+                                    Début
+                                  </label>
+                                  <input
+                                    id={`assign-debut-${poste.poste_id}`}
+                                    type="date"
+                                    required
+                                    value={assignState.date_debut}
+                                    onChange={(event) =>
+                                      updateAssignForm(poste.poste_id, {
+                                        date_debut: event.target.value,
+                                      })
+                                    }
+                                    disabled={compositionBusy}
+                                    className="rounded border border-slate-300 px-2 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                                  />
+                                </div>
+
+                                <div>
+                                  <label
+                                    htmlFor={`assign-fin-${poste.poste_id}`}
+                                    className="block text-[11px] font-medium text-slate-600 mb-1"
+                                  >
+                                    Fin (opt.)
+                                  </label>
+                                  <input
+                                    id={`assign-fin-${poste.poste_id}`}
+                                    type="date"
+                                    value={assignState.date_fin}
+                                    onChange={(event) =>
+                                      updateAssignForm(poste.poste_id, {
+                                        date_fin: event.target.value,
+                                      })
+                                    }
+                                    disabled={compositionBusy}
+                                    className="rounded border border-slate-300 px-2 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                                  />
+                                </div>
+
+                                <button
+                                  type="submit"
+                                  disabled={compositionBusy || !assignState.user_id}
+                                  className="inline-flex items-center justify-center gap-1 rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
+                                >
+                                  <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>Affecter</span>
+                                </button>
+                              </form>
+
+                              {/* Historique agents */}
+                              {poste.agents_historique.length > 0 && (
+                                <div className="rounded-md border border-slate-200 bg-slate-50/80 p-2.5 space-y-1.5">
+                                  <p className="text-[11px] font-semibold text-slate-500">
+                                    Historique ({poste.agents_historique.length})
+                                  </p>
+                                  <ul className="divide-y divide-slate-200/70">
+                                    {poste.agents_historique.map((ag) => (
+                                      <li
+                                        key={ag.affectation_id}
+                                        className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 py-1.5 text-[11px] text-slate-500"
+                                      >
+                                        <span>
+                                          <span className="font-mono">{ag.matricule}</span>{" "}
+                                          <span className="font-medium text-slate-600">
+                                            {ag.prenom} {ag.nom}
+                                          </span>{" "}
+                                          — du {ag.date_debut} au {ag.date_fin ?? "—"}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            void handleRemoveAssignment(ag.affectation_id)
+                                          }
+                                          disabled={compositionBusy}
+                                          className="self-start sm:self-center rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-500 hover:bg-red-50 hover:text-red-700 hover:border-red-200 disabled:cursor-not-allowed disabled:opacity-50"
+                                        >
+                                          Supprimer
+                                        </button>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Bloc Plan de roulement */}
+                            <div className="space-y-2.5 border-t border-slate-100 pt-3">
+                              <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+                                Plan de roulement ({poste.plans_roulement.length})
+                              </h4>
+
+                              {poste.plans_roulement.length === 0 ? (
+                                <p className="text-xs text-slate-500">
+                                  Aucun plan de roulement associé.
+                                </p>
+                              ) : (
+                                <ul className="divide-y divide-slate-100 rounded-md border border-slate-100">
+                                  {poste.plans_roulement.map((plan) => (
+                                    <li
+                                      key={plan.affectation_id}
+                                      className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-3 py-2 text-xs"
+                                    >
+                                      <div className="min-w-0">
+                                        <span className="font-medium text-slate-900">
+                                          {plan.nom}
+                                        </span>{" "}
+                                        <span className="text-slate-500">
+                                          ({plan.type === "quart" ? "Quart" : "Journée"} ·{" "}
+                                          {plan.duree_semaines} sem.)
+                                        </span>
+                                        <div className="text-[11px] text-slate-500">
+                                          {plan.date_debut} → {plan.date_fin ?? "en cours"}
+                                        </div>
+                                      </div>
+                                      <div className="flex items-center gap-1.5 self-start sm:self-center">
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            void handleClosePlanAssignment(
+                                              plan.affectation_id,
+                                              plan.date_debut,
+                                            )
+                                          }
+                                          disabled={compositionBusy}
+                                          className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-medium text-amber-800 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
+                                        >
+                                          Clôturer
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            void handleRemovePlanAssignment(plan.affectation_id)
+                                          }
+                                          disabled={compositionBusy}
+                                          className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                                        >
+                                          Retirer
+                                        </button>
+                                      </div>
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+
+                              <form
+                                onSubmit={(event) => void handleAssignPlan(event, poste.poste_id)}
+                                className="flex flex-col sm:flex-row sm:items-end gap-2 pt-1"
+                              >
+                                <div className="flex-1 min-w-0">
+                                  <label
+                                    htmlFor={`assign-plan-${poste.poste_id}`}
+                                    className="block text-[11px] font-medium text-slate-600 mb-1"
+                                  >
+                                    + Associer un plan de roulement
+                                  </label>
+                                  <select
+                                    id={`assign-plan-${poste.poste_id}`}
+                                    value={planState.plan_roulement_id}
+                                    onChange={(event) =>
+                                      updatePlanForm(poste.poste_id, {
+                                        plan_roulement_id: event.target.value,
+                                      })
+                                    }
+                                    disabled={compositionBusy}
+                                    className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                                  >
+                                    <option value="">Choisir un plan...</option>
+                                    {allPlans.map((plan) => (
+                                      <option key={plan.id} value={plan.id}>
+                                        {plan.nom} ({plan.duree_semaines} sem.)
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+
+                                <div>
+                                  <label
+                                    htmlFor={`plan-debut-${poste.poste_id}`}
+                                    className="block text-[11px] font-medium text-slate-600 mb-1"
+                                  >
+                                    Début
+                                  </label>
+                                  <input
+                                    id={`plan-debut-${poste.poste_id}`}
+                                    type="date"
+                                    required
+                                    value={planState.date_debut}
+                                    onChange={(event) =>
+                                      updatePlanForm(poste.poste_id, {
+                                        date_debut: event.target.value,
+                                      })
+                                    }
+                                    disabled={compositionBusy}
+                                    className="rounded border border-slate-300 px-2 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                                  />
+                                </div>
+
+                                <div>
+                                  <label
+                                    htmlFor={`plan-fin-${poste.poste_id}`}
+                                    className="block text-[11px] font-medium text-slate-600 mb-1"
+                                  >
+                                    Fin (opt.)
+                                  </label>
+                                  <input
+                                    id={`plan-fin-${poste.poste_id}`}
+                                    type="date"
+                                    value={planState.date_fin}
+                                    onChange={(event) =>
+                                      updatePlanForm(poste.poste_id, {
+                                        date_fin: event.target.value,
+                                      })
+                                    }
+                                    disabled={compositionBusy}
+                                    className="rounded border border-slate-300 px-2 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                                  />
+                                </div>
+
+                                <button
+                                  type="submit"
+                                  disabled={compositionBusy || !planState.plan_roulement_id}
+                                  className="inline-flex items-center justify-center gap-1 rounded bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
+                                >
+                                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>Associer</span>
+                                </button>
+                              </form>
+
+                              {poste.plans_roulement_historique.length > 0 && (
+                                <div className="rounded-md border border-slate-200 bg-slate-50/80 p-2.5 space-y-1.5">
+                                  <p className="text-[11px] font-semibold text-slate-500">
+                                    Historique ({poste.plans_roulement_historique.length})
+                                  </p>
+                                  <ul className="divide-y divide-slate-200/70">
+                                    {poste.plans_roulement_historique.map((plan) => (
+                                      <li
+                                        key={plan.affectation_id}
+                                        className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 py-1.5 text-[11px] text-slate-500"
+                                      >
+                                        <span>
+                                          <span className="font-medium text-slate-600">
+                                            {plan.nom}
+                                          </span>{" "}
+                                          — du {plan.date_debut} au {plan.date_fin ?? "—"}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            void handleRemovePlanAssignment(plan.affectation_id)
+                                          }
+                                          disabled={compositionBusy}
+                                          className="self-start sm:self-center rounded border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-500 hover:bg-red-50 hover:text-red-700 hover:border-red-200 disabled:cursor-not-allowed disabled:opacity-50"
+                                        >
+                                          Supprimer
+                                        </button>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Bloc Jours fériés (optionnel) */}
+                            <div className="space-y-2 border-t border-slate-100 pt-3">
+                              <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+                                Jours fériés (optionnel)
+                              </h4>
+
+                              {poste.jours_feries.length > 0 && (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {poste.jours_feries.map((jf) => (
+                                    <span
+                                      key={jf.id}
+                                      className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs text-slate-700"
+                                    >
+                                      <span className="font-medium">{jf.nom}</span>
+                                      <span className="font-mono text-[10px] text-slate-500">
+                                        {jf.date}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void handleDetachJourFerie(poste.poste_id, jf.id)
+                                        }
+                                        disabled={compositionBusy}
+                                        aria-label={`Dissocier ${jf.nom}`}
+                                        className="rounded-full p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+                                      >
+                                        <X className="h-3 w-3" aria-hidden="true" />
+                                      </button>
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+
+                              {allJoursFeries.length === 0 ? (
+                                <p className="text-xs text-slate-500">
+                                  Aucun jour férié créé.{" "}
+                                  <Link
+                                    to="/admin/jours-feries"
+                                    onClick={closeCompositionModal}
+                                    className="font-semibold text-blue-700 underline hover:text-blue-800"
+                                  >
+                                    Gérer les jours fériés
+                                  </Link>
+                                </p>
+                              ) : (
+                                <div className="flex flex-col sm:flex-row gap-2">
+                                  <select
+                                    value={selectedJourFerieByPoste[poste.poste_id] ?? ""}
+                                    onChange={(event) =>
+                                      setSelectedJourFerieByPoste((prev) => ({
+                                        ...prev,
+                                        [poste.poste_id]: event.target.value,
+                                      }))
+                                    }
+                                    disabled={compositionBusy || availableJfs.length === 0}
+                                    aria-label={`Associer un jour férié au poste ${poste.code}`}
+                                    className="flex-1 rounded border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                                  >
+                                    <option value="">
+                                      {availableJfs.length === 0
+                                        ? "Tous les jours fériés sont déjà associés"
+                                        : "+ Associer un jour férié..."}
+                                    </option>
+                                    {availableJfs.map((jf) => (
+                                      <option key={jf.id} value={jf.id}>
+                                        {jf.nom} ({jf.date})
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleAttachJourFerie(poste.poste_id)}
+                                    disabled={
+                                      compositionBusy || !selectedJourFerieByPoste[poste.poste_id]
+                                    }
+                                    className="inline-flex items-center justify-center gap-1 rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
+                                  >
+                                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                                    <span>Associer</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
                           </div>
                         );
                       })}

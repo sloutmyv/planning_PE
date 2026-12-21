@@ -221,15 +221,15 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Objectif** : Finaliser la cohérence multi-services, l'ordonnancement du planning, l'enrichissement de la composition d'équipe et l'import JSON initial.
 
 **Livrables** :
-- [ ] En-tête admin multi-services : remplacer « Planning PE — Admin » par **`Planning - Admin`**
-- [ ] Couleurs épurées : conserver `couleur` uniquement sur **Équipes** (`teams`) et **Types d'horaire** (`shift_types`) ; la retirer de **Départements** et **Postes**
-- [ ] Système d'ordre d'affichage du planning (`ordre` `int >= 0`, défaut `10`, pas `10, 20, 30…`) sur `Departement`, `Team` et `EquipePoste` ; tri `(ordre ASC, nom ASC, id ASC)`
-- [ ] Composition d'équipe enrichie (`EquipePoste`) :
+- [x] En-tête admin multi-services : remplacer « Planning PE — Admin » par **`Planning - Admin`**
+- [x] Couleurs épurées : conserver `couleur` uniquement sur **Équipes** (`teams`) et **Types d'horaire** (`shift_types`) ; la retirer de **Départements** et **Postes**
+- [x] Système d'ordre d'affichage du planning (`ordre` `int >= 0`, défaut `10`, pas `10, 20, 30…`) sur `Departement`, `Team` et `EquipePoste` ; tri `(ordre ASC, nom ASC, id ASC)`
+- [x] Composition d'équipe enrichie (`EquipePoste`) :
   - agents sur période (`affectations_agent_poste`) avec séparation **actifs/à venir** et **historique** (`date_fin < today`), modification/clôture sans suppression
   - plans de roulement sur période (`affectations_plan_poste`, anti-chevauchement par `(equipe_id, poste_id)`, même `service_id`, actifs + historique)
   - jours fériés optionnels (`equipe_poste_jours_feries` → référentiel `jours_feries`, CRUD `/admin/jours-feries` + page `/admin/jours-feries`)
   - endpoints de détachement `POST /admin/plans-roulement/{id}/detach-links` et `POST /admin/jours-feries/{id}/detach-links`
-- [ ] Commandes CLI idempotentes d'import JSON initial : `python -m app.cli import-postes <chemin|->` et `python -m app.cli import-agents <chemin|-> [--service-code CODE]`
+- [x] Commandes CLI idempotentes d'import JSON initial : `python -m app.cli import-postes <chemin|->` et `python -m app.cli import-agents <chemin|-> [--service-code CODE]`
 
 **Critères d'acceptation** :
 - L'en-tête admin affiche `Planning - Admin`
@@ -532,7 +532,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 2 | 2.4 Types/Plans J | Validé | 2026-12-21 | 2026-12-21 | 67ab104 |
 | 2 | 2.5 Plans R | Validé | 2026-12-21 | 2026-12-21 | 30b143c |
 | 2 | 2.6 Raffinements ref | Validé | 2026-12-21 | 2026-12-21 | 99c5830 |
-| 2 | 2.7 Multi-services, ordre & composition | À faire | — | — | — |
+| 2 | 2.7 Multi-services, ordre & composition | Validé | 2026-12-21 | 2026-12-21 | — |
 | 3 | 3.1 Affectations | À faire | — | — | — |
 | 3 | 3.2 Génération | À faire | — | — | — |
 | 3 | 3.3 Régénération | À faire | — | — | — |

@@ -41,7 +41,7 @@ const ADMIN_NAV_ITEMS: NavItem[] = [
   { label: "Plans journalier", to: "/admin/plans-journalier", icon: CalendarDays },
   { label: "Plans roulement", to: "/admin/plans-roulement", icon: Repeat },
   { label: "Affectations", icon: CalendarRange, disabled: true },
-  { label: "Jours fériés", icon: CalendarDays, disabled: true },
+  { label: "Jours fériés", to: "/admin/jours-feries", icon: CalendarDays },
   { label: "Paramètres", icon: Settings, disabled: true },
   { label: "Journal", icon: FileText, disabled: true },
 ];
@@ -79,7 +79,7 @@ export default function AdminLayout() {
             <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white">
               <ShieldCheck className="h-5 w-5" aria-hidden="true" />
             </span>
-            <span className="text-sm">Planning PE — Admin</span>
+            <span className="text-sm">Planning - Admin</span>
           </Link>
           <button
             type="button"

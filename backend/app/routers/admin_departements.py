@@ -34,7 +34,7 @@ def _to_out(departement: Departement, service_nom: str | None) -> DepartementOut
         nom=departement.nom,
         service_id=departement.service_id,
         service_nom=service_nom,
-        couleur=departement.couleur,
+        ordre=departement.ordre,
         date_cloture=departement.date_cloture,
         created_at=departement.created_at,
         updated_at=departement.updated_at,
@@ -92,7 +92,9 @@ async def list_departements(
 
     total = int((await db.execute(count_stmt)).scalar_one())
     items_stmt = (
-        items_stmt.order_by(Departement.nom, Departement.id)
+        items_stmt.order_by(
+            Departement.ordre.asc(), Departement.nom.asc(), Departement.id.asc()
+        )
         .offset((page - 1) * page_size)
         .limit(page_size)
     )

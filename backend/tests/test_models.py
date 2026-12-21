@@ -10,13 +10,18 @@ from app.models import (
     ROLE_TO_ACCES_PLANNING,
     AccesPlanning,
     AffectationAgentPoste,
+    AffectationPlanPoste,
     Departement,
     EquipePoste,
+    EquipePosteJourFerie,
+    JourFerie,
+    PlanRoulement,
     Poste,
     Service,
     ShiftType,
     Team,
     TypeAgent,
+    TypeJourFerie,
     User,
     UserRole,
     UserStatut,
@@ -36,7 +41,7 @@ async def test_create_and_read_all_base_models(db_session: AsyncSession) -> None
         code="EXP",
         nom="Exploitation",
         service_id=service.id,
-        couleur="#1E88E5",
+        ordre=5,
     )
     db_session.add(dept)
     await db_session.flush()
@@ -47,6 +52,7 @@ async def test_create_and_read_all_base_models(db_session: AsyncSession) -> None
         description="Équipe de quart 1",
         departement_id=dept.id,
         couleur="#43A047",
+        ordre=1,
         effectif_cible=6,
     )
     db_session.add(team)
@@ -56,7 +62,6 @@ async def test_create_and_read_all_base_models(db_session: AsyncSession) -> None
         code="CR",
         nom="Chef de Bloc",
         description="Responsable salle de commande",
-        couleur="#FB8C00",
     )
     db_session.add(poste)
     await db_session.flush()
@@ -96,9 +101,18 @@ async def test_create_and_read_all_base_models(db_session: AsyncSession) -> None
     await db_session.commit()
 
     assert (await db_session.get(Service, service.id)).fuseau_horaire == "Pacific/Noumea"
-    assert (await db_session.get(Departement, dept.id)).nom == "Exploitation"
-    assert (await db_session.get(Team, team.id)).effectif_cible == 6
+    loaded_dept = await db_session.get(Departement, dept.id)
+    assert loaded_dept is not None
+    assert loaded_dept.nom == "Exploitation"
+    assert loaded_dept.ordre == 5
+    loaded_team = await db_session.get(Team, team.id)
+    assert loaded_team is not None
+    assert loaded_team.effectif_cible == 6
+    assert loaded_team.ordre == 1
     assert (await db_session.get(Poste, poste.id)).code == "CR"
+    loaded_ep = await db_session.get(EquipePoste, ep.id)
+    assert loaded_ep is not None
+    assert loaded_ep.ordre == 10
     loaded_user = await db_session.get(User, user.id)
     assert loaded_user is not None
     assert loaded_user.role == UserRole.manager
@@ -275,6 +289,79 @@ def test_role_to_acces_planning_and_removed_legacy_attributes() -> None:
     ):
         assert not hasattr(User, legacy_attr), f"Unexpected legacy attribute: {legacy_attr}"
     assert not hasattr(Poste, "equipe_id")
+    assert not hasattr(Poste, "couleur")
+    assert not hasattr(Departement, "couleur")
+
+
+async def test_ordre_non_negative_and_new_bloc27_models(
+    db_session: AsyncSession,
+) -> None:
+    s = Service(code="S27", nom="Service 27")
+    db_session.add(s)
+    await db_session.flush()
+
+    # Departement ordre < 0 -> IntegrityError
+    db_session.add(Departement(code="DNEG", nom="Neg", service_id=s.id, ordre=-1))
+    with pytest.raises(IntegrityError):
+        await db_session.flush()
+    await db_session.rollback()
+
+    s = Service(code="S27", nom="Service 27")
+    db_session.add(s)
+    await db_session.flush()
+    d = Departement(code="D27", nom="Dept 27", service_id=s.id)
+    db_session.add(d)
+    await db_session.flush()
+    assert d.ordre == 10
+
+    t = Team(code="T27", nom="Team 27", departement_id=d.id)
+    p = Poste(code="P27", nom="Poste 27")
+    pr = PlanRoulement(nom="PR 27", service_id=s.id, duree_semaines=1, sequence=[])
+    jf = JourFerie(
+        nom="Noël",
+        date=date(2026, 12, 25),
+        type=TypeJourFerie.date_annuel,
+        service_id=None,
+    )
+    db_session.add_all([t, p, pr, jf])
+    await db_session.flush()
+
+    ep = EquipePoste(equipe_id=t.id, poste_id=p.id)
+    db_session.add(ep)
+    await db_session.flush()
+
+    epjf = EquipePosteJourFerie(equipe_poste_id=ep.id, jour_ferie_id=jf.id)
+    ep_id = ep.id
+    jf_id = jf.id
+    aff_plan = AffectationPlanPoste(
+        plan_roulement_id=pr.id,
+        poste_id=p.id,
+        equipe_id=t.id,
+        date_debut=date(2026, 1, 1),
+        date_fin=date(2026, 12, 31),
+    )
+    db_session.add_all([epjf, aff_plan])
+    await db_session.commit()
+
+    # Check date_range_valid sur AffectationPlanPoste
+    db_session.add(
+        AffectationPlanPoste(
+            plan_roulement_id=pr.id,
+            poste_id=p.id,
+            equipe_id=t.id,
+            date_debut=date(2026, 5, 10),
+            date_fin=date(2026, 5, 1),
+        )
+    )
+    with pytest.raises(IntegrityError):
+        await db_session.flush()
+    await db_session.rollback()
+
+    # Check unicité (equipe_poste_id, jour_ferie_id)
+    db_session.add(EquipePosteJourFerie(equipe_poste_id=ep_id, jour_ferie_id=jf_id))
+    with pytest.raises(IntegrityError):
+        await db_session.flush()
+    await db_session.rollback()
 
 
 async def test_circular_team_manager_and_user_equipe(db_session: AsyncSession) -> None:

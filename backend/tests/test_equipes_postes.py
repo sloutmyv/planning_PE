@@ -113,6 +113,7 @@ async def test_equipes_crud_lifecycle_and_managers(
     assert created["departement_id"] == d1["id"]
     assert created["departement_nom"] == "Exploitation"
     assert created["couleur"] == "#10B981"
+    assert created["ordre"] == 10
     assert created["manager_id"] == active_mgr.id
     assert created["manager_nom"] == "Claire Dupont"
     assert created["effectif_cible"] == 12
@@ -136,6 +137,7 @@ async def test_equipes_crud_lifecycle_and_managers(
             "nom": "Équipe Quart A Modifiée",
             "description": "Rotation 3x8",
             "departement_id": d2["id"],
+            "ordre": 3,
             "manager_id": None,
             "effectif_cible": 15,
         },
@@ -145,17 +147,19 @@ async def test_equipes_crud_lifecycle_and_managers(
     assert updated["nom"] == "Équipe Quart A Modifiée"
     assert updated["description"] == "Rotation 3x8"
     assert updated["departement_nom"] == "Maintenance"
+    assert updated["ordre"] == 3
     assert updated["manager_id"] is None
     assert updated["manager_nom"] is None
     assert updated["effectif_cible"] == 15
 
-    # Explicit null on required field -> 422
-    null_resp = await api_client.put(
-        f"/api/v1/admin/equipes/{team_id}",
-        headers=admin_auth_headers,
-        json={"departement_id": None},
-    )
-    assert null_resp.status_code == 422
+    # Explicit null on required field (dont ordre) -> 422
+    for field_name in ("departement_id", "ordre"):
+        null_resp = await api_client.put(
+            f"/api/v1/admin/equipes/{team_id}",
+            headers=admin_auth_headers,
+            json={field_name: None},
+        )
+        assert null_resp.status_code == 422
 
     # Delete
     del_resp = await api_client.delete(
@@ -227,11 +231,11 @@ async def test_equipes_constraints_filters_and_pagination(
     )
     assert bad_color.status_code == 422
 
-    # Création EQ1 sur d1 et EQ1 sur d2 -> 201 les deux
+    # Création EQ1 (ordre=20) sur d1, EQ1 (ordre=5) sur d2, EQ2 (ordre=10) sur d1
     r1 = await api_client.post(
         "/api/v1/admin/equipes",
         headers=admin_auth_headers,
-        json={"code": "EQ1", "nom": "Alpha", "departement_id": d1["id"]},
+        json={"code": "EQ1", "nom": "Alpha", "departement_id": d1["id"], "ordre": 20},
     )
     assert r1.status_code == 201
     r2 = await api_client.post(
@@ -241,6 +245,7 @@ async def test_equipes_constraints_filters_and_pagination(
             "code": "EQ1",
             "nom": "Beta",
             "departement_id": d2["id"],
+            "ordre": 5,
             "date_cloture": "2026-01-10",
         },
     )
@@ -287,7 +292,7 @@ async def test_equipes_constraints_filters_and_pagination(
     assert open_only.json()["total"] == 2
     assert all(item["date_cloture"] is None for item in open_only.json()["items"])
 
-    # Pagination
+    # Pagination + tri par ordre ASC (Beta ordre=5, Gamma ordre=10)
     page_resp = await api_client.get(
         "/api/v1/admin/equipes?page=1&page_size=2",
         headers=admin_auth_headers,
@@ -298,22 +303,14 @@ async def test_equipes_constraints_filters_and_pagination(
     assert body["page"] == 1
     assert body["page_size"] == 2
     assert body["pages"] == 2
-    assert [item["nom"] for item in body["items"]] == ["Alpha", "Beta"]
+    assert [item["nom"] for item in body["items"]] == ["Beta", "Gamma"]
 
 
 async def test_postes_crud_filters_and_constraints(
     api_client: httpx.AsyncClient,
     admin_auth_headers: dict[str, str],
 ) -> None:
-    # Couleur invalide -> 422
-    bad_color = await api_client.post(
-        "/api/v1/admin/postes",
-        headers=admin_auth_headers,
-        json={"code": "P0", "nom": "Bad", "couleur": "#123"},
-    )
-    assert bad_color.status_code == 422
-
-    # Create
+    # Create (sans couleur)
     create_resp = await api_client.post(
         "/api/v1/admin/postes",
         headers=admin_auth_headers,
@@ -321,16 +318,15 @@ async def test_postes_crud_filters_and_constraints(
             "code": " CDM ",
             "nom": " Chef de quart ",
             "description": "   ",
-            "couleur": "#f59e0b",
         },
     )
     assert create_resp.status_code == 201
     created = create_resp.json()
     assert "equipe_id" not in created
+    assert "couleur" not in created
     assert created["code"] == "CDM"
     assert created["nom"] == "Chef de quart"
     assert created["description"] is None
-    assert created["couleur"] == "#F59E0B"
     poste_id = created["id"]
 
     # Second poste clôturé

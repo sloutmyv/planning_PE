@@ -20,6 +20,7 @@ from app.models.user import User
 from app.routers.admin_agents import router as admin_agents_router
 from app.routers.admin_departements import router as admin_departements_router
 from app.routers.admin_equipes import router as admin_equipes_router
+from app.routers.admin_jours_feries import router as admin_jours_feries_router
 from app.routers.admin_plans_journalier import router as admin_plans_journalier_router
 from app.routers.admin_plans_roulement import router as admin_plans_roulement_router
 from app.routers.admin_postes import router as admin_postes_router
@@ -41,6 +42,7 @@ router.include_router(admin_agents_router)
 router.include_router(admin_types_horaire_router)
 router.include_router(admin_plans_journalier_router)
 router.include_router(admin_plans_roulement_router)
+router.include_router(admin_jours_feries_router)
 
 _DASHBOARD_MODELS: tuple[tuple[str, type[Any]], ...] = (
     ("services", Service),

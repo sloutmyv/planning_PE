@@ -1,7 +1,10 @@
 """Réexport de tous les modèles SQLAlchemy."""
 from app.models.affectation_agent_poste import AffectationAgentPoste
+from app.models.affectation_plan_poste import AffectationPlanPoste
 from app.models.departement import Departement
 from app.models.equipe_poste import EquipePoste
+from app.models.equipe_poste_jour_ferie import EquipePosteJourFerie
+from app.models.jour_ferie import JourFerie, TypeJourFerie
 from app.models.plan_roulement import PlanRoulement, TypePlanRoulement
 from app.models.plan_roulement_journalier import PlanRoulementJournalier
 from app.models.poste import Poste
@@ -21,8 +24,11 @@ __all__ = [
     "ROLE_TO_ACCES_PLANNING",
     "AccesPlanning",
     "AffectationAgentPoste",
+    "AffectationPlanPoste",
     "Departement",
     "EquipePoste",
+    "EquipePosteJourFerie",
+    "JourFerie",
     "PlanRoulement",
     "PlanRoulementJournalier",
     "Poste",
@@ -30,6 +36,7 @@ __all__ = [
     "ShiftType",
     "Team",
     "TypeAgent",
+    "TypeJourFerie",
     "TypePlanRoulement",
     "User",
     "UserRole",

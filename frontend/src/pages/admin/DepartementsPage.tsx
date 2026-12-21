@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { AlertCircle, AlertTriangle, Loader2, Pencil, Plus, Search, Trash2 } from "lucide-react";
-import ColorPickerField from "../../components/admin/ColorPickerField";
 import ConfirmDialog from "../../components/admin/ConfirmDialog";
 import Modal from "../../components/admin/Modal";
 import Pagination from "../../components/admin/Pagination";
@@ -26,7 +25,7 @@ interface DepartementFormState {
   code: string;
   nom: string;
   service_id: string;
-  couleur: string | null;
+  ordre: string;
   date_cloture: string;
 }
 
@@ -34,9 +33,17 @@ const INITIAL_FORM_STATE: DepartementFormState = {
   code: "",
   nom: "",
   service_id: "",
-  couleur: null,
+  ordre: "10",
   date_cloture: "",
 };
+
+function getNextOrdre(items: ReadonlyArray<{ ordre: number }>): number {
+  if (items.length === 0) {
+    return 10;
+  }
+  const maxOrdre = items.reduce((max, item) => (item.ordre > max ? item.ordre : max), 0);
+  return maxOrdre + 10;
+}
 
 function getTodayIso(): string {
   return new Date().toISOString().slice(0, 10);
@@ -167,10 +174,12 @@ export default function DepartementsPage() {
     if (missingServicePrerequisite) {
       return;
     }
+    const source = allDepartements.length > 0 ? allDepartements : departements;
     setEditingDepartement(null);
     setForm({
       ...INITIAL_FORM_STATE,
       service_id: serviceFilter || "",
+      ordre: String(getNextOrdre(source)),
     });
     setFormError(null);
     setIsModalOpen(true);
@@ -182,7 +191,7 @@ export default function DepartementsPage() {
       code: departement.code,
       nom: departement.nom,
       service_id: String(departement.service_id),
-      couleur: departement.couleur,
+      ordre: String(departement.ordre),
       date_cloture: departement.date_cloture ?? "",
     });
     setFormError(null);
@@ -211,11 +220,17 @@ export default function DepartementsPage() {
       return;
     }
 
+    const parsedOrdre = Number(form.ordre);
+    if (form.ordre.trim() === "" || !Number.isInteger(parsedOrdre) || parsedOrdre < 0) {
+      setFormError("L'ordre doit être un entier positif ou nul.");
+      return;
+    }
+
     const payload: DepartementPayload = {
       code: trimmedCode,
       nom: trimmedNom,
       service_id: serviceId,
-      couleur: form.couleur && form.couleur.trim() !== "" ? form.couleur.trim() : null,
+      ordre: parsedOrdre,
       date_cloture: form.date_cloture.trim() === "" ? null : form.date_cloture.trim(),
     };
 
@@ -295,7 +310,7 @@ export default function DepartementsPage() {
         code: deletingDepartement.code,
         nom: deletingDepartement.nom,
         service_id: deletingDepartement.service_id,
-        couleur: deletingDepartement.couleur,
+        ordre: deletingDepartement.ordre,
         date_cloture: getTodayIso(),
       });
       await handleAfterDelete();
@@ -458,7 +473,7 @@ export default function DepartementsPage() {
                   scope="col"
                   className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
                 >
-                  Couleur
+                  Ordre
                 </th>
                 <th
                   scope="col"
@@ -500,19 +515,10 @@ export default function DepartementsPage() {
                     <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
                       {dept.service_nom ?? `Service #${dept.service_id}`}
                     </td>
-                    <td className="px-4 py-3 whitespace-nowrap">
-                      {dept.couleur ? (
-                        <span className="inline-flex items-center gap-2 text-slate-700">
-                          <span
-                            className="inline-block h-4 w-4 rounded-full border border-slate-300 shrink-0"
-                            style={{ backgroundColor: dept.couleur }}
-                            aria-hidden="true"
-                          />
-                          <span className="font-mono text-xs">{dept.couleur}</span>
-                        </span>
-                      ) : (
-                        <span className="text-slate-400">—</span>
-                      )}
+                    <td className="px-4 py-3 text-slate-700 whitespace-nowrap">
+                      <span className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 font-mono text-xs font-medium text-slate-700">
+                        {dept.ordre}
+                      </span>
                     </td>
                     <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
                       {dept.date_cloture ?? "—"}
@@ -623,12 +629,22 @@ export default function DepartementsPage() {
             </select>
           </div>
 
-          <ColorPickerField
-            id="dept-couleur"
-            label="Couleur"
-            value={form.couleur}
-            onChange={(value) => setForm((prev) => ({ ...prev, couleur: value }))}
-          />
+          <div className="space-y-1.5">
+            <label htmlFor="dept-ordre" className="block text-sm font-medium text-slate-700">
+              Ordre <span className="text-red-600">*</span>
+            </label>
+            <input
+              id="dept-ordre"
+              type="number"
+              required
+              min={0}
+              step={10}
+              value={form.ordre}
+              onChange={(event) => setForm((prev) => ({ ...prev, ordre: event.target.value }))}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+            />
+            <p className="text-xs text-slate-500">Ex. 10, 20, 30…</p>
+          </div>
 
           <div className="space-y-1.5">
             <label htmlFor="dept-cloture" className="block text-sm font-medium text-slate-700">

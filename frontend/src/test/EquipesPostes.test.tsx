@@ -63,7 +63,7 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
     vi.restoreAllMocks();
   });
 
-  it("charge les départements et managers, crée une équipe avec département et couleur", async () => {
+  it("charge les départements et managers, crée une équipe avec département, ordre et couleur", async () => {
     const departements: Departement[] = [
       {
         id: 10,
@@ -71,7 +71,7 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
         nom: "Production",
         service_id: 1,
         service_nom: "Centrale Nouméa",
-        couleur: "#2563EB",
+        ordre: 10,
         date_cloture: null,
         created_at: "2026-01-01T00:00:00Z",
         updated_at: "2026-01-01T00:00:00Z",
@@ -89,6 +89,7 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
       description: null,
       departement_id: 10,
       departement_nom: "Production",
+      ordre: 10,
       couleur: "#0EA5E9",
       date_cloture: null,
       manager_id: 5,
@@ -164,6 +165,7 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
     await user.click(screen.getByRole("button", { name: /Nouvelle équipe/i }));
 
     const dialog = await screen.findByRole("dialog", { name: /Nouvelle équipe/i });
+    expect(within(dialog).getByLabelText(/Ordre/i)).toHaveValue(10);
     await user.type(within(dialog).getByLabelText(/Code/i), "EQ-A");
     await user.type(within(dialog).getByLabelText(/Nom/i), "Équipe Quart A");
     await user.selectOptions(within(dialog).getByLabelText(/^Département/i), "10");
@@ -187,6 +189,7 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
             nom: "Équipe Quart A",
             description: null,
             departement_id: 10,
+            ordre: 10,
             couleur: "#0EA5E9",
             date_cloture: null,
             manager_id: 5,
@@ -198,7 +201,7 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
     });
   });
 
-  it("ouvre la modale Composition et affiche les postes, agents affectés et agents sans poste", async () => {
+  it("ouvre la modale Composition et affiche les postes, ordre, agents actifs, historique, plan de roulement et jour férié", async () => {
     const team: Team = {
       id: 21,
       code: "EQ-A",
@@ -206,6 +209,7 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
       description: null,
       departement_id: 10,
       departement_nom: "Production",
+      ordre: 10,
       couleur: "#0EA5E9",
       date_cloture: null,
       manager_id: null,
@@ -225,7 +229,7 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
           poste_id: 30,
           code: "CDE",
           nom: "Chef de quart",
-          couleur: "#F97316",
+          ordre: 10,
           agents: [
             {
               affectation_id: 500,
@@ -237,6 +241,44 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
               date_debut: "2026-01-01",
               date_fin: null,
               active: true,
+            },
+          ],
+          agents_historique: [
+            {
+              affectation_id: 499,
+              user_id: 4,
+              matricule: "AG099",
+              nom: "Moreau",
+              prenom: "Claire",
+              role: "agent",
+              date_debut: "2025-01-01",
+              date_fin: "2025-12-31",
+              active: false,
+            },
+          ],
+          plans_roulement: [
+            {
+              affectation_id: 700,
+              plan_roulement_id: 15,
+              nom: "Cycle Quart 3x8",
+              type: "quart",
+              duree_semaines: 3,
+              date_debut: "2026-01-01",
+              date_fin: null,
+              active: true,
+            },
+          ],
+          plans_roulement_historique: [],
+          jours_feries: [
+            {
+              id: 80,
+              nom: "Jour de l'An",
+              date: "2026-01-01",
+              type: "date_annuel",
+              service_id: null,
+              service_nom: null,
+              created_at: "2026-01-01T00:00:00Z",
+              updated_at: "2026-01-01T00:00:00Z",
             },
           ],
         },
@@ -258,7 +300,6 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
         code: "CDE",
         nom: "Chef de quart",
         description: null,
-        couleur: "#F97316",
         date_cloture: null,
         created_at: "2026-01-01T00:00:00Z",
         updated_at: "2026-01-01T00:00:00Z",
@@ -268,7 +309,6 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
         code: "OPR",
         nom: "Opérateur",
         description: null,
-        couleur: "#10B981",
         date_cloture: null,
         created_at: "2026-01-01T00:00:00Z",
         updated_at: "2026-01-01T00:00:00Z",
@@ -318,7 +358,7 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
                 nom: "Production",
                 service_id: 1,
                 service_nom: "Centrale Nouméa",
-                couleur: null,
+                ordre: 10,
                 date_cloture: null,
                 created_at: "2026-01-01T00:00:00Z",
                 updated_at: "2026-01-01T00:00:00Z",
@@ -350,6 +390,18 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
           200,
         );
       }
+      if (url.startsWith("/api/v1/admin/plans-roulement")) {
+        return jsonResponse(
+          { items: [], total: 0, page: 1, page_size: 200, pages: 1 },
+          200,
+        );
+      }
+      if (url.startsWith("/api/v1/admin/jours-feries")) {
+        return jsonResponse(
+          { items: [], total: 0, page: 1, page_size: 200, pages: 1 },
+          200,
+        );
+      }
       if (url.startsWith("/api/v1/admin/equipes") && method === "GET") {
         return jsonResponse(
           { items: [team], total: 1, page: 1, page_size: 20, pages: 1 },
@@ -368,8 +420,13 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
     const dialog = await screen.findByRole("dialog", {
       name: /Composition de l'équipe — Équipe Quart A/i,
     });
-    expect(await within(dialog).findByText("Chef de quart")).toBeInTheDocument();
+    expect(await within(dialog).findByText(/Chef de quart/i)).toBeInTheDocument();
+    expect(within(dialog).getByText("Ordre 10")).toBeInTheDocument();
     expect(within(dialog).getByText("Jean Dupont")).toBeInTheDocument();
+    expect(within(dialog).getByText(/Historique \(1\)/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Claire Moreau/i)).toBeInTheDocument();
+    expect(within(dialog).getByText("Cycle Quart 3x8")).toBeInTheDocument();
+    expect(within(dialog).getByText("Jour de l'An")).toBeInTheDocument();
     expect(
       within(dialog).getByText(/Agents rattachés à l'équipe sans poste affecté/i),
     ).toBeInTheDocument();
@@ -384,6 +441,7 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
       description: null,
       departement_id: 10,
       departement_nom: "Production",
+      ordre: 10,
       couleur: "#0EA5E9",
       date_cloture: null,
       manager_id: null,
@@ -412,7 +470,7 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
                 nom: "Production",
                 service_id: 1,
                 service_nom: "Centrale Nouméa",
-                couleur: null,
+                ordre: 10,
                 date_cloture: null,
                 created_at: "2026-01-01T00:00:00Z",
                 updated_at: "2026-01-01T00:00:00Z",
@@ -482,13 +540,12 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
     ).toBeInTheDocument();
   });
 
-  it("affiche la mention « indépendant » / « réutilisable » et crée un poste", async () => {
+  it("affiche la mention « indépendant » / « réutilisable » et crée un poste sans champ couleur", async () => {
     const createdPoste: Poste = {
       id: 30,
       code: "CDE",
       nom: "Chef de quart",
       description: "Pilotage de la tranche",
-      couleur: "#F97316",
       date_cloture: null,
       created_at: "2026-01-02T00:00:00Z",
       updated_at: "2026-01-02T00:00:00Z",
@@ -535,14 +592,14 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
     await user.click(screen.getByRole("button", { name: /Nouveau poste/i }));
 
     const dialog = await screen.findByRole("dialog", { name: /Nouveau poste/i });
+    expect(within(dialog).queryByLabelText(/^Couleur$/i)).not.toBeInTheDocument();
     await user.type(within(dialog).getByLabelText(/Code/i), "CDE");
     await user.type(within(dialog).getByLabelText(/Nom/i), "Chef de quart");
     await user.type(within(dialog).getByLabelText(/Description/i), "Pilotage de la tranche");
-    await user.type(within(dialog).getByLabelText(/^Couleur$/i), "#F97316");
     await user.click(within(dialog).getByRole("button", { name: "Créer" }));
 
     expect(await screen.findByText("Chef de quart")).toBeInTheDocument();
-    expect(screen.getByText("#F97316")).toBeInTheDocument();
+    expect(screen.queryByRole("columnheader", { name: "Couleur" })).not.toBeInTheDocument();
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
@@ -554,7 +611,6 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
             code: "CDE",
             nom: "Chef de quart",
             description: "Pilotage de la tranche",
-            couleur: "#F97316",
             date_cloture: null,
           }),
         }),

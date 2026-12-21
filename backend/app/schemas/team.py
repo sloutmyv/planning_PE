@@ -1,5 +1,5 @@
 """Schémas Pydantic pour la ressource Team (Équipe) et sa composition."""
-from datetime import date, datetime
+import datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -30,7 +30,8 @@ class TeamBase(BaseModel):
     description: str | None = None
     departement_id: int
     couleur: str | None = None
-    date_cloture: date | None = None
+    ordre: int = Field(default=10, ge=0)
+    date_cloture: datetime.date | None = None
     manager_id: int | None = None
     effectif_cible: int | None = Field(default=None, ge=0)
 
@@ -65,7 +66,8 @@ class TeamUpdate(BaseModel):
     description: str | None = None
     departement_id: int | None = None
     couleur: str | None = None
-    date_cloture: date | None = None
+    ordre: int | None = Field(default=None, ge=0)
+    date_cloture: datetime.date | None = None
     manager_id: int | None = None
     effectif_cible: int | None = Field(default=None, ge=0)
 
@@ -95,7 +97,7 @@ class TeamUpdate(BaseModel):
 
     @model_validator(mode="after")
     def reject_null_required_fields(self) -> "TeamUpdate":
-        for field_name in ("code", "nom", "departement_id"):
+        for field_name in ("code", "nom", "departement_id", "ordre"):
             if field_name in self.model_fields_set and getattr(self, field_name) is None:
                 raise ValueError(f"Le champ '{field_name}' ne peut pas être nul")
         return self
@@ -111,14 +113,15 @@ class TeamOut(BaseModel):
     departement_id: int
     departement_nom: str | None = None
     couleur: str | None = None
-    date_cloture: date | None = None
+    ordre: int
+    date_cloture: datetime.date | None = None
     manager_id: int | None = None
     manager_nom: str | None = None
     effectif_cible: int | None = None
     postes_count: int = 0
     agents_count: int = 0
-    created_at: datetime
-    updated_at: datetime
+    created_at: datetime.datetime
+    updated_at: datetime.datetime
 
 
 class TeamDetachLinksRequest(BaseModel):
@@ -127,6 +130,18 @@ class TeamDetachLinksRequest(BaseModel):
 
 class TeamPosteAttachRequest(BaseModel):
     poste_id: int
+    ordre: int = Field(default=10, ge=0)
+
+
+class TeamPosteOrdreUpdateRequest(BaseModel):
+    ordre: int = Field(..., ge=0)
+
+
+class TeamPosteOrdreOut(BaseModel):
+    id: int
+    equipe_id: int
+    poste_id: int
+    ordre: int
 
 
 class TeamPosteLinkOut(BaseModel):
@@ -135,13 +150,13 @@ class TeamPosteLinkOut(BaseModel):
     poste_id: int
     code: str
     nom: str
-    couleur: str | None = None
+    ordre: int
 
 
 class AgentPosteAssignRequest(BaseModel):
     user_id: int
-    date_debut: date
-    date_fin: date | None = None
+    date_debut: datetime.date
+    date_fin: datetime.date | None = None
 
     @model_validator(mode="after")
     def validate_date_range(self) -> "AgentPosteAssignRequest":
@@ -152,6 +167,62 @@ class AgentPosteAssignRequest(BaseModel):
         return self
 
 
+class AgentPosteUpdateRequest(BaseModel):
+    date_debut: datetime.date | None = None
+    date_fin: datetime.date | None = None
+
+    @model_validator(mode="after")
+    def validate_fields(self) -> "AgentPosteUpdateRequest":
+        if "date_debut" in self.model_fields_set and self.date_debut is None:
+            raise ValueError("Le champ 'date_debut' ne peut pas être nul")
+        if (
+            self.date_debut is not None
+            and self.date_fin is not None
+            and self.date_fin < self.date_debut
+        ):
+            raise ValueError(
+                "La date de fin doit être postérieure ou égale à la date de début"
+            )
+        return self
+
+
+class PlanPosteAssignRequest(BaseModel):
+    plan_roulement_id: int
+    date_debut: datetime.date
+    date_fin: datetime.date | None = None
+
+    @model_validator(mode="after")
+    def validate_date_range(self) -> "PlanPosteAssignRequest":
+        if self.date_fin is not None and self.date_fin < self.date_debut:
+            raise ValueError(
+                "La date de fin doit être postérieure ou égale à la date de début"
+            )
+        return self
+
+
+class PlanPosteUpdateRequest(BaseModel):
+    date_debut: datetime.date | None = None
+    date_fin: datetime.date | None = None
+
+    @model_validator(mode="after")
+    def validate_fields(self) -> "PlanPosteUpdateRequest":
+        if "date_debut" in self.model_fields_set and self.date_debut is None:
+            raise ValueError("Le champ 'date_debut' ne peut pas être nul")
+        if (
+            self.date_debut is not None
+            and self.date_fin is not None
+            and self.date_fin < self.date_debut
+        ):
+            raise ValueError(
+                "La date de fin doit être postérieure ou égale à la date de début"
+            )
+        return self
+
+
+class EquipePosteJourFerieAttachRequest(BaseModel):
+    jour_ferie_id: int
+
+
 class CompositionAgentOut(BaseModel):
     affectation_id: int
     user_id: int
@@ -159,9 +230,28 @@ class CompositionAgentOut(BaseModel):
     nom: str
     prenom: str
     role: str
-    date_debut: date
-    date_fin: date | None = None
+    date_debut: datetime.date
+    date_fin: datetime.date | None = None
     active: bool
+
+
+class CompositionPlanOut(BaseModel):
+    affectation_id: int
+    plan_roulement_id: int
+    nom: str
+    type: str
+    duree_semaines: int
+    date_debut: datetime.date
+    date_fin: datetime.date | None = None
+    active: bool
+
+
+class CompositionJourFerieOut(BaseModel):
+    id: int
+    nom: str
+    date: datetime.date
+    type: str
+    service_id: int | None = None
 
 
 class CompositionPosteOut(BaseModel):
@@ -169,8 +259,12 @@ class CompositionPosteOut(BaseModel):
     poste_id: int
     code: str
     nom: str
-    couleur: str | None = None
+    ordre: int
     agents: list[CompositionAgentOut]
+    agents_historique: list[CompositionAgentOut]
+    plans_roulement: list[CompositionPlanOut]
+    plans_roulement_historique: list[CompositionPlanOut]
+    jours_feries: list[CompositionJourFerieOut]
 
 
 class CompositionUnassignedAgentOut(BaseModel):

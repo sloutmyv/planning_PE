@@ -115,7 +115,7 @@ describe("Planning PE — Administration", () => {
     await user.type(passwordInput, "Secret123!");
     await user.click(submitButton);
 
-    expect(await screen.findByText("Planning PE — Admin")).toBeInTheDocument();
+    expect(await screen.findByText("Planning - Admin")).toBeInTheDocument();
     expect(
       await screen.findByRole("heading", { name: /Tableau de bord administration/i }),
     ).toBeInTheDocument();

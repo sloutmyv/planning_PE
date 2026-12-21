@@ -2,7 +2,7 @@
 from datetime import date
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Date, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import CheckConstraint, Date, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base, TimestampMixin
@@ -16,6 +16,7 @@ class Team(TimestampMixin, Base):
     __tablename__ = "teams"
     __table_args__ = (
         UniqueConstraint("departement_id", "code", name="uq_teams_departement_code"),
+        CheckConstraint("ordre >= 0", name="ordre_non_negative"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -26,6 +27,9 @@ class Team(TimestampMixin, Base):
         ForeignKey("departements.id", ondelete="RESTRICT"), nullable=False, index=True
     )
     couleur: Mapped[str | None] = mapped_column(String(7), nullable=True)
+    ordre: Mapped[int] = mapped_column(
+        Integer, default=10, server_default="10", nullable=False
+    )
     date_cloture: Mapped[date | None] = mapped_column(Date, nullable=True)
     manager_id: Mapped[int | None] = mapped_column(
         ForeignKey(

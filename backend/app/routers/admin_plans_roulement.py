@@ -1,6 +1,6 @@
 """Endpoints CRUD d'administration pour les Plans de roulement multi-semaines."""
 from fastapi import APIRouter, Depends, Query, Response, status
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
@@ -8,9 +8,12 @@ from sqlalchemy.orm import joinedload
 from app.core.database import get_db
 from app.core.deps import require_admin
 from app.core.exceptions import AppError
+from app.models.affectation_plan_poste import AffectationPlanPoste
 from app.models.plan_roulement import PlanRoulement, TypePlanRoulement
 from app.models.plan_roulement_journalier import PlanRoulementJournalier
+from app.models.poste import Poste
 from app.models.service import Service
+from app.models.team import Team
 from app.schemas.common import PaginatedResponse, build_paginated
 from app.schemas.plan_roulement import (
     PlanRoulementCreate,
@@ -19,6 +22,7 @@ from app.schemas.plan_roulement import (
     SequenceSemaine,
     validate_sequence_against_duration,
 )
+from app.services.deletion_guard import build_link_group, raise_conflict_in_use
 
 router = APIRouter(
     prefix="/plans-roulement",
@@ -262,6 +266,50 @@ async def delete_plan_roulement(
 ) -> Response:
     """Supprime un plan de roulement s'il n'est référencé par aucun enregistrement."""
     plan = await _get_plan_or_404(db, plan_id)
+
+    aff_count = int(
+        (
+            await db.execute(
+                select(func.count(AffectationPlanPoste.id)).where(
+                    AffectationPlanPoste.plan_roulement_id == plan_id
+                )
+            )
+        ).scalar_one()
+    )
+    aff_rows = [
+        (row.id, f"{row.equipe_code} — {row.poste_nom}")
+        for row in (
+            await db.execute(
+                select(
+                    AffectationPlanPoste.id,
+                    Team.code.label("equipe_code"),
+                    Poste.nom.label("poste_nom"),
+                )
+                .join(Team, AffectationPlanPoste.equipe_id == Team.id)
+                .join(Poste, AffectationPlanPoste.poste_id == Poste.id)
+                .where(AffectationPlanPoste.plan_roulement_id == plan_id)
+                .order_by(Team.nom, Poste.nom, AffectationPlanPoste.id)
+                .limit(10)
+            )
+        ).all()
+    ]
+
+    raise_conflict_in_use(
+        entity="plan_roulement",
+        entity_id=plan_id,
+        field="plan_id",
+        can_close=False,
+        links=[
+            build_link_group(
+                "affectations_plan_poste",
+                "Postes d'équipe affectés",
+                aff_rows,
+                aff_count,
+            )
+        ],
+        detail="Impossible de supprimer ce plan de roulement car il est affecté à des postes d'équipe",
+    )
+
     await db.delete(plan)
     try:
         await db.commit()
@@ -274,3 +322,23 @@ async def delete_plan_roulement(
             field="plan_id",
         ) from exc
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/{plan_id}/detach-links")
+async def detach_plan_roulement_links(
+    plan_id: int,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, dict[str, int]]:
+    """Supprime toutes les affectations de ce plan de roulement aux postes d'équipe."""
+    await _get_plan_or_404(db, plan_id)
+    res = await db.execute(
+        delete(AffectationPlanPoste).where(
+            AffectationPlanPoste.plan_roulement_id == plan_id
+        )
+    )
+    await db.commit()
+    return {
+        "detached": {
+            "affectations_plan_poste": int(res.rowcount or 0),
+        }
+    }

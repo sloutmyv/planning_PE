@@ -320,6 +320,12 @@ async def test_team_composition_overlap_and_unassigned_agents(
     assert comp["team"]["postes_count"] == 2
     assert comp["team"]["agents_count"] == 2
     assert len(comp["postes"]) == 2
+    assert "couleur" not in comp["postes"][0]
+    assert comp["postes"][0]["ordre"] == 10
+    assert comp["postes"][0]["agents_historique"] == []
+    assert comp["postes"][0]["plans_roulement"] == []
+    assert comp["postes"][0]["plans_roulement_historique"] == []
+    assert comp["postes"][0]["jours_feries"] == []
     assert len(comp["postes"][0]["agents"]) == 1
     assert comp["postes"][0]["agents"][0]["matricule"] == "COMP1"
     assert [u["id"] for u in comp["unassigned_agents"]] == [ag2["id"]]
@@ -509,6 +515,7 @@ async def test_deletion_guard_and_detach_links_across_all_entities(
         "users": 1,
         "plans_journalier": 1,
         "plans_roulement": 1,
+        "jours_feries": 0,
     }
     assert (
         await api_client.delete(
@@ -542,6 +549,8 @@ async def test_deletion_guard_and_detach_links_across_all_entities(
     assert move_team.json()["moved"] == {
         "equipe_postes": 1,
         "affectations_agent_poste": 1,
+        "affectations_plan_poste": 0,
+        "equipe_poste_jours_feries": 0,
         "users": 1,
     }
     assert (
@@ -561,6 +570,8 @@ async def test_deletion_guard_and_detach_links_across_all_entities(
     assert detach_team.json()["detached"] == {
         "equipe_postes": 1,
         "affectations_agent_poste": 1,
+        "affectations_plan_poste": 0,
+        "equipe_poste_jours_feries": 0,
         "users": 1,
     }
     assert (
@@ -619,6 +630,8 @@ async def test_deletion_guard_and_detach_links_across_all_entities(
     assert detach_poste.status_code == 200
     assert detach_poste.json()["detached"] == {
         "affectations_agent_poste": 0,
+        "affectations_plan_poste": 0,
+        "equipe_poste_jours_feries": 0,
         "equipe_postes": 1,
     }
     assert (
@@ -677,3 +690,157 @@ def test_assert_service_access_and_acces_planning_all_roles() -> None:
         assert_service_access(unassigned, 1)
     assert exc_unassigned.value.status_code == 403
     assert exc_unassigned.value.code == "SERVICE_ACCESS_DENIED"
+
+
+async def test_equipe_poste_ordre_and_agent_affectation_update_history(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+) -> None:
+    service = (
+        await api_client.post(
+            "/api/v1/admin/services",
+            headers=admin_auth_headers,
+            json={"code": "S_ORD", "nom": "Service Ordre"},
+        )
+    ).json()
+    dept = (
+        await api_client.post(
+            "/api/v1/admin/departements",
+            headers=admin_auth_headers,
+            json={"code": "D_ORD", "nom": "Dept Ordre", "service_id": service["id"]},
+        )
+    ).json()
+    team = (
+        await api_client.post(
+            "/api/v1/admin/equipes",
+            headers=admin_auth_headers,
+            json={"code": "EQ_ORD", "nom": "Équipe Ordre", "departement_id": dept["id"]},
+        )
+    ).json()
+    p1 = (
+        await api_client.post(
+            "/api/v1/admin/postes",
+            headers=admin_auth_headers,
+            json={"code": "PA", "nom": "Alpha"},
+        )
+    ).json()
+    p2 = (
+        await api_client.post(
+            "/api/v1/admin/postes",
+            headers=admin_auth_headers,
+            json={"code": "PB", "nom": "Beta"},
+        )
+    ).json()
+
+    await api_client.post(
+        f"/api/v1/admin/equipes/{team['id']}/postes",
+        headers=admin_auth_headers,
+        json={"poste_id": p1["id"], "ordre": 20},
+    )
+    await api_client.post(
+        f"/api/v1/admin/equipes/{team['id']}/postes",
+        headers=admin_auth_headers,
+        json={"poste_id": p2["id"], "ordre": 5},
+    )
+
+    comp1 = (
+        await api_client.get(
+            f"/api/v1/admin/equipes/{team['id']}/composition",
+            headers=admin_auth_headers,
+        )
+    ).json()
+    assert [p["code"] for p in comp1["postes"]] == ["PB", "PA"]
+
+    # PUT /{team_id}/postes/{poste_id} pour réordonner p1 avant p2
+    upd_ordre = await api_client.put(
+        f"/api/v1/admin/equipes/{team['id']}/postes/{p1['id']}",
+        headers=admin_auth_headers,
+        json={"ordre": 1},
+    )
+    assert upd_ordre.status_code == 200
+    assert upd_ordre.json()["ordre"] == 1
+
+    comp2 = (
+        await api_client.get(
+            f"/api/v1/admin/equipes/{team['id']}/composition",
+            headers=admin_auth_headers,
+        )
+    ).json()
+    assert [p["code"] for p in comp2["postes"]] == ["PA", "PB"]
+
+    # Agent avec une affectation active + une autre passée (historique) via PUT clôture
+    ag = (
+        await api_client.post(
+            "/api/v1/admin/agents",
+            headers=admin_auth_headers,
+            json={"matricule": "HIST1", "nom": "Histo", "prenom": "Agent"},
+        )
+    ).json()
+
+    today = date.today()
+    aff1 = (
+        await api_client.post(
+            f"/api/v1/admin/equipes/{team['id']}/postes/{p1['id']}/agents",
+            headers=admin_auth_headers,
+            json={
+                "user_id": ag["id"],
+                "date_debut": (today - timedelta(days=30)).isoformat(),
+                "date_fin": None,
+            },
+        )
+    ).json()
+    assert aff1["active"] is True
+
+    # Rejet date_debut=None -> 422
+    null_debut = await api_client.put(
+        f"/api/v1/admin/equipes/{team['id']}/affectations/{aff1['affectation_id']}",
+        headers=admin_auth_headers,
+        json={"date_debut": None},
+    )
+    assert null_debut.status_code == 422
+
+    # Clôture dans le passé via PUT -> bascule dans agents_historique
+    close_resp = await api_client.put(
+        f"/api/v1/admin/equipes/{team['id']}/affectations/{aff1['affectation_id']}",
+        headers=admin_auth_headers,
+        json={"date_fin": (today - timedelta(days=1)).isoformat()},
+    )
+    assert close_resp.status_code == 200
+    assert close_resp.json()["active"] is False
+
+    # Nouvelle affectation active sur p2
+    aff2 = (
+        await api_client.post(
+            f"/api/v1/admin/equipes/{team['id']}/postes/{p2['id']}/agents",
+            headers=admin_auth_headers,
+            json={
+                "user_id": ag["id"],
+                "date_debut": today.isoformat(),
+                "date_fin": None,
+            },
+        )
+    ).json()
+    assert aff2["active"] is True
+
+    # Tentative de modifier aff1 pour chevaucher aff2 -> 409 CONFLICT_OVERLAP
+    overlap_upd = await api_client.put(
+        f"/api/v1/admin/equipes/{team['id']}/affectations/{aff1['affectation_id']}",
+        headers=admin_auth_headers,
+        json={"date_fin": (today + timedelta(days=5)).isoformat()},
+    )
+    assert overlap_upd.status_code == 409
+    assert overlap_upd.json()["code"] == "CONFLICT_OVERLAP"
+
+    comp3 = (
+        await api_client.get(
+            f"/api/v1/admin/equipes/{team['id']}/composition",
+            headers=admin_auth_headers,
+        )
+    ).json()
+    poste_a = next(p for p in comp3["postes"] if p["code"] == "PA")
+    poste_b = next(p for p in comp3["postes"] if p["code"] == "PB")
+    assert poste_a["agents"] == []
+    assert len(poste_a["agents_historique"]) == 1
+    assert poste_a["agents_historique"][0]["affectation_id"] == aff1["affectation_id"]
+    assert len(poste_b["agents"]) == 1
+    assert poste_b["agents"][0]["affectation_id"] == aff2["affectation_id"]

@@ -8,6 +8,7 @@ from app.core.database import get_db
 from app.core.deps import require_admin
 from app.core.exceptions import AppError
 from app.models.departement import Departement
+from app.models.jour_ferie import JourFerie
 from app.models.plan_roulement import PlanRoulement
 from app.models.plan_roulement_journalier import PlanRoulementJournalier
 from app.models.service import Service
@@ -219,6 +220,27 @@ async def delete_service(
         ).all()
     ]
 
+    jf_count = int(
+        (
+            await db.execute(
+                select(func.count(JourFerie.id)).where(
+                    JourFerie.service_id == service_id
+                )
+            )
+        ).scalar_one()
+    )
+    jf_rows = [
+        (row.id, f"{row.date.isoformat()} — {row.nom}")
+        for row in (
+            await db.execute(
+                select(JourFerie.id, JourFerie.date, JourFerie.nom)
+                .where(JourFerie.service_id == service_id)
+                .order_by(JourFerie.date, JourFerie.nom, JourFerie.id)
+                .limit(10)
+            )
+        ).all()
+    ]
+
     raise_conflict_in_use(
         entity="service",
         entity_id=service_id,
@@ -233,6 +255,7 @@ async def delete_service(
             build_link_group(
                 "plans_roulement", "Plans de roulement", pr_rows, pr_count
             ),
+            build_link_group("jours_feries", "Jours fériés", jf_rows, jf_count),
         ],
         detail="Impossible de supprimer ce service car il est référencé par d'autres enregistrements",
     )
@@ -290,6 +313,11 @@ async def detach_service_links(
         .where(PlanRoulement.service_id == service_id)
         .values(service_id=payload.target_service_id)
     )
+    jf_res = await db.execute(
+        update(JourFerie)
+        .where(JourFerie.service_id == service_id)
+        .values(service_id=payload.target_service_id)
+    )
 
     try:
         await db.commit()
@@ -308,5 +336,6 @@ async def detach_service_links(
             "users": int(user_res.rowcount or 0),
             "plans_journalier": int(pj_res.rowcount or 0),
             "plans_roulement": int(pr_res.rowcount or 0),
+            "jours_feries": int(jf_res.rowcount or 0),
         }
     }

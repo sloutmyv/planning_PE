@@ -188,18 +188,18 @@ async def test_departements_crud_filters_and_constraints(
         )
     ).json()
 
-    # Couleur hex invalide -> 422
-    bad_color = await api_client.post(
+    # ordre négatif -> 422
+    bad_ordre = await api_client.post(
         "/api/v1/admin/departements",
         headers=admin_auth_headers,
         json={
             "code": "EXP",
             "nom": "Exploitation",
             "service_id": service1["id"],
-            "couleur": "red",
+            "ordre": -1,
         },
     )
-    assert bad_color.status_code == 422
+    assert bad_ordre.status_code == 422
 
     # service_id inexistant -> 404
     bad_service = await api_client.post(
@@ -218,15 +218,16 @@ async def test_departements_crud_filters_and_constraints(
             "code": "EXP",
             "nom": "Exploitation Un",
             "service_id": service1["id"],
-            "couleur": "#2563eb",
+            "ordre": 20,
         },
     )
     assert d1_resp.status_code == 201
     d1 = d1_resp.json()
     assert d1["service_nom"] == "Service Un"
-    assert d1["couleur"] == "#2563EB"
+    assert d1["ordre"] == 20
+    assert "couleur" not in d1
 
-    # Même code sur un autre service -> 201
+    # Même code sur un autre service -> 201 (ordre par défaut = 10)
     d2_resp = await api_client.post(
         "/api/v1/admin/departements",
         headers=admin_auth_headers,
@@ -240,6 +241,15 @@ async def test_departements_crud_filters_and_constraints(
     assert d2_resp.status_code == 201
     d2 = d2_resp.json()
     assert d2["service_nom"] == "Service Deux"
+    assert d2["ordre"] == 10
+
+    # Tri par ordre ASC puis nom ASC
+    list_ordered = await api_client.get(
+        "/api/v1/admin/departements",
+        headers=admin_auth_headers,
+    )
+    assert list_ordered.status_code == 200
+    assert [item["id"] for item in list_ordered.json()["items"]] == [d2["id"], d1["id"]]
 
     # Même code sur le même service -> 409 CONFLICT_DUPLICATE
     dup_resp = await api_client.post(
@@ -272,17 +282,30 @@ async def test_departements_crud_filters_and_constraints(
     assert open_only.json()["total"] == 1
     assert open_only.json()["items"][0]["id"] == d1["id"]
 
-    # Update dept 1
+    # Update dept 1 + rejet ordre=None -> 422
+    null_ordre = await api_client.put(
+        f"/api/v1/admin/departements/{d1['id']}",
+        headers=admin_auth_headers,
+        json={"ordre": None},
+    )
+    assert null_ordre.status_code == 422
+
     upd_resp = await api_client.put(
         f"/api/v1/admin/departements/{d1['id']}",
         headers=admin_auth_headers,
-        json={"nom": "Exploitation Modifiée", "service_id": service2["id"], "code": "EXP2"},
+        json={
+            "nom": "Exploitation Modifiée",
+            "service_id": service2["id"],
+            "code": "EXP2",
+            "ordre": 1,
+        },
     )
     assert upd_resp.status_code == 200
     upd = upd_resp.json()
     assert upd["nom"] == "Exploitation Modifiée"
     assert upd["service_nom"] == "Service Deux"
     assert upd["code"] == "EXP2"
+    assert upd["ordre"] == 1
 
     # Suppression d'un service avec département rattaché -> 409 CONFLICT_IN_USE
     del_service_in_use = await api_client.delete(

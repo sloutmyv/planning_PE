@@ -17,6 +17,7 @@ import Pagination from "../../components/admin/Pagination";
 import {
   createPlanRoulement,
   deletePlanRoulement,
+  detachPlanRoulementLinks,
   extractDeletionBlockContext,
   listPlansJournalier,
   listPlansRoulement,
@@ -204,7 +205,7 @@ export default function PlansRoulementPage() {
 
     void loadPrerequisites();
 
-    return () => {
+  return () => {
       active = false;
     };
   }, []);
@@ -289,7 +290,7 @@ export default function PlansRoulementPage() {
 
     void loadEligiblePlans();
 
-    return () => {
+  return () => {
       active = false;
     };
   }, [isModalOpen, form.service_id]);
@@ -527,6 +528,38 @@ export default function PlansRoulementPage() {
         setBlockedContext(ctx);
       }
       setDeleteError(getErrorMessage(err, "Impossible de supprimer ce plan roulement."));
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  const handleDetachAndDelete = async (_targetId: number | null) => {
+    if (!deletingPlan) {
+      return;
+    }
+    setIsDeleting(true);
+    setDeleteError(null);
+    try {
+      await detachPlanRoulementLinks(deletingPlan.id);
+      await deletePlanRoulement(deletingPlan.id);
+      setDeletingPlan(null);
+      setBlockedContext(null);
+      if (plans.length === 1 && page > 1) {
+        setPage(page - 1);
+      } else {
+        await fetchPlans();
+      }
+    } catch (err) {
+      const ctx = extractDeletionBlockContext(err);
+      if (ctx) {
+        setBlockedContext(ctx);
+      }
+      setDeleteError(
+        getErrorMessage(
+          err,
+          "Impossible de détacher les liens et supprimer ce plan roulement.",
+        ),
+      );
     } finally {
       setIsDeleting(false);
     }
@@ -987,7 +1020,7 @@ export default function PlansRoulementPage() {
                             dayEntry && dayEntry.plan_journalier_id !== null
                               ? String(dayEntry.plan_journalier_id)
                               : "";
-                          return (
+  return (
                             <td key={jour} className="px-1 py-1.5 min-w-[115px]">
                               <select
                                 aria-label={`Semaine ${week.semaine} - ${label}`}
@@ -1079,7 +1112,7 @@ export default function PlansRoulementPage() {
                             : undefined;
 
                         if (!selectedPlan) {
-                          return (
+  return (
                             <td key={jour} className="px-1 py-1.5 text-center">
                               <span className="inline-flex w-full flex-col items-center justify-center rounded border border-slate-200 bg-slate-50 px-1.5 py-1 text-[11px] text-slate-400">
                                 Repos
@@ -1093,7 +1126,7 @@ export default function PlansRoulementPage() {
                         const start = formatTime(selectedPlan.heure_debut);
                         const end = formatTime(selectedPlan.heure_fin);
 
-                        return (
+  return (
                           <td key={jour} className="px-1 py-1.5 text-center">
                             <span
                               className="inline-flex w-full flex-col items-center justify-center rounded px-1.5 py-1 text-[11px] leading-tight shadow-sm"
@@ -1151,8 +1184,10 @@ export default function PlansRoulementPage() {
         isLoading={isDeleting}
         error={deleteError}
         blockedContext={blockedContext}
+        allowDetachWithoutTarget
         onConfirm={handleConfirmDelete}
         onCancel={closeDeleteDialog}
+        onDetachAndDelete={handleDetachAndDelete}
       />
     </div>
   );

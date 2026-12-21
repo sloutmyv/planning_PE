@@ -260,7 +260,7 @@ describe("Planning PE — Services, Départements et Parcours de démarrage", ()
       nom: "Production",
       service_id: 2,
       service_nom: "Centrale Koumac",
-      couleur: "#2563EB",
+      ordre: 10,
       date_cloture: null,
       created_at: "2026-01-02T00:00:00Z",
       updated_at: "2026-01-02T00:00:00Z",
@@ -326,14 +326,16 @@ describe("Planning PE — Services, Départements et Parcours de démarrage", ()
     await user.click(screen.getByRole("button", { name: /Nouveau département/i }));
 
     const dialog = await screen.findByRole("dialog", { name: /Nouveau département/i });
+    expect(within(dialog).queryByLabelText(/^Couleur$/i)).not.toBeInTheDocument();
+    expect(within(dialog).getByLabelText(/Ordre/i)).toHaveValue(10);
     await user.type(within(dialog).getByLabelText(/Code/i), "PROD");
     await user.type(within(dialog).getByLabelText(/Nom/i), "Production");
     await user.selectOptions(within(dialog).getByLabelText(/^Service/i), "2");
-    await user.type(within(dialog).getByLabelText(/^Couleur$/i), "#2563EB");
     await user.click(within(dialog).getByRole("button", { name: "Créer" }));
 
     expect(await screen.findByText("Production")).toBeInTheDocument();
-    expect(screen.getByText("#2563EB")).toBeInTheDocument();
+    expect(screen.getByText("10")).toBeInTheDocument();
+    expect(screen.queryByRole("columnheader", { name: "Couleur" })).not.toBeInTheDocument();
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
@@ -345,7 +347,7 @@ describe("Planning PE — Services, Départements et Parcours de démarrage", ()
             code: "PROD",
             nom: "Production",
             service_id: 2,
-            couleur: "#2563EB",
+            ordre: 10,
             date_cloture: null,
           }),
         }),

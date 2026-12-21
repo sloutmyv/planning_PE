@@ -3,7 +3,7 @@ from datetime import date, datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.schemas.common import normalize_optional_str, validate_optional_hex_color
+from app.schemas.common import normalize_optional_str
 
 
 def _validate_non_empty_str(value: str, field_label: str) -> str:
@@ -19,7 +19,6 @@ class PosteBase(BaseModel):
     code: str = Field(..., max_length=20)
     nom: str = Field(..., max_length=100)
     description: str | None = None
-    couleur: str | None = None
     date_cloture: date | None = None
 
     @field_validator("code", mode="before")
@@ -37,11 +36,6 @@ class PosteBase(BaseModel):
     def validate_description(cls, value: str | None) -> str | None:
         return normalize_optional_str(value)
 
-    @field_validator("couleur", mode="before")
-    @classmethod
-    def validate_couleur(cls, value: str | None) -> str | None:
-        return validate_optional_hex_color(value)
-
 
 class PosteCreate(PosteBase):
     pass
@@ -51,7 +45,6 @@ class PosteUpdate(BaseModel):
     code: str | None = Field(default=None, max_length=20)
     nom: str | None = Field(default=None, max_length=100)
     description: str | None = None
-    couleur: str | None = None
     date_cloture: date | None = None
 
     @field_validator("code", mode="before")
@@ -73,11 +66,6 @@ class PosteUpdate(BaseModel):
     def validate_description(cls, value: str | None) -> str | None:
         return normalize_optional_str(value)
 
-    @field_validator("couleur", mode="before")
-    @classmethod
-    def validate_couleur(cls, value: str | None) -> str | None:
-        return validate_optional_hex_color(value)
-
     @model_validator(mode="after")
     def reject_null_required_fields(self) -> "PosteUpdate":
         for field_name in ("code", "nom"):
@@ -93,7 +81,6 @@ class PosteOut(BaseModel):
     code: str
     nom: str
     description: str | None = None
-    couleur: str | None = None
     date_cloture: date | None = None
     created_at: datetime
     updated_at: datetime
