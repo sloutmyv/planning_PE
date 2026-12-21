@@ -20,6 +20,7 @@ RUN pip install --no-cache-dir --upgrade pip && \
 COPY backend/alembic.ini ./
 COPY backend/alembic ./alembic
 COPY backend/app ./app
+RUN pip install --no-cache-dir --no-deps .
 COPY backend/tests ./tests
 COPY --from=frontend /frontend/dist ./static
 

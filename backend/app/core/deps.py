@@ -1,0 +1,48 @@
+"""Dépendances FastAPI d'authentification et d'autorisation."""
+from datetime import date
+
+import redis.asyncio as redis
+from fastapi import Depends
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.database import get_db
+from app.core.exceptions import AppError
+from app.core.redis import get_redis, is_token_blacklisted
+from app.core.security import decode_token
+from app.models.user import User
+
+bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def is_user_allowed(user: User | None) -> bool:
+    """Vérifie qu'un utilisateur existe, est actif et n'est pas parti."""
+    if user is None or not user.is_active:
+        return False
+    return user.date_depart is None or user.date_depart > date.today()
+
+
+async def get_current_user(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: AsyncSession = Depends(get_db),
+    redis_client: redis.Redis = Depends(get_redis),
+) -> User:
+    """Résout et valide l'utilisateur authentifié depuis le Bearer JWT."""
+    if credentials is None or not credentials.credentials:
+        raise AppError(401, "Authentification requise", "AUTH_REQUIRED")
+
+    payload = decode_token(credentials.credentials, expected_type="access")
+    if await is_token_blacklisted(redis_client, payload["jti"]):
+        raise AppError(401, "Token révoqué", "AUTH_TOKEN_REVOKED")
+
+    try:
+        user_id = int(payload["sub"])
+    except (ValueError, TypeError) as exc:
+        raise AppError(401, "Token invalide", "AUTH_TOKEN_INVALID") from exc
+
+    user = await db.get(User, user_id)
+    if not is_user_allowed(user):
+        raise AppError(401, "Utilisateur inactif ou inexistant", "AUTH_INVALID")
+
+    assert user is not None
+    return user

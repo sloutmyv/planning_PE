@@ -15,6 +15,29 @@ class Settings(BaseSettings):
     DB_POOL_RECYCLE: int = 3600
     CORS_ORIGINS: list[str] = ["http://localhost:5173", "http://localhost:8080"]
 
+    SECRET_KEY: str = "dev-secret-key-change-in-production-min-32-chars"
+    JWT_ALGORITHM: str = "HS256"
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
+    REFRESH_TOKEN_EXPIRE_DAYS: int = 7
+    REFRESH_TOKEN_REMEMBER_ME_DAYS: int = 30
+    COOKIE_SECURE: bool | None = None
+
+    LDAP_SERVER: str = ""
+    LDAP_BASE_DN: str = ""
+    LDAP_BIND_DN: str = ""
+    LDAP_BIND_PASSWORD: str = ""
+    LDAP_USER_ATTR: str = "sAMAccountName"
+    LDAP_USE_SSL: bool = True
+    LDAP_VERIFY_TLS: bool = True
+    LDAP_TIMEOUT: int = 10
+
+    @property
+    def cookie_secure(self) -> bool:
+        """Retourne True si les cookies doivent être marqués Secure."""
+        if self.COOKIE_SECURE is not None:
+            return self.COOKIE_SECURE
+        return self.APP_ENV == "production"
+
     @property
     def async_database_url(self) -> str:
         """Normalise l'URL PostgreSQL vers le driver asyncpg."""

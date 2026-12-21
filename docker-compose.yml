@@ -9,6 +9,11 @@ services:
       - APP_ENV=development
       - DATABASE_URL=postgresql+asyncpg://planning:${DB_PASSWORD:-planning}@db:5432/planning_pe
       - REDIS_URL=redis://redis:6379/0
+      - SECRET_KEY=${SECRET_KEY:-dev-secret-key-change-in-production-min-32-chars}
+      - LDAP_SERVER=${LDAP_SERVER:-}
+      - LDAP_BASE_DN=${LDAP_BASE_DN:-}
+      - LDAP_BIND_DN=${LDAP_BIND_DN:-}
+      - LDAP_BIND_PASSWORD=${LDAP_BIND_PASSWORD:-}
     depends_on:
       db:
         condition: service_healthy
