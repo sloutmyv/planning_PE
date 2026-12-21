@@ -1,5 +1,6 @@
 """Schémas Pydantic de l'API."""
 from app.schemas.admin import AdminDashboardCounts, AdminDashboardOut
+from app.schemas.agent import AgentBase, AgentCreate, AgentOut, AgentUpdate
 from app.schemas.auth import LoginRequest, TokenResponse, UserAuthOut
 from app.schemas.common import (
     HEX_COLOR_RE,
@@ -28,6 +29,10 @@ from app.schemas.team import (
 __all__ = [
     "AdminDashboardCounts",
     "AdminDashboardOut",
+    "AgentBase",
+    "AgentCreate",
+    "AgentOut",
+    "AgentUpdate",
     "DepartementBase",
     "DepartementCreate",
     "DepartementOut",

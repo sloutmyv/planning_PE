@@ -34,7 +34,7 @@ const ADMIN_NAV_ITEMS: NavItem[] = [
   { label: "Départements", to: "/admin/departements", icon: Layers },
   { label: "Équipes", to: "/admin/equipes", icon: Users },
   { label: "Postes", to: "/admin/postes", icon: ClipboardList },
-  { label: "Agents", icon: UserCheck, disabled: true },
+  { label: "Agents", to: "/admin/agents", icon: UserCheck },
   { label: "Types horaire", icon: Clock, disabled: true },
   { label: "Plans journalier", icon: CalendarDays, disabled: true },
   { label: "Plans roulement", icon: Repeat, disabled: true },
