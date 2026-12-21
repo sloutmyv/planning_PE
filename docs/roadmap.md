@@ -479,7 +479,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | Phase | Bloc | Statut | Date début | Date fin | Commit |
 |-------|------|--------|------------|----------|--------|
 | 0 | 0.1 Hello World | Validé | 2026-12-21 | 2026-12-21 | c8770e6 |
-| 1 | 1.1 Modèles DB | Validé | 2026-12-21 | 2026-12-21 | — |
+| 1 | 1.1 Modèles DB | Validé | 2026-12-21 | 2026-12-21 | 1c6cc88 |
 | 1 | 1.2 Auth | À faire | — | — | — |
 | 1 | 1.3 Interface admin | À faire | — | — | — |
 | 2 | 2.1 Sites/Dept | À faire | — | — | — |
