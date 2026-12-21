@@ -1,19 +1,126 @@
-import { useEffect, useState } from "react";
+import type { ReactNode } from "react";
+import {
+  BrowserRouter,
+  Link,
+  Navigate,
+  Route,
+  Routes,
+  useLocation,
+} from "react-router-dom";
+import { Loader2 } from "lucide-react";
+import { AuthProvider, useAuth } from "./context/AuthContext";
+import AdminLayout from "./components/AdminLayout";
+import AdminDashboardPage from "./pages/admin/AdminDashboardPage";
+import ForbiddenPage from "./pages/ForbiddenPage";
+import LoginPage from "./pages/LoginPage";
+import PlanningPlaceholderPage from "./pages/PlanningPlaceholderPage";
+
+function LoadingScreen() {
+  return (
+    <div
+      className="min-h-screen bg-slate-50 flex items-center justify-center"
+      role="status"
+      aria-label="Chargement de la session"
+    >
+      <Loader2 className="h-6 w-6 animate-spin text-slate-600" aria-hidden="true" />
+    </div>
+  );
+}
+
+function RequireAuth({ children }: { children: ReactNode }) {
+  const { user, isLoading } = useAuth();
+  const location = useLocation();
+
+  if (isLoading) {
+    return <LoadingScreen />;
+  }
+
+  if (!user) {
+    return <Navigate to="/login" state={{ from: location }} replace />;
+  }
+
+  return <>{children}</>;
+}
+
+function RequireAdmin({ children }: { children: ReactNode }) {
+  const { user, isLoading } = useAuth();
+  const location = useLocation();
+
+  if (isLoading) {
+    return <LoadingScreen />;
+  }
+
+  if (!user) {
+    return <Navigate to="/login" state={{ from: location }} replace />;
+  }
+
+  if (user.role !== "admin") {
+    return <ForbiddenPage />;
+  }
+
+  return <>{children}</>;
+}
+
+function NotFoundPage() {
+  return (
+    <main className="min-h-screen bg-slate-50 flex items-center justify-center px-4 py-12">
+      <div className="max-w-md w-full rounded-xl border border-slate-200 bg-white p-8 text-center shadow-sm">
+        <p className="text-sm font-semibold text-slate-500">Erreur 404</p>
+        <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900">
+          Page introuvable
+        </h1>
+        <p className="mt-2 text-sm text-slate-600">
+          La page que vous recherchez n&apos;existe pas ou a été déplacée.
+        </p>
+        <div className="mt-6">
+          <Link
+            to="/planning"
+            className="inline-flex items-center justify-center rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:ring-offset-2 transition-colors"
+          >
+            Retour au planning
+          </Link>
+        </div>
+      </div>
+    </main>
+  );
+}
+
+export function AppRoutes() {
+  return (
+    <Routes>
+      <Route path="/" element={<Navigate to="/planning" replace />} />
+      <Route path="/login" element={<LoginPage />} />
+      <Route path="/403" element={<ForbiddenPage />} />
+      <Route
+        path="/planning"
+        element={
+          <RequireAuth>
+            <PlanningPlaceholderPage />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/admin"
+        element={
+          <RequireAdmin>
+            <AdminLayout />
+          </RequireAdmin>
+        }
+      >
+        <Route index element={<AdminDashboardPage />} />
+        <Route path="*" element={<Navigate to="/admin" replace />} />
+      </Route>
+      <Route path="*" element={<NotFoundPage />} />
+    </Routes>
+  );
+}
 
 export default function App() {
-  const [message, setMessage] = useState("Hello World");
-
-  useEffect(() => {
-    fetch(new URL("./api/v1/hello", window.location.href))
-      .then((r) => r.json())
-      .then((d) => setMessage(d.message))
-      .catch(() => undefined);
-  }, []);
-
   return (
-    <main style={{ fontFamily: "system-ui, sans-serif", padding: "4rem", textAlign: "center" }}>
-      <h1>{message}</h1>
-      <p>Planning PE — Bloc 0.1</p>
-    </main>
+    <BrowserRouter>
+      <AuthProvider>
+        <AppRoutes />
+      </AuthProvider>
+    </BrowserRouter>
   );
 }

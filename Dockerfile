@@ -6,6 +6,10 @@ RUN npm install --no-audit --no-fund
 COPY frontend/ ./
 RUN npm run build
 
+# Stage 1b — optional frontend tests (docker build --target frontend-test .)
+FROM frontend AS frontend-test
+RUN npm test
+
 # Stage 2 — runtime backend + static
 FROM python:3.12-slim AS runtime
 WORKDIR /app

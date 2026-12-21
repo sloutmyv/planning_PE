@@ -10,7 +10,7 @@ from app.core.database import get_db
 from app.core.exceptions import AppError
 from app.core.redis import get_redis, is_token_blacklisted
 from app.core.security import decode_token
-from app.models.user import User
+from app.models.user import User, UserRole
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -46,3 +46,10 @@ async def get_current_user(
 
     assert user is not None
     return user
+
+
+async def require_admin(current_user: User = Depends(get_current_user)) -> User:
+    """Vérifie que l'utilisateur authentifié possède le rôle administrateur."""
+    if current_user.role != UserRole.admin:
+        raise AppError(403, "Accès réservé aux administrateurs", "ADMIN_REQUIRED")
+    return current_user

@@ -96,11 +96,11 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Objectif** : Interface admin accessible par user avec droits admin.
 
 **Livrables** :
-- [ ] Middleware vérification rôle admin
-- [ ] Layout admin (sidebar/topbar distinct)
-- [ ] Page dashboard admin (placeholder)
-- [ ] Protection routes /admin/* (403 si non admin)
-- [ ] Compte admin initial créable via CLI
+- [x] Middleware vérification rôle admin
+- [x] Layout admin (sidebar/topbar distinct)
+- [x] Page dashboard admin (placeholder)
+- [x] Protection routes /admin/* (403 si non admin)
+- [x] Compte admin initial créable via CLI
 
 **Critères d'acceptation** :
 - User non admin ne peut pas accéder /admin (403)
@@ -481,7 +481,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 0 | 0.1 Hello World | Validé | 2026-12-21 | 2026-12-21 | c8770e6 |
 | 1 | 1.1 Modèles DB | Validé | 2026-12-21 | 2026-12-21 | 1c6cc88 |
 | 1 | 1.2 Auth | Validé | 2026-12-21 | 2026-12-21 | 5945493 |
-| 1 | 1.3 Interface admin | À faire | — | — | — |
+| 1 | 1.3 Interface admin | Validé | 2026-12-21 | 2026-12-21 | — |
 | 2 | 2.1 Sites/Dept | À faire | — | — | — |
 | 2 | 2.2 Équipes/Postes | À faire | — | — | — |
 | 2 | 2.3 Agents | À faire | — | — | — |

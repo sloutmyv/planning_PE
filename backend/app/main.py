@@ -11,6 +11,8 @@ from sqlalchemy import text
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
 from app.core.exceptions import AppError
+from app.core.middleware import AdminGuardMiddleware
+from app.routers.admin import router as admin_router
 from app.routers.auth import router as auth_router
 
 APP_VERSION = "0.1.0"
@@ -18,6 +20,9 @@ STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
 app = FastAPI(title="Planning PE", version=APP_VERSION)
 
+# AdminGuardMiddleware ajouté avant CORSMiddleware afin que CORS reste externe
+# et pose ses headers même sur les réponses 401/403 du guard.
+app.add_middleware(AdminGuardMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
@@ -41,6 +46,7 @@ async def app_error_handler(_request: Request, exc: AppError) -> JSONResponse:
 
 
 app.include_router(auth_router, prefix="/api/v1/auth")
+app.include_router(admin_router, prefix="/api/v1/admin")
 
 
 @app.get("/api/v1/health")
