@@ -195,8 +195,9 @@ Fiche Agent simplifiée (sans les sections 3 & 4 dédiées aux anciens droits/te
 [Admin] → [Roulements journaliers] (/admin/plans-journalier)
   → Route technique conservée : /admin/plans-journalier (intitulé affiché : "Roulements journaliers")
   → Prérequis : ≥ 1 Service et ≥ 1 Type d'horaire
-  → Table : nom, description, type horaire, heure début, heure fin, service
-  → CRUD : nom, description, type (dropdown), heures (défaut 07:00-19:00), service
+  → Table : nom, description, type horaire, heure début, heure fin, service (colonne `Service` : code du service uniquement via `service_code`)
+  → CRUD : nom, description, type (dropdown restreint aux types `utilisable_dans_roulement = true`, sans case « Uniquement utilisables en roulement »), heures (défaut 07:00-19:00), service
+  → Validation backend : `422 SHIFT_TYPE_NOT_ROTATION_ELIGIBLE` si le type d'horaire n'est pas éligible roulement
 ```
 
 ### 3.5 Gestion plans roulement
@@ -221,10 +222,11 @@ Fiche Agent simplifiée (sans les sections 3 & 4 dédiées aux anciens droits/te
   → CRUD : tous champs
 
 [Admin] → [Départements]
+  → Sous-titre : « Gestion des départements rattachés aux services »
   → Prérequis : ≥ 1 Service
   → Table : code, nom, service, ordre, date_cloture (sans couleur)
-  → CRUD : code, nom, service (dropdown), ordre (10, 20, 30… ; défaut 10), date_cloture
-  → Tri planning : (ordre ASC, nom ASC, id ASC)
+  → CRUD : code, nom, service (dropdown), ordre (saisie libre, tout entier >= 0, `step=1`, défaut 10), date_cloture
+  → Tri par défaut : (service_nom ASC, ordre ASC, nom ASC, id ASC)
   → Défaut : Encadrement, Exploitation, Maintenance, Support
 ```
 
@@ -233,26 +235,31 @@ Fiche Agent simplifiée (sans les sections 3 & 4 dédiées aux anciens droits/te
 ```
 [Admin] → [Équipes] (/admin/equipes)
   → Prérequis : ≥ 1 Département
-  → Table : code, nom, description, département, couleur, ordre, date_cloture, manager, effectif_cible (colonne "Postes / Agents" retirée)
+  → Table : nom, description, département, couleur, ordre, manager, effectif_cible (colonnes `code`, `date_cloture` et filtre `include_closed` retirés ; colonne "Postes / Agents" retirée)
   → Ligne dépliable (chevron) sur chaque équipe :
       • Affiche les postes dans l'ordre (ordre ASC)
       • Leurs agents en cours (active = true)
       • Leur plan de roulement en cours (active = true)
-  → CRUD : tous champs (ordre 10, 20, 30… ; défaut 10 ; tri (ordre ASC, nom ASC, id ASC))
-  → Modale **Composition** : pour chaque poste rattaché (`EquipePoste`, ordre configurable par équipe) :
-      • Agents sur période (`affectations_agent_poste`) : section **actifs/à venir** + section **historique** (`date_fin < today`) en dessous
-      • Plans de roulement sur période (`affectations_plan_poste`) : actifs/à venir + historique, même `service_id`, anti-chevauchement par `(equipe_id, poste_id)` (sans champ `type`)
-      • Bouton **Modifier** (en remplacement de **Clôturer**) sur les affectations actives ET historiques d'agents et de plans : édition inline de `date_debut` / `date_fin` (vider `date_fin` permet de rouvrir une affectation clôturée)
-      • Badges d'état : `En cours`, `Se termine aujourd'hui`, `Jusqu'au YYYY-MM-DD`, `À venir`
-      • Jours fériés optionnels (`equipe_poste_jours_feries` → référentiel `/admin/jours-feries`), affichés au format `14 juillet` (`date_annuel`) ou `06/04/2026` (`chome_specifique`)
+  → CRUD : tous champs (unicité `(departement_id, nom)` ; ordre saisie libre, tout entier >= 0, `step=1`, défaut 10 ; tri (ordre ASC, nom ASC, id ASC))
+  → Modale **Composition** allégée :
+      • Section « Agents rattachés à l'équipe sans poste affecté » supprimée
+      • Compteurs `(N)` retirés au profit de libellés `(s)` : `Poste(s) de l'équipe`, `Agent(s)`, `Plan(s) de roulement`, `Jour(s) férié(s)`, `Historique`
+      • Accordéons dépliables par poste (repliés par défaut avec résumé ordre + nom + agent actif + plan actif + bouton `Tout déplier` / `Tout replier`)
+      • Pour chaque poste rattaché (`EquipePoste`, ordre configurable en saisie libre `step=1`, défaut `10`) :
+          - Agents sur période (`affectations_agent_poste`) : un seul agent à la fois par `(equipe_id, poste_id)` et un seul poste à la fois par agent (`409 CONFLICT_OVERLAP`) ; section **actifs/à venir** + section **historique** (`date_fin < today`) en dessous
+          - Action **`Supprimer`** (remplace `Détacher`) sur les affectations agent-poste
+          - Plans de roulement sur période (`affectations_plan_poste`) : actifs/à venir + historique, même `service_id`, anti-chevauchement par `(equipe_id, poste_id)` (sans champ `type`)
+          - Bouton **Modifier** (en remplacement de **Clôturer**) sur les affectations actives ET historiques d'agents et de plans : édition inline de `date_debut` / `date_fin` (vider `date_fin` permet de rouvrir une affectation clôturée)
+          - Badges d'état : `En cours`, `Se termine aujourd'hui`, `Jusqu'au YYYY-MM-DD`, `À venir`
+          - Jours fériés optionnels (`equipe_poste_jours_feries` → référentiel `/admin/jours-feries`), affichés au format `14 juillet` (`date_annuel`) ou `06/04/2026` (`chome_specifique`)
 ```
 
 ### 3.8 Gestion postes
 
 ```
 [Admin] → [Postes]
-  → Table : code, nom, description, date_cloture (sans couleur)
-  → CRUD : tous champs
+  → Table : nom, description (`code`, `date_cloture`, filtre `include_closed` et `couleur` retirés)
+  → CRUD : nom (unique), description
   → Note : poste indépendant, réutilisable entre équipes via `EquipePoste` ; l'ordre d'affichage est défini par équipe dans la vue Composition
 ```
 
@@ -346,7 +353,7 @@ Lorsqu'une suppression est bloquée par `409 CONFLICT_IN_USE` (`context.links`),
 
 ### 4.6 Modal
 
-- Overlay, fermeture ESC/click extérieur
+- Overlay, fermeture ESC ou clic extérieur (un cliqué-glissé démarrant à l'intérieur de la modale et se terminant sur le fond ne ferme pas la modale)
 - Tailles : sm, md, lg
 
 ## 5. Navigation
@@ -412,7 +419,8 @@ Lorsqu'une suppression est bloquée par `409 CONFLICT_IN_USE` (`context.links`),
 - Navigation clavier
 - Labels ARIA
 - Hauteur harmonisée des champs `<input>` et `<select>` : `40px` (`h-10`) en base dans `index.css`, `h-8` sur les barres inline compactes.
+- Boutons **`Modifier`** et **`Supprimer`** discrets en icônes uniquement (`h-7 w-7`, attributs `title` et `aria-label`) dans les tableaux et listes d'administration.
 
 ---
 
-*Dernière mise à jour : 2026-12-21*
+*Dernière mise à jour : 2026-12-22*

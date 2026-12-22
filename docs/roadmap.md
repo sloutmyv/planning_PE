@@ -275,6 +275,41 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 
 ---
 
+### Bloc 2.9 — Simplification Équipes/Postes, Composition allégée & anti-chevauchement poste, Roulements éligibles & UX admin
+
+**Objectif** : Retirer `code` et `date_cloture` des équipes et postes, renforcer les règles d'unicité et d'anti-chevauchement sur la composition d'équipe, restreindre les roulements journaliers aux types d'horaire éligibles et polir l'ergonomie globale des modales et tableaux admin.
+
+**Livrables** :
+- [ ] **Équipes (`Team`) et Postes (`Poste`) sans `code` ni `date_cloture`** :
+  - Retrait de `code`, `date_cloture` et des filtres `include_closed` sur modèles, schémas, endpoints et UI `Team`/`Poste`
+  - Unicité : `(departement_id, nom)` sur `teams`, `nom` unique sur `postes`
+  - `can_close=False` lors d'un `409 CONFLICT_IN_USE` sur équipe et poste (libellés de liens utilisant `nom` au lieu de `code`)
+  - Mise à jour CLI `import-postes` : déduplication par `nom` uniquement (sans `code` ni `date_cloture`)
+- [ ] **Départements & saisie d'ordre libre** :
+  - Sous-titre : « Gestion des départements rattachés aux services »
+  - Tri par défaut : `(service_nom ASC, ordre ASC, nom ASC, id ASC)`
+  - Saisie d'ordre libre (tout entier `>= 0`, `step=1`, défaut `10`) sur Départements, Équipes et Postes d'équipe
+- [ ] **Composition d'équipe & anti-chevauchement poste** :
+  - Règle métier renforcée sur `AffectationAgentPoste` : un seul agent à la fois par `(equipe_id, poste_id)` sur une période donnée (en plus d'un seul poste à la fois par agent) → `409 CONFLICT_OVERLAP`
+  - Modale `Composition` allégée : suppression de la section « Agents rattachés à l'équipe sans poste affecté », suppression des compteurs `(N)` au profit de `(s)` (`Poste(s) de l'équipe`, `Agent(s)`, `Plan(s) de roulement`, `Jour(s) férié(s)`, `Historique`), accordéons dépliables par poste (repliés par défaut avec résumé ordre + nom + agent actif + plan actif + bouton `Tout déplier` / `Tout replier`), action `Supprimer` à la place de `Détacher` sur les affectations agent-poste
+- [ ] **Roulements journaliers** :
+  - `PlanJournalierOut` expose `service_code` ; la colonne `Service` affiche uniquement le code du service
+  - Utilisation exclusive des types d'horaire avec `utilisable_dans_roulement = true` (retrait de la case « Uniquement utilisables en roulement » + validation backend `422 SHIFT_TYPE_NOT_ROTATION_ELIGIBLE`)
+- [ ] **UX globale** :
+  - Modales : un cliqué-glissé démarrant à l'intérieur et se terminant sur le fond ne ferme plus la modale
+  - Boutons `Modifier` et `Supprimer` discrets en icônes uniquement (`h-7 w-7`, `title` + `aria-label`) dans les tableaux et listes d'administration
+
+**Critères d'acceptation** :
+- `Team` et `Poste` n'exposent plus `code`, `date_cloture` ni `include_closed`, avec unicité `(departement_id, nom)` / `nom` et `can_close=false` sur `409 CONFLICT_IN_USE`
+- `import-postes` déduplique uniquement par `nom`
+- Départements affiche le sous-titre attendu et est trié par `(service_nom ASC, ordre ASC, nom ASC, id ASC)` ; `ordre` accepte tout entier `>= 0` (`step=1`, défaut `10`)
+- Affecter deux agents qui se chevauchent sur le même `(equipe_id, poste_id)` renvoie `409 CONFLICT_OVERLAP`
+- La modale `Composition` applique les accordéons repliés par défaut (`Tout déplier` / `Tout replier`), les libellés `(s)` sans compteurs `(N)`, le retrait de la section sans poste et l'action `Supprimer`
+- Les roulements journaliers affichent `service_code` et rejettent en `422 SHIFT_TYPE_NOT_ROTATION_ELIGIBLE` tout type non éligible roulement
+- Un cliqué-glissé intérieur → fond ne ferme pas les modales ; les actions `Modifier`/`Supprimer` des tableaux et listes admin sont en icônes discrètes `h-7 w-7` avec `title` et `aria-label`
+
+---
+
 ## Phase 3 — Affectations et génération (Semaines 5-6)
 
 ### Bloc 3.1 — Affectations périodiques
@@ -569,6 +604,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 2 | 2.6 Raffinements ref | Validé | 2026-12-21 | 2026-12-21 | 99c5830 |
 | 2 | 2.7 Multi-services, ordre & composition | Validé | 2026-12-21 | 2026-12-21 | 97df345 |
 | 2 | 2.8 Roulements 24h/24, JF 2 cat & UX admin | Validé | 2026-12-21 | 2026-12-21 | 14fea15 |
+| 2 | 2.9 Simplification Équipes/Postes, anti-chevauchement & UX | En cours | 2026-12-22 | — | — |
 | 3 | 3.1 Affectations | À faire | — | — | — |
 | 3 | 3.2 Génération | À faire | — | — | — |
 | 3 | 3.3 Régénération | À faire | — | — | — |
@@ -593,4 +629,4 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 
 ---
 
-*Dernière mise à jour : 2026-12-21*
+*Dernière mise à jour : 2026-12-22*

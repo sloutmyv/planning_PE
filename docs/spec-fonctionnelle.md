@@ -90,26 +90,24 @@ Table `services` (`service_id`).
 | Code | string(20) | Oui |
 | Nom | string(100) | Oui |
 | Service | FK (`service_id`) | Oui |
-| Ordre | int >= 0 (défaut `10`, pas `10, 20, 30…`) | Oui |
+| Ordre | int >= 0 (saisie libre `step=1`, défaut `10`) | Oui |
 | Date clôture | date | Non |
 
-**Défaut** : Encadrement, Exploitation, Maintenance, Support. Tri d'affichage : `(ordre ASC, nom ASC, id ASC)`. Le champ `couleur` est retiré des départements (conservé uniquement sur **Équipes** et **Types d'horaire**).
+**Défaut** : Encadrement, Exploitation, Maintenance, Support. Tri d'affichage : `(service_nom ASC, ordre ASC, nom ASC, id ASC)`. Le champ `couleur` est retiré des départements (conservé uniquement sur **Équipes** et **Types d'horaire**).
 
 ### 3.4 Équipes
 
 | Attribut | Type | Obligatoire |
 |----------|------|-------------|
-| Code | string(20) | Oui |
-| Nom | string(100) | Oui |
+| Nom | string(100), unique par département `(departement_id, nom)` | Oui |
 | Description | text | Non |
 | Département | FK | Oui |
 | Couleur | hex | Non |
-| Ordre | int >= 0 (défaut `10`, pas `10, 20, 30…`) | Oui |
-| Date clôture | date | Non |
+| Ordre | int >= 0 (saisie libre `step=1`, défaut `10`) | Oui |
 | Manager | FK User | Oui |
 | Effectif cible | int | Non |
 
-Tri d'affichage : `(ordre ASC, nom ASC, id ASC)`.
+Les champs `code` et `date_cloture` sont retirés des équipes (unicité : `(departement_id, nom)` ; pas de filtre `include_closed` ; `can_close=false` en cas de `409 CONFLICT_IN_USE`, labels de liens utilisant `nom`). Tri d'affichage : `(ordre ASC, nom ASC, id ASC)`.
 
 ### 3.5 Postes et composition d'équipe (`EquipePoste`)
 
@@ -117,12 +115,10 @@ Un poste = une fonction. Indépendant, réutilisable entre équipes.
 
 | Attribut | Type | Obligatoire |
 |----------|------|-------------|
-| Code | string(20) | Oui |
-| Nom | string(100) | Oui |
+| Nom | string(100), unique | Oui |
 | Description | text | Non |
-| Date clôture | date | Non |
 
-Le champ `couleur` est retiré des postes (conservé uniquement sur **Équipes** et **Types d'horaire**). L'ordre d'affichage d'un poste est porté par son association à une équipe (`EquipePoste.ordre`), car un même poste peut apparaître dans plusieurs équipes dans un ordre différent.
+Les champs `code`, `date_cloture` et `couleur` sont retirés des postes (unicité : `nom` unique ; pas de filtre `include_closed` ; `can_close=false` en cas de `409 CONFLICT_IN_USE`, labels de liens utilisant `nom` ; couleur conservée uniquement sur **Équipes** et **Types d'horaire**). L'ordre d'affichage d'un poste est porté par son association à une équipe (`EquipePoste.ordre`), car un même poste peut apparaître dans plusieurs équipes dans un ordre différent.
 
 Table de composition **`equipe_postes` (`EquipePoste`)** :
 
@@ -131,7 +127,7 @@ Table de composition **`equipe_postes` (`EquipePoste`)** :
 | id | int | PK |
 | equipe_id | FK (`teams.id`) | Oui |
 | poste_id | FK (`postes.id`) | Oui |
-| ordre | int >= 0 | Défaut `10` (ex. `10, 20, 30…`), tri `(ordre ASC, nom ASC, id ASC)` |
+| ordre | int >= 0 | Saisie libre `step=1`, défaut `10`, tri `(ordre ASC, nom ASC, id ASC)` |
 
 Contrainte d'unicité : `UNIQUE(equipe_id, poste_id)`. À chaque poste d'une équipe, on peut associer :
 - des **agents** sur période (`affectations_agent_poste`) avec séparation **actifs/à venir** et **historique** (`date_fin < today`) affiché en dessous (possibilité de clôturer/modifier une période sans supprimer l'historique) ;
@@ -140,7 +136,7 @@ Contrainte d'unicité : `UNIQUE(equipe_id, poste_id)`. À chaque poste d'une éq
 
 ### 3.6 Affectation agent → poste + équipe (`AffectationAgentPoste`)
 
-Table `affectations_agent_poste`. Un agent = un poste max sur période, une équipe max sur période (sans chevauchement pour un même agent). Les affectations actives/à venir (`date_fin` null ou `>= today`) sont séparées de l'**historique** (`date_fin < today`) ; il est possible de clôturer ou modifier une période sans supprimer l'historique.
+Table `affectations_agent_poste`. Un agent = un poste max sur période, une équipe max sur période (sans chevauchement pour un même agent) **et un seul agent à la fois par `(equipe_id, poste_id)` sur une période donnée** (violation → `409 CONFLICT_OVERLAP`). Les affectations actives/à venir (`date_fin` null ou `>= today`) sont séparées de l'**historique** (`date_fin < today`) ; il est possible de modifier/clôturer une période sans supprimer l'historique, ou de **Supprimer** une affectation agent-poste.
 
 | Champ | Type | Description |
 |-------|------|-------------|
@@ -208,10 +204,10 @@ Table `affectations_plan_poste`. Un seul plan valable sur une période pour un p
 | id | int | Identifiant |
 | nom | string(100) | Nom |
 | description | text | Description |
-| type_horaire_id | FK | Type horaire |
+| type_horaire_id | FK | Type horaire (`utilisable_dans_roulement = true` obligatoire ; sinon `422 SHIFT_TYPE_NOT_ROTATION_ELIGIBLE`) |
 | heure_debut | time | Début (défaut 07:00) |
 | heure_fin | time | Fin (défaut 19:00) |
-| service_id | FK | Service |
+| service_id | FK | Service (code `service_code` exposé en sortie) |
 
 **Note sur les heures** : Les heures début/fin définissent la durée théorique du roulement journalier (pour calcul heures). L'affichage planning est toujours en demi-journées fixes 07-19 / 19-07. Un roulement journalier avec heures différentes (ex: 06:00-14:00) est affiché dans la demi-journée correspondante mais sa durée réelle est utilisée pour les calculs d'heures.
 
@@ -626,9 +622,9 @@ User A demande → User B accepte → Manager valide → Effectif
 ## 18. Import JSON initial (CLI)
 
 Commandes CLI idempotentes pour l'initialisation des données :
-- `python -m app.cli import-postes <chemin|->`
+- `python -m app.cli import-postes <chemin|->` (déduplication par `nom` uniquement, sans `code` ni `date_cloture`)
 - `python -m app.cli import-agents <chemin|-> [--service-code CODE]`
 
 ---
 
-*Dernière mise à jour : 2026-12-21*
+*Dernière mise à jour : 2026-12-22*

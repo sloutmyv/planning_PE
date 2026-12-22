@@ -85,12 +85,12 @@ Service
 |--------|-------------|
 | `User` | Matricule, nom, prénom, email, statut, type_agent, `role` (`admin` / `cadre` / `manager` / `agent`), `service_id`, `departement_id`, `equipe_id`, `date_depart` (`acces_planning` exposé en propriété dérivée lecture seule) |
 | `Service` | Service organisationnel (table `services`), code, nom, fuseau horaire, adresse |
-| `Departement` | Département, `service_id`, `ordre` (`int >= 0`, défaut `10`), date_cloture (sans `couleur`) |
-| `Team` | Équipe, département, description, `couleur`, `ordre` (`int >= 0`, défaut `10`), date_cloture, manager, effectif_cible |
-| `Poste` | Poste indépendant et réutilisable entre équipes, description, date_cloture (sans `couleur` ; l'ordre est porté par `EquipePoste`) |
-| `EquipePoste` | Association réutilisable Équipe ↔ Poste (table `equipe_postes` : `id`, `equipe_id`, `poste_id`, `ordre` `int >= 0` défaut `10`, unique `(equipe_id, poste_id)`) |
+| `Departement` | Département, `service_id`, `ordre` (`int >= 0`, `step=1`, défaut `10`), date_cloture (sans `couleur` ; tri `(service_nom ASC, ordre ASC, nom ASC, id ASC)`) |
+| `Team` | Équipe, département, `nom` unique par département `(departement_id, nom)`, description, `couleur`, `ordre` (`int >= 0`, `step=1`, défaut `10`), manager, effectif_cible (sans `code` ni `date_cloture`) |
+| `Poste` | Poste indépendant et réutilisable entre équipes, `nom` unique, description (sans `code`, `date_cloture` ni `couleur` ; l'ordre est porté par `EquipePoste`) |
+| `EquipePoste` | Association réutilisable Équipe ↔ Poste (table `equipe_postes` : `id`, `equipe_id`, `poste_id`, `ordre` `int >= 0`, `step=1`, défaut `10`, unique `(equipe_id, poste_id)`) |
 | `ShiftType` | Type d'horaire (25 types : JT, JTC, AS_SITE, AS_DOM, CP, RC, FERIE, REPOS, etc.) |
-| `PlanRoulementJournalier` | Roulement journalier (nom, description, type horaire, heures début/fin, `service_id`) |
+| `PlanRoulementJournalier` | Roulement journalier (nom, description, type horaire avec `utilisable_dans_roulement = true`, heures début/fin, `service_id`) |
 | `PlanRoulement` | Cycle de roulement multi-semaines 1–52 (nom, description, temps_pause, duree_semaines, sequence multi-créneaux 24h/24 via `plan_journalier_ids`, `service_id` ; sans champ `type`) |
 | `Assignment` | Affectation user/type_horaire/date/demi_journee, statut |
 | `RCCounter` | Compteur RC par user |
@@ -103,14 +103,15 @@ Service
 
 **Couleurs et ordre d'affichage** :
 - Le champ `couleur` est conservé **uniquement** sur **`Team` (Équipes)** et **`ShiftType` (Types d'horaire)** ; il est retiré de `Departement` et `Poste`.
-- La colonne `ordre` (`int >= 0`, défaut `10`, ex. `10, 20, 30…`) pilote l'ordre d'affichage du planning sur `Departement`, `Team` et `EquipePoste` (un même poste pouvant figurer dans plusieurs équipes dans un ordre différent). Tri par `(ordre ASC, nom ASC, id ASC)`.
+- La colonne `ordre` (`int >= 0`, saisie libre `step=1`, défaut `10`, ex. `10, 20, 30…`) pilote l'ordre d'affichage du planning sur `Departement`, `Team` et `EquipePoste` (un même poste pouvant figurer dans plusieurs équipes dans un ordre différent). Tri par `(service_nom ASC, ordre ASC, nom ASC, id ASC)` pour les départements et `(ordre ASC, nom ASC, id ASC)` pour les équipes et postes d'équipe.
+- `Team` et `Poste` n'ont plus de champs `code` ni `date_cloture` (unicité : `(departement_id, nom)` sur `teams`, `nom` unique sur `postes`).
 
 ### Affectations périodiques (source unique de vérité)
 
 | Relation | Table | Description |
 |----------|-------|-------------|
 | Équipe ↔ Poste | `equipe_postes` (`EquipePoste`) | Rattachement réutilisable d'un poste à une équipe (`ordre`, `unique (equipe_id, poste_id)`) |
-| Agent → Poste + Équipe | `affectations_agent_poste` (`AffectationAgentPoste`) | Affectation agent à un poste dans une équipe sur période (sans chevauchement pour un même agent ; actifs/à venir séparés de l'historique `date_fin < today`) |
+| Agent → Poste + Équipe | `affectations_agent_poste` (`AffectationAgentPoste`) | Affectation agent à un poste dans une équipe sur période (un seul poste à la fois par agent **et** un seul agent à la fois par `(equipe_id, poste_id)` sur une période donnée → `409 CONFLICT_OVERLAP` ; actifs/à venir séparés de l'historique `date_fin < today`) |
 | PlanRoulement → Poste + Équipe | `affectations_plan_poste` (`AffectationPlanPoste`) | Affectation plan de roulement à un poste dans une équipe sur période (anti-chevauchement par `(equipe_id, poste_id)`, même `service_id`, actifs + historique) |
 | Équipe+Poste ↔ Jour férié | `equipe_poste_jours_feries` | Association optionnelle de jours fériés (`jours_feries`) à un poste d'une équipe |
 | Agent → ArrêtNavette | `AffectationAgentArret` | Affectation agent à un arrêt sur période |
@@ -118,7 +119,7 @@ Service
 
 ### Import JSON initial (CLI idempotente)
 
-- `python -m app.cli import-postes <chemin|->`
+- `python -m app.cli import-postes <chemin|->` (déduplication par `nom` uniquement, sans `code` ni `date_cloture`)
 - `python -m app.cli import-agents <chemin|-> [--service-code CODE]`
 
 **Note** : Les champs `n_chambre` et `arret_navette` sur `User` sont supprimés. La source unique de vérité est les tables d'affectation périodiques. Les vues planning affichent la chambre/navette via jointure sur la période courante.
@@ -266,4 +267,4 @@ planning_pe/
 
 ---
 
-*Dernière mise à jour : 2026-12-21*
+*Dernière mise à jour : 2026-12-22*

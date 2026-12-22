@@ -31,7 +31,7 @@ Format erreur `409 CONFLICT_IN_USE` enrichi (verrouillage strict des suppression
   "context": {
     "entity": "equipe",
     "entity_id": 5,
-    "can_close": true,
+    "can_close": false,
     "links": [
       {
         "type": "postes",
@@ -147,7 +147,6 @@ Vue département (page d'accueil).
     {
       "id": 5,
       "nom": "Équipe A",
-      "code": "EA",
       "couleur": "#3B82F6",
       "postes": [
         {
@@ -307,18 +306,18 @@ Gestion services (table `services`).
 
 Gestion départements. **Prérequis** : ≥ 1 Service.
 
-**Champs** : code, nom, service_id, `ordre` (`int >= 0`, défaut `10`), date_cloture (tri : `(ordre ASC, nom ASC, id ASC)` ; `couleur` retiré)
+**Champs** : code, nom, service_id, `ordre` (`int >= 0`, saisie libre `step=1`, défaut `10`), date_cloture (tri : `(service_nom ASC, ordre ASC, nom ASC, id ASC)` ; `couleur` retiré)
 
 ### CRUD /admin/equipes
 
 Gestion équipes. **Prérequis** : ≥ 1 Département.
 
-**Champs** : code, nom, description, departement_id, couleur, `ordre` (`int >= 0`, défaut `10`), date_cloture, manager_id, effectif_cible (tri : `(ordre ASC, nom ASC, id ASC)`)
+**Champs** : nom (unique par `(departement_id, nom)`), description, departement_id, couleur, `ordre` (`int >= 0`, saisie libre `step=1`, défaut `10`), manager_id, effectif_cible (tri : `(ordre ASC, nom ASC, id ASC)` ; `code`, `date_cloture` et filtre `include_closed` retirés)
 
 #### Composition d'équipe (`EquipePoste`, `AffectationAgentPoste`, `AffectationPlanPoste`, `equipe_poste_jours_feries`)
 
 - `GET /admin/equipes/{id}/composition` — liste enrichie des postes rattachés (`equipe_postes`, tri `(ordre ASC, nom ASC, id ASC)`) avec, pour chaque poste :
-  - `ordre` (`int >= 0`, défaut `10`)
+  - `ordre` (`int >= 0`, saisie libre `step=1`, défaut `10`)
   - `agents` — affectations actives / à venir (`date_fin` null ou `>= today`)
   - `agents_historique` — affectations passées (`date_fin < today`)
   - `plans_roulement` — affectations de plan actives / à venir (sans champ `type`)
@@ -327,9 +326,9 @@ Gestion équipes. **Prérequis** : ≥ 1 Département.
 - `POST /admin/equipes/{id}/postes` — rattacher un poste existant à l'équipe (`{"poste_id": 10, "ordre": 10}`)
 - `PUT /admin/equipes/{id}/postes/{poste_id}` — mettre à jour le lien équipe↔poste (notamment `ordre`)
 - `DELETE /admin/equipes/{id}/postes/{poste_id}` — détacher un poste de l'équipe
-- `POST /admin/equipes/{id}/postes/{poste_id}/agents` — affecter un agent à un poste de l'équipe (`user_id`, `date_debut`, `date_fin` nullable)
-- `PUT /admin/equipes/{id}/affectations/{affectation_id}` — modifier ou clôturer une période d'affectation agent↔poste sans supprimer l'historique
-- `DELETE /admin/equipes/{id}/affectations/{affectation_id}` — retirer / supprimer une affectation agent↔poste d'équipe
+- `POST /admin/equipes/{id}/postes/{poste_id}/agents` — affecter un agent à un poste de l'équipe (`user_id`, `date_debut`, `date_fin` nullable ; anti-chevauchement **par agent** ET **par `(equipe_id, poste_id)`** → `409 CONFLICT_OVERLAP`)
+- `PUT /admin/equipes/{id}/affectations/{affectation_id}` — modifier ou clôturer une période d'affectation agent↔poste sans supprimer l'historique (anti-chevauchement par agent et par `(equipe_id, poste_id)` → `409 CONFLICT_OVERLAP`)
+- `DELETE /admin/equipes/{id}/affectations/{affectation_id}` — supprimer une affectation agent↔poste d'équipe
 - `POST /admin/equipes/{id}/postes/{poste_id}/plans-roulement` — affecter un plan de roulement à un poste de l'équipe (`plan_roulement_id`, `date_debut`, `date_fin` nullable ; anti-chevauchement par `(equipe_id, poste_id)`, même `service_id`)
 - `PUT /admin/equipes/{id}/affectations-plan/{id}` — modifier ou clôturer une période d'affectation plan↔poste sans supprimer l'historique
 - `DELETE /admin/equipes/{id}/affectations-plan/{id}` — supprimer une affectation plan↔poste
@@ -340,7 +339,7 @@ Gestion équipes. **Prérequis** : ≥ 1 Département.
 
 Gestion postes (indépendants et réutilisables entre équipes).
 
-**Champs** : code, nom, description, date_cloture (`couleur` retiré ; l'ordre d'affichage est porté par `EquipePoste.ordre`)
+**Champs** : nom (unique), description (`code`, `date_cloture`, filtre `include_closed` et `couleur` retirés ; l'ordre d'affichage est porté par `EquipePoste.ordre`)
 
 ### CRUD /admin/agents
 
@@ -354,7 +353,7 @@ Gestion agents.
 
 ### Verrouillage des suppressions & détachement de liaisons
 
-Les FKs `users.service_id`, `users.departement_id` et `users.equipe_id` sont en `RESTRICT` (plus de `SET NULL` silencieux). En cas de liaison active, `DELETE` retourne `409 CONFLICT_IN_USE` enrichi (`context.entity`, `context.entity_id`, `context.can_close`, `context.links`).
+Les FKs `users.service_id`, `users.departement_id` et `users.equipe_id` sont en `RESTRICT` (plus de `SET NULL` silencieux). En cas de liaison active, `DELETE` retourne `409 CONFLICT_IN_USE` enrichi (`context.entity`, `context.entity_id`, `context.can_close`, `context.links`). Sur `equipe` et `poste`, `can_close` vaut `false` et les libellés d'éléments liés (`items[].label`) utilisent `nom` au lieu de `code`.
 
 Endpoints de détachement / réaffectation préalable :
 - `POST /admin/services/{id}/detach-links`
@@ -375,7 +374,9 @@ Gestion types horaire.
 
 Gestion des **roulements journaliers** (route technique `/api/v1/admin/plans-journalier` et UI `/admin/plans-journalier` conservées, intitulé affiché : **Roulements journaliers**). **Prérequis** : ≥ 1 Service et ≥ 1 Type d'horaire.
 
-**Champs** : nom, description, type_horaire_id, heure_debut, heure_fin, service_id
+**Champs** : nom, description, type_horaire_id (doit avoir `utilisable_dans_roulement = true`, sinon `422 SHIFT_TYPE_NOT_ROTATION_ELIGIBLE`), heure_debut, heure_fin, service_id
+
+**Propriétés lecture seule en réponse (`PlanJournalierOut`)** : `service_code` (en plus des autres informations de service)
 
 ### CRUD /admin/plans-roulement
 
@@ -635,4 +636,4 @@ Logs d'audit.
 
 ---
 
-*Dernière mise à jour : 2026-12-21*
+*Dernière mise à jour : 2026-12-22*
