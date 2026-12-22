@@ -669,7 +669,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 2 | 2.10 Mutation agent, composition 1 ligne, JF NC & libellés | Validé | 2026-12-22 | 2026-12-22 | 05385b7 |
 | 3 | 3.1 Affectations | Validé | 2026-12-22 | 2026-12-22 | da30e8f |
 | 3 | 3.2 Génération | Validé | 2026-12-22 | 2026-12-22 | 73c7b65 |
-| 3 | 3.3 Régénération | Validé | 2026-12-22 | 2026-12-22 | — |
+| 3 | 3.3 Régénération | Validé | 2026-12-22 | 2026-12-22 | 8b3fb15 |
 | 4 | 4.1 Grille | À faire | — | — | — |
 | 4 | 4.2 Modif demi-j | À faire | — | — | — |
 | 4 | 4.3 Filtres | À faire | — | — | — |
