@@ -977,3 +977,734 @@ async def test_deletion_guards_agent_and_type_horaire_with_assignment(
             headers=admin_auth_headers,
         )
     ).status_code == 204
+
+
+async def test_regenerate_preserves_past_and_manual_when_conserver_true(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+    db_session: AsyncSession,
+) -> None:
+    """Passé < date_debut intact + conserver_modifications=True préserve les modifs manuelles."""
+    env = await _seed_planning_env(db_session)
+
+    # agent1 sur p1 (ancre 2026-03-02 -> S2 du 09 au 11/03 : 09/03 NUIT, 10/03 JT, 11/03 rien)
+    # agent2 sur p2 (ancre 2026-03-09 -> S1 du 09 au 11/03 : 09/03 JT, 10/03 JT+NUIT, 11/03 REPOS = 4 créneaux)
+    db_session.add_all(
+        [
+            AffectationAgentPoste(
+                user_id=env["agent1"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date_debut=date(2026, 3, 1),
+                date_fin=None,
+            ),
+            AffectationPlanPoste(
+                plan_roulement_id=env["plan_2w"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date_debut=date(2026, 3, 2),
+                date_fin=None,
+            ),
+            AffectationAgentPoste(
+                user_id=env["agent2"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p2"].id,
+                date_debut=date(2026, 3, 1),
+                date_fin=None,
+            ),
+            AffectationPlanPoste(
+                plan_roulement_id=env["plan_2w"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p2"].id,
+                date_debut=date(2026, 3, 9),
+                date_fin=None,
+            ),
+            # Passé < 2026-03-09 (généré et manuel) -> doit rester strictement intact
+            Assignment(
+                user_id=env["agent1"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date=date(2026, 3, 2),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=env["st_jt"].id,
+                statut=AssignmentStatut.planifie,
+                is_manual=False,
+            ),
+            Assignment(
+                user_id=env["agent1"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date=date(2026, 3, 3),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=env["st_repos"].id,
+                statut=AssignmentStatut.confirme,
+                is_manual=True,
+                override_reason="Passé manuel",
+            ),
+            # Dans la période [2026-03-09, 2026-03-11] :
+            # 1. Manuel sur créneau cible (09/03 nuit) -> préservé
+            Assignment(
+                user_id=env["agent1"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date=date(2026, 3, 9),
+                demi_journee=DemiJournee.nuit,
+                type_horaire_id=env["st_repos"].id,
+                statut=AssignmentStatut.confirme,
+                is_manual=True,
+                override_reason="Congé posé",
+            ),
+            # 2. Généré sur créneau cible (10/03 jour) -> mis à jour vers st_jt
+            Assignment(
+                user_id=env["agent1"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date=date(2026, 3, 10),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=env["st_repos"].id,
+                statut=AssignmentStatut.planifie,
+                is_manual=False,
+            ),
+            # 3. Généré obsolète hors cible (10/03 nuit) -> supprimé
+            Assignment(
+                user_id=env["agent1"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date=date(2026, 3, 10),
+                demi_journee=DemiJournee.nuit,
+                type_horaire_id=env["st_nuit"].id,
+                statut=AssignmentStatut.planifie,
+                is_manual=False,
+            ),
+            # 4. Manuel obsolète hors cible (11/03 jour) -> préservé
+            Assignment(
+                user_id=env["agent1"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date=date(2026, 3, 11),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=env["st_repos"].id,
+                statut=AssignmentStatut.confirme,
+                is_manual=True,
+                override_reason="Manuel hors cible",
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    resp = await api_client.post(
+        "/api/v1/planning/regenerate",
+        headers=admin_auth_headers,
+        json={
+            "equipe_id": env["t1"].id,
+            "date_debut": "2026-03-09",
+            "date_fin": "2026-03-11",
+            "conserver_modifications": True,
+            "dry_run": False,
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["preserved"] == 2
+    assert body["to_update"] == 1
+    assert body["to_delete"] == 1
+    assert body["to_create"] == 4
+    assert body["regenerated"] == 5
+    assert body["holidays_applied"] == 0
+    assert body["conflicts"] == []
+
+    # Vérifier que les lignes du passé sont strictement intactes
+    past_rows = (
+        await db_session.execute(
+            select(Assignment)
+            .where(Assignment.date < date(2026, 3, 9))
+            .order_by(Assignment.date.asc())
+        )
+    ).scalars().all()
+    assert len(past_rows) == 2
+    assert past_rows[0].date == date(2026, 3, 2)
+    assert past_rows[0].type_horaire_id == env["st_jt"].id
+    assert past_rows[0].is_manual is False
+    assert past_rows[1].date == date(2026, 3, 3)
+    assert past_rows[1].is_manual is True
+    assert past_rows[1].override_reason == "Passé manuel"
+    assert past_rows[1].statut == AssignmentStatut.confirme
+
+    # Vérifier les lignes manuelles préservées dans la période
+    kept_target = (
+        await db_session.execute(
+            select(Assignment).where(
+                Assignment.user_id == env["agent1"].id,
+                Assignment.date == date(2026, 3, 9),
+                Assignment.demi_journee == DemiJournee.nuit,
+            )
+        )
+    ).scalar_one()
+    assert kept_target.is_manual is True
+    assert kept_target.override_reason == "Congé posé"
+    assert kept_target.type_horaire_id == env["st_repos"].id
+
+    kept_obsolete = (
+        await db_session.execute(
+            select(Assignment).where(
+                Assignment.user_id == env["agent1"].id,
+                Assignment.date == date(2026, 3, 11),
+                Assignment.demi_journee == DemiJournee.jour,
+            )
+        )
+    ).scalar_one()
+    assert kept_obsolete.is_manual is True
+    assert kept_obsolete.override_reason == "Manuel hors cible"
+
+    # Vérifier la ligne générée mise à jour
+    updated = (
+        await db_session.execute(
+            select(Assignment).where(
+                Assignment.user_id == env["agent1"].id,
+                Assignment.date == date(2026, 3, 10),
+                Assignment.demi_journee == DemiJournee.jour,
+            )
+        )
+    ).scalar_one()
+    assert updated.type_horaire_id == env["st_jt"].id
+    assert updated.plan_journalier_id == env["pj_jour"].id
+    assert updated.is_manual is False
+    assert updated.statut == AssignmentStatut.planifie
+    assert updated.updated_by is not None
+
+    # Vérifier la suppression de la ligne générée obsolète
+    deleted = (
+        await db_session.execute(
+            select(Assignment).where(
+                Assignment.user_id == env["agent1"].id,
+                Assignment.date == date(2026, 3, 10),
+                Assignment.demi_journee == DemiJournee.nuit,
+            )
+        )
+    ).scalar_one_or_none()
+    assert deleted is None
+
+
+async def test_regenerate_overwrites_and_deletes_manual_when_conserver_false(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+    db_session: AsyncSession,
+) -> None:
+    """conserver_modifications=False écrase les modifs manuelles dans les cibles et supprime celles hors cibles."""
+    env = await _seed_planning_env(db_session)
+
+    db_session.add_all(
+        [
+            AffectationAgentPoste(
+                user_id=env["agent1"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date_debut=date(2026, 3, 1),
+                date_fin=None,
+            ),
+            AffectationPlanPoste(
+                plan_roulement_id=env["plan_2w"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date_debut=date(2026, 3, 2),
+                date_fin=None,
+            ),
+            # Passé manuel (< date_debut) doit rester intact
+            Assignment(
+                user_id=env["agent1"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date=date(2026, 3, 8),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=env["st_repos"].id,
+                statut=AssignmentStatut.confirme,
+                is_manual=True,
+                override_reason="Passé intact",
+            ),
+            # Modif manuelle présente dans les cibles (09/03 nuit -> st_nuit)
+            Assignment(
+                user_id=env["agent1"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date=date(2026, 3, 9),
+                demi_journee=DemiJournee.nuit,
+                type_horaire_id=env["st_repos"].id,
+                statut=AssignmentStatut.confirme,
+                is_manual=True,
+                override_reason="À écraser",
+            ),
+            # Modif manuelle obsolète hors cibles (10/03 nuit)
+            Assignment(
+                user_id=env["agent1"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date=date(2026, 3, 10),
+                demi_journee=DemiJournee.nuit,
+                type_horaire_id=env["st_repos"].id,
+                statut=AssignmentStatut.confirme,
+                is_manual=True,
+                override_reason="À supprimer",
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    resp = await api_client.post(
+        "/api/v1/planning/regenerate",
+        headers=admin_auth_headers,
+        json={
+            "equipe_id": env["t1"].id,
+            "date_debut": "2026-03-09",
+            "date_fin": "2026-03-10",
+            "conserver_modifications": False,
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["preserved"] == 0
+    assert body["to_update"] == 1
+    assert body["to_delete"] == 1
+    assert body["to_create"] == 1
+    assert body["regenerated"] == 2
+
+    overwritten = (
+        await db_session.execute(
+            select(Assignment).where(
+                Assignment.user_id == env["agent1"].id,
+                Assignment.date == date(2026, 3, 9),
+                Assignment.demi_journee == DemiJournee.nuit,
+            )
+        )
+    ).scalar_one()
+    assert overwritten.is_manual is False
+    assert overwritten.statut == AssignmentStatut.planifie
+    assert overwritten.override_reason is None
+    assert overwritten.type_horaire_id == env["st_nuit"].id
+
+    obsolete = (
+        await db_session.execute(
+            select(Assignment).where(
+                Assignment.user_id == env["agent1"].id,
+                Assignment.date == date(2026, 3, 10),
+                Assignment.demi_journee == DemiJournee.nuit,
+            )
+        )
+    ).scalar_one_or_none()
+    assert obsolete is None
+
+    past_manual = (
+        await db_session.execute(
+            select(Assignment).where(
+                Assignment.user_id == env["agent1"].id,
+                Assignment.date == date(2026, 3, 8),
+            )
+        )
+    ).scalar_one()
+    assert past_manual.is_manual is True
+    assert past_manual.override_reason == "Passé intact"
+
+
+async def test_regenerate_dry_run_matches_real_execution_and_holidays(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+    db_session: AsyncSession,
+) -> None:
+    """dry_run=True ne modifie rien en DB et retourne les mêmes compteurs que dry_run=False."""
+    env = await _seed_planning_env(db_session)
+
+    # Ancre lundi 2026-04-06 (Lundi de Pâques) :
+    # S1: 06/04=JT (férié -> FERIE), 07/04=JT+NUIT, 08/04=REPOS
+    db_session.add_all(
+        [
+            AffectationAgentPoste(
+                user_id=env["agent1"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date_debut=date(2026, 4, 1),
+                date_fin=None,
+            ),
+            AffectationPlanPoste(
+                plan_roulement_id=env["plan_2w"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date_debut=date(2026, 4, 6),
+                date_fin=None,
+            ),
+            # 06/04 jour généré -> sera mis à jour en FERIE
+            Assignment(
+                user_id=env["agent1"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date=date(2026, 4, 6),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=env["st_jt"].id,
+                statut=AssignmentStatut.planifie,
+                is_manual=False,
+            ),
+            # 07/04 jour manuel -> préservé
+            Assignment(
+                user_id=env["agent1"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date=date(2026, 4, 7),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=env["st_repos"].id,
+                statut=AssignmentStatut.confirme,
+                is_manual=True,
+                override_reason="Modif gardée",
+            ),
+            # 08/04 nuit généré obsolète -> supprimé
+            Assignment(
+                user_id=env["agent1"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date=date(2026, 4, 8),
+                demi_journee=DemiJournee.nuit,
+                type_horaire_id=env["st_nuit"].id,
+                statut=AssignmentStatut.planifie,
+                is_manual=False,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    dry_resp = await api_client.post(
+        "/api/v1/planning/regenerate",
+        headers=admin_auth_headers,
+        json={
+            "equipe_id": env["t1"].id,
+            "date_debut": "2026-04-06",
+            "date_fin": "2026-04-08",
+            "conserver_modifications": True,
+            "jours_feries_mode": "tous",
+            "dry_run": True,
+        },
+    )
+    assert dry_resp.status_code == 200
+    dry_data = dry_resp.json()
+    assert dry_data["dry_run"] is True
+
+    # Aucune écriture DB après dry_run=True
+    rows_after_dry = (
+        await db_session.execute(select(Assignment).order_by(Assignment.date.asc()))
+    ).scalars().all()
+    assert len(rows_after_dry) == 3
+    assert rows_after_dry[0].type_horaire_id == env["st_jt"].id
+    assert rows_after_dry[1].is_manual is True
+    assert rows_after_dry[2].date == date(2026, 4, 8)
+
+    real_resp = await api_client.post(
+        "/api/v1/planning/regenerate",
+        headers=admin_auth_headers,
+        json={
+            "equipe_id": env["t1"].id,
+            "date_debut": "2026-04-06",
+            "date_fin": "2026-04-08",
+            "conserver_modifications": True,
+            "jours_feries_mode": "tous",
+            "dry_run": False,
+        },
+    )
+    assert real_resp.status_code == 200
+    real_data = real_resp.json()
+    assert real_data["dry_run"] is False
+
+    for field in (
+        "to_create",
+        "to_update",
+        "to_delete",
+        "preserved",
+        "holidays_applied",
+        "regenerated",
+        "conflicts",
+    ):
+        assert dry_data[field] == real_data[field]
+
+    assert real_data["to_update"] == 1
+    assert real_data["to_create"] == 2
+    assert real_data["to_delete"] == 1
+    assert real_data["preserved"] == 1
+    assert real_data["holidays_applied"] == 1
+    assert real_data["regenerated"] == 3
+
+
+async def test_regenerate_date_fin_none_and_730_days_validation(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+    db_session: AsyncSession,
+) -> None:
+    """date_fin=None étend au max(max_existing_ge_start, fin_du_mois) et >730 jours -> 422."""
+    env = await _seed_planning_env(db_session)
+
+    # 1. Aucun assignment >= date_debut -> fin du mois de date_debut (2026-03-31)
+    r_month = await api_client.post(
+        "/api/v1/planning/regenerate",
+        headers=admin_auth_headers,
+        json={
+            "equipe_id": env["t1"].id,
+            "date_debut": "2026-03-10",
+            "date_fin": None,
+            "dry_run": True,
+        },
+    )
+    assert r_month.status_code == 200
+    assert r_month.json()["date_fin"] == "2026-03-31"
+
+    # 2. Avec un assignment existant le 2026-05-15 -> étend jusqu'à 2026-05-15
+    db_session.add(
+        Assignment(
+            user_id=env["agent1"].id,
+            equipe_id=env["t1"].id,
+            poste_id=env["p1"].id,
+            date=date(2026, 5, 15),
+            demi_journee=DemiJournee.jour,
+            type_horaire_id=env["st_jt"].id,
+            statut=AssignmentStatut.planifie,
+            is_manual=False,
+        )
+    )
+    await db_session.commit()
+
+    r_ext = await api_client.post(
+        "/api/v1/planning/regenerate",
+        headers=admin_auth_headers,
+        json={
+            "equipe_id": env["t1"].id,
+            "date_debut": "2026-03-10",
+            "date_fin": None,
+            "dry_run": True,
+        },
+    )
+    assert r_ext.status_code == 200
+    assert r_ext.json()["date_fin"] == "2026-05-15"
+
+    # 3. Validations 422 explicites (date_fin < date_debut et > 730 jours)
+    assert (
+        await api_client.post(
+            "/api/v1/planning/regenerate",
+            headers=admin_auth_headers,
+            json={
+                "equipe_id": env["t1"].id,
+                "date_debut": "2026-03-10",
+                "date_fin": "2026-03-01",
+            },
+        )
+    ).status_code == 422
+
+    assert (
+        await api_client.post(
+            "/api/v1/planning/regenerate",
+            headers=admin_auth_headers,
+            json={
+                "equipe_id": env["t1"].id,
+                "date_debut": "2026-01-01",
+                "date_fin": "2028-01-05",
+            },
+        )
+    ).status_code == 422
+
+    # 4. Dépassement 730 jours déclenché via date_fin=None + assignment lointain -> 422
+    db_session.add(
+        Assignment(
+            user_id=env["agent1"].id,
+            equipe_id=env["t1"].id,
+            poste_id=env["p1"].id,
+            date=date(2028, 4, 1),
+            demi_journee=DemiJournee.jour,
+            type_horaire_id=env["st_jt"].id,
+            statut=AssignmentStatut.planifie,
+            is_manual=False,
+        )
+    )
+    await db_session.commit()
+
+    r_too_far = await api_client.post(
+        "/api/v1/planning/regenerate",
+        headers=admin_auth_headers,
+        json={
+            "equipe_id": env["t1"].id,
+            "date_debut": "2026-03-10",
+            "date_fin": None,
+            "dry_run": True,
+        },
+    )
+    assert r_too_far.status_code == 422
+
+
+async def test_regenerate_other_team_assignment_conflict(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+    db_session: AsyncSession,
+) -> None:
+    """Créneau du même agent sur une autre équipe (ou equipe_id=None) -> conflit OTHER_TEAM_ASSIGNMENT sans 500."""
+    env = await _seed_planning_env(db_session)
+
+    # Ancre 2026-03-02 : 02/03=JT, 03/03=JT+NUIT (3 cibles)
+    db_session.add_all(
+        [
+            AffectationAgentPoste(
+                user_id=env["agent1"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date_debut=date(2026, 3, 1),
+                date_fin=None,
+            ),
+            AffectationPlanPoste(
+                plan_roulement_id=env["plan_2w"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date_debut=date(2026, 3, 2),
+                date_fin=None,
+            ),
+            # Créneau sur t1_other le 02/03 jour
+            Assignment(
+                user_id=env["agent1"].id,
+                equipe_id=env["t1_other"].id,
+                poste_id=env["p2"].id,
+                date=date(2026, 3, 2),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=env["st_repos"].id,
+                statut=AssignmentStatut.confirme,
+                is_manual=True,
+                override_reason="Prêt autre équipe",
+            ),
+            # Créneau sans équipe (equipe_id=None) le 03/03 nuit
+            Assignment(
+                user_id=env["agent1"].id,
+                equipe_id=None,
+                poste_id=None,
+                date=date(2026, 3, 3),
+                demi_journee=DemiJournee.nuit,
+                type_horaire_id=env["st_repos"].id,
+                statut=AssignmentStatut.confirme,
+                is_manual=True,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    resp = await api_client.post(
+        "/api/v1/planning/regenerate",
+        headers=admin_auth_headers,
+        json={
+            "equipe_id": env["t1"].id,
+            "date_debut": "2026-03-02",
+            "date_fin": "2026-03-03",
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["to_create"] == 1
+    assert body["regenerated"] == 1
+    other_conflicts = [
+        c for c in body["conflicts"] if c["code"] == "OTHER_TEAM_ASSIGNMENT"
+    ]
+    assert len(other_conflicts) == 2
+
+    # La ligne de l'autre équipe est intacte
+    other_assign = (
+        await db_session.execute(
+            select(Assignment).where(
+                Assignment.user_id == env["agent1"].id,
+                Assignment.date == date(2026, 3, 2),
+                Assignment.demi_journee == DemiJournee.jour,
+            )
+        )
+    ).scalar_one()
+    assert other_assign.equipe_id == env["t1_other"].id
+    assert other_assign.override_reason == "Prêt autre équipe"
+
+
+async def test_regenerate_rbac_403_and_permissions(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+    db_session: AsyncSession,
+) -> None:
+    """RBAC sur POST /api/v1/planning/regenerate : agent et cadre/manager hors périmètre -> 403."""
+    env = await _seed_planning_env(db_session)
+
+    cadre_s1 = User(
+        matricule="CAD_REG_S1",
+        nom="Cadre",
+        prenom="S1",
+        role=UserRole.cadre,
+        service_id=env["s1"].id,
+    )
+    cadre_s2 = User(
+        matricule="CAD_REG_S2",
+        nom="Cadre",
+        prenom="S2",
+        role=UserRole.cadre,
+        service_id=env["s2"].id,
+    )
+    mgr_t1 = User(
+        matricule="MGR_REG_T1",
+        nom="Manager",
+        prenom="T1",
+        role=UserRole.manager,
+        service_id=env["s1"].id,
+        departement_id=env["d1"].id,
+        equipe_id=env["t1"].id,
+    )
+    mgr_other = User(
+        matricule="MGR_REG_OTHER",
+        nom="Manager",
+        prenom="Other",
+        role=UserRole.manager,
+        service_id=env["s1"].id,
+        departement_id=env["d1"].id,
+        equipe_id=env["t1_other"].id,
+    )
+    agent_s1 = User(
+        matricule="AG_REG_S1",
+        nom="Agent",
+        prenom="S1",
+        role=UserRole.agent,
+        service_id=env["s1"].id,
+        departement_id=env["d1"].id,
+        equipe_id=env["t1"].id,
+    )
+    db_session.add_all([cadre_s1, cadre_s2, mgr_t1, mgr_other, agent_s1])
+    await db_session.commit()
+
+    payload = {
+        "equipe_id": env["t1"].id,
+        "date_debut": "2026-03-02",
+        "date_fin": "2026-03-03",
+        "dry_run": True,
+    }
+
+    assert (
+        await api_client.post(
+            "/api/v1/planning/regenerate", headers=_auth_headers(agent_s1), json=payload
+        )
+    ).status_code == 403
+    assert (
+        await api_client.post(
+            "/api/v1/planning/regenerate", headers=_auth_headers(cadre_s2), json=payload
+        )
+    ).status_code == 403
+    assert (
+        await api_client.post(
+            "/api/v1/planning/regenerate", headers=_auth_headers(mgr_other), json=payload
+        )
+    ).status_code == 403
+
+    assert (
+        await api_client.post(
+            "/api/v1/planning/regenerate", headers=_auth_headers(cadre_s1), json=payload
+        )
+    ).status_code == 200
+    assert (
+        await api_client.post(
+            "/api/v1/planning/regenerate", headers=_auth_headers(mgr_t1), json=payload
+        )
+    ).status_code == 200
+
+    assert (
+        await api_client.post(
+            "/api/v1/planning/regenerate",
+            headers=admin_auth_headers,
+            json={**payload, "equipe_id": 999999},
+        )
+    ).status_code == 404

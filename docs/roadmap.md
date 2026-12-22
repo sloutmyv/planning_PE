@@ -405,9 +405,16 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Objectif** : Régénérer à partir d'une date sans toucher passé.
 
 **Livrables** :
-- [ ] Endpoint `POST /api/v1/planning/regenerate` (invariant du passé `< date_debut`, `date_fin` optionnelle max 730 jours, conflit inter-équipes `OTHER_TEAM_ASSIGNMENT`)
-- [ ] Option `conserver_modifications` (préservation des créneaux `is_manual = true`)
-- [ ] Aperçu d'impact avant application (`dry_run: true` puis `false`) dans `/admin/affectations`, onglet `Génération & Régénération`
+- [x] Endpoint `POST /api/v1/planning/regenerate` (invariant du passé `< date_debut`, `date_fin` optionnelle max 730 jours, conflit inter-équipes `OTHER_TEAM_ASSIGNMENT`)
+- [x] Option `conserver_modifications` (préservation des créneaux `is_manual = true`)
+- [x] Aperçu d'impact avant application (`dry_run: true` puis `false`) dans `/admin/affectations`, onglet `Génération & Régénération`
+
+**Validation (2026-12-22)** :
+- Build Docker `planning-pe:dev` : OK
+- Vitest (`frontend-test`) : 8 fichiers / 27 tests passés (3.86s)
+- Revue de code Bloc 3.3 (`Gemini Helium Low`) : 0 bloquant, 1 remarque mineure UX (anciens compteurs conservés après édition, bouton `Appliquer` désactivé)
+- Pytest (`planning_pe_test`, Redis `/1`) : 88/88 passés en 39.26s (5 warnings préexistants)
+- Smoke checks live non destructifs (`:8080`, `planning_pe` à `0009_assignments_table`) : health OK, `GET /api/v1/admin/affectations` 200, `POST /api/v1/planning/generate` `dry_run: true` (`generated: 12`), `POST /api/v1/planning/regenerate` `dry_run: true` (`date_fin: null` étendue à `2026-12-31`, `to_create: 60`), `assignments` restée à `0`, données live intactes (2 services, 7 départements, 1 équipe, 22 postes, 62 agents, 28 shift types, 24 jours fériés, 4 affectations agents, 4 affectations plans, 2 roulements journaliers, 1 plan roulement, 4 equipe_postes)
 
 **Critères d'acceptation** :
 - Passé inchangé
@@ -662,7 +669,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 2 | 2.10 Mutation agent, composition 1 ligne, JF NC & libellés | Validé | 2026-12-22 | 2026-12-22 | 05385b7 |
 | 3 | 3.1 Affectations | Validé | 2026-12-22 | 2026-12-22 | da30e8f |
 | 3 | 3.2 Génération | Validé | 2026-12-22 | 2026-12-22 | 73c7b65 |
-| 3 | 3.3 Régénération | En cours | 2026-12-22 | — | — |
+| 3 | 3.3 Régénération | Validé | 2026-12-22 | 2026-12-22 | — |
 | 4 | 4.1 Grille | À faire | — | — | — |
 | 4 | 4.2 Modif demi-j | À faire | — | — | — |
 | 4 | 4.3 Filtres | À faire | — | — | — |

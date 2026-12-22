@@ -1158,6 +1158,31 @@ export interface GeneratePlanningResult {
   conflicts: PlanningConflict[];
 }
 
+export interface RegeneratePlanningPayload {
+  equipe_id: number;
+  date_debut: string;
+  date_fin?: string | null;
+  conserver_modifications: boolean;
+  jours_feries_mode: JoursFeriesMode;
+  dry_run: boolean;
+}
+
+export interface RegeneratePlanningResult {
+  equipe_id: number;
+  date_debut: string;
+  date_fin: string;
+  conserver_modifications: boolean;
+  jours_feries_mode: JoursFeriesMode;
+  dry_run: boolean;
+  to_create: number;
+  to_update: number;
+  to_delete: number;
+  preserved: number;
+  holidays_applied: number;
+  regenerated: number;
+  conflicts: PlanningConflict[];
+}
+
 export interface PlanningAssignment {
   id: number;
   user_id: number;
@@ -1197,6 +1222,15 @@ export async function generatePlanning(
   payload: GeneratePlanningPayload,
 ): Promise<GeneratePlanningResult> {
   return apiFetch<GeneratePlanningResult>("/planning/generate", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function regeneratePlanning(
+  payload: RegeneratePlanningPayload,
+): Promise<RegeneratePlanningResult> {
+  return apiFetch<RegeneratePlanningResult>("/planning/regenerate", {
     method: "POST",
     body: JSON.stringify(payload),
   });

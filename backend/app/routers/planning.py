@@ -19,8 +19,10 @@ from app.schemas.planning import (
     AssignmentOut,
     PlanningGenerateOut,
     PlanningGenerateRequest,
+    PlanningRegenerateOut,
+    PlanningRegenerateRequest,
 )
-from app.services.planning_generator import generate_planning
+from app.services.planning_generator import generate_planning, regenerate_planning
 
 router = APIRouter(tags=["planning"])
 
@@ -83,6 +85,27 @@ async def generate_team_planning(
         dry_run=payload.dry_run,
     )
     return PlanningGenerateOut(**result)
+
+
+@router.post("/regenerate", response_model=PlanningRegenerateOut)
+async def regenerate_team_planning(
+    payload: PlanningRegenerateRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> PlanningRegenerateOut:
+    """Régénère (ou simule avec dry_run=True) les créneaux de planning d'une équipe."""
+    await require_planning_write_for_team(db, current_user, payload.equipe_id)
+    result = await regenerate_planning(
+        db=db,
+        equipe_id=payload.equipe_id,
+        date_debut=payload.date_debut,
+        date_fin=payload.date_fin,
+        current_user=current_user,
+        conserver_modifications=payload.conserver_modifications,
+        jours_feries_mode=payload.jours_feries_mode,
+        dry_run=payload.dry_run,
+    )
+    return PlanningRegenerateOut(**result)
 
 
 @router.get("/assignments", response_model=PaginatedResponse[AssignmentOut])

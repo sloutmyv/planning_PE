@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { AlertCircle, CalendarClock, Eye, Loader2, Play, Plus, Search } from "lucide-react";
+import {
+  AlertCircle,
+  CalendarClock,
+  Eye,
+  Info,
+  Loader2,
+  Play,
+  Plus,
+  RefreshCw,
+  Search,
+} from "lucide-react";
 import { DeleteIconButton, EditIconButton } from "../../components/admin/ActionIconButtons";
 import ConfirmDialog from "../../components/admin/ConfirmDialog";
 import Modal from "../../components/admin/Modal";
@@ -18,6 +28,7 @@ import {
   listPlanningAssignments,
   listPlansRoulement,
   listServices,
+  regeneratePlanning,
   updateAgentPosteAffectation,
   updatePlanPosteAffectation,
   type AffectationAgentPoste,
@@ -30,6 +41,7 @@ import {
   type JoursFeriesMode,
   type PlanningAssignment,
   type PlanRoulement,
+  type RegeneratePlanningResult,
   type Service,
   type Team,
   type TeamCompositionPoste,
@@ -59,7 +71,7 @@ const AFFECTATION_TABS: TabDefinition[] = [
   },
   {
     id: "generation",
-    label: "Génération planning",
+    label: "Génération & Régénération",
     createLabel: "",
   },
 ];
@@ -258,6 +270,21 @@ export default function AffectationsPage() {
   const [genAction, setGenAction] = useState<"preview" | "generate" | null>(null);
   const [genError, setGenError] = useState<string | null>(null);
   const [genResult, setGenResult] = useState<GeneratePlanningResult | null>(null);
+
+  // Régénération planning (Bloc 3.3)
+  const [regenEquipeId, setRegenEquipeId] = useState("");
+  const [regenDateDebut, setRegenDateDebut] = useState(todayIso);
+  const [regenDateFin, setRegenDateFin] = useState("");
+  const [regenConserverModifs, setRegenConserverModifs] = useState(true);
+  const [regenJoursFeriesMode, setRegenJoursFeriesMode] =
+    useState<JoursFeriesMode>("poste");
+  const [isRegenerating, setIsRegenerating] = useState(false);
+  const [regenAction, setRegenAction] = useState<"preview" | "apply" | null>(null);
+  const [regenError, setRegenError] = useState<string | null>(null);
+  const [regenResult, setRegenResult] = useState<RegeneratePlanningResult | null>(null);
+  const [regenPreviewSignature, setRegenPreviewSignature] = useState<string | null>(
+    null,
+  );
 
   const [previewAssignments, setPreviewAssignments] = useState<PlanningAssignment[]>([]);
   const [previewTotal, setPreviewTotal] = useState(0);
@@ -729,6 +756,78 @@ export default function AffectationsPage() {
       return;
     }
     await fetchPreviewAssignments(Number(genEquipeId), genDateDebut, genDateFin);
+  };
+
+  const currentRegenSignature = `${regenEquipeId}|${regenDateDebut}|${regenDateFin}|${regenConserverModifs}|${regenJoursFeriesMode}`;
+  const isRegenPreviewValid =
+    regenPreviewSignature !== null && regenPreviewSignature === currentRegenSignature;
+
+  const invalidateRegenPreview = () => {
+    setRegenPreviewSignature(null);
+    setRegenError(null);
+  };
+
+  const validateRegenerationForm = (): boolean => {
+    if (!regenEquipeId) {
+      setRegenError("Veuillez sélectionner une équipe.");
+      return false;
+    }
+    if (!regenDateDebut) {
+      setRegenError("La date « À partir du » est obligatoire.");
+      return false;
+    }
+    if (regenDateFin && regenDateFin < regenDateDebut) {
+      setRegenError(
+        "La date « Jusqu'au » doit être postérieure ou égale à la date « À partir du ».",
+      );
+      return false;
+    }
+    return true;
+  };
+
+  const handleRunRegeneration = async (dryRun: boolean) => {
+    setRegenError(null);
+    if (!validateRegenerationForm()) {
+      return;
+    }
+    if (!dryRun && !isRegenPreviewValid) {
+      return;
+    }
+    const equipeId = Number(regenEquipeId);
+    setIsRegenerating(true);
+    setRegenAction(dryRun ? "preview" : "apply");
+    try {
+      const result = await regeneratePlanning({
+        equipe_id: equipeId,
+        date_debut: regenDateDebut,
+        date_fin: regenDateFin || null,
+        conserver_modifications: regenConserverModifs,
+        jours_feries_mode: regenJoursFeriesMode,
+        dry_run: dryRun,
+      });
+      setRegenResult(result);
+      if (dryRun) {
+        setRegenPreviewSignature(currentRegenSignature);
+      } else {
+        setRegenPreviewSignature(null);
+        await fetchPreviewAssignments(equipeId, result.date_debut, result.date_fin);
+      }
+    } catch (err) {
+      if (dryRun) {
+        setRegenPreviewSignature(null);
+      }
+      setRegenError(
+        getErrorMessage(
+          err,
+          dryRun
+            ? "Impossible de lancer l'aperçu d'impact."
+            : "Impossible d'appliquer la régénération du planning.",
+        ),
+      );
+    } finally {
+      setIsRegenerating(false);
+      setRegenAction(null);
+    }
   };
 
   const activeTabDef =
@@ -1366,6 +1465,302 @@ export default function AffectationsPage() {
               )}
             </div>
           )}
+
+          {/* Régénération à partir d'une date (Bloc 3.3) */}
+          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-5">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-amber-50 text-amber-700">
+                <RefreshCw className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">
+                  Régénération à partir d&apos;une date
+                </h2>
+                <p className="mt-0.5 text-sm text-slate-600">
+                  Recalcule le planning d&apos;une équipe à partir d&apos;une date
+                  d&apos;effet après un changement d&apos;affectation ou de roulement.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-start gap-2.5 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800">
+              <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>
+                Les affectations antérieures à la date « À partir du » ne sont jamais
+                modifiées.
+              </span>
+            </div>
+
+            {regenError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{regenError}</span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <label
+                  htmlFor="regen-equipe"
+                  className="mb-1 block text-sm font-medium text-slate-700"
+                >
+                  Équipe
+                </label>
+                <select
+                  id="regen-equipe"
+                  required
+                  value={regenEquipeId}
+                  onChange={(e) => {
+                    setRegenEquipeId(e.target.value);
+                    invalidateRegenPreview();
+                  }}
+                  className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                >
+                  <option value="">Sélectionner une équipe</option>
+                  {equipes.map((team) => (
+                    <option key={team.id} value={team.id}>
+                      {team.nom}
+                      {team.departement_nom ? ` (${team.departement_nom})` : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="regen-date-debut"
+                  className="mb-1 block text-sm font-medium text-slate-700"
+                >
+                  À partir du
+                </label>
+                <input
+                  id="regen-date-debut"
+                  type="date"
+                  required
+                  value={regenDateDebut}
+                  onChange={(e) => {
+                    setRegenDateDebut(e.target.value);
+                    invalidateRegenPreview();
+                  }}
+                  className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="regen-date-fin"
+                  className="mb-1 block text-sm font-medium text-slate-700"
+                >
+                  Jusqu&apos;au (optionnel)
+                </label>
+                <input
+                  id="regen-date-fin"
+                  type="date"
+                  value={regenDateFin}
+                  onChange={(e) => {
+                    setRegenDateFin(e.target.value);
+                    invalidateRegenPreview();
+                  }}
+                  className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="regen-jours-feries"
+                  className="mb-1 block text-sm font-medium text-slate-700"
+                >
+                  Jours fériés
+                </label>
+                <select
+                  id="regen-jours-feries"
+                  value={regenJoursFeriesMode}
+                  onChange={(e) => {
+                    setRegenJoursFeriesMode(e.target.value as JoursFeriesMode);
+                    invalidateRegenPreview();
+                  }}
+                  className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                >
+                  <option value="poste">Liés aux postes (recommandé)</option>
+                  <option value="tous">Tous (globaux + service)</option>
+                  <option value="aucun">Aucun remplacement</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2.5">
+              <input
+                id="regen-conserver-modifications"
+                type="checkbox"
+                checked={regenConserverModifs}
+                onChange={(e) => {
+                  setRegenConserverModifs(e.target.checked);
+                  invalidateRegenPreview();
+                }}
+                className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-2 focus:ring-blue-600"
+              />
+              <label
+                htmlFor="regen-conserver-modifications"
+                className="text-sm font-medium text-slate-700"
+              >
+                Conserver les modifications manuelles
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 border-t border-slate-100 pt-4">
+              <button
+                type="button"
+                disabled={isRegenerating}
+                onClick={() => {
+                  void handleRunRegeneration(true);
+                }}
+                className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {isRegenerating && regenAction === "preview" ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Eye className="h-4 w-4" aria-hidden="true" />
+                )}
+                <span>Aperçu de l&apos;impact</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isRegenerating || !isRegenPreviewValid}
+                onClick={() => {
+                  void handleRunRegeneration(false);
+                }}
+                className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-amber-600 px-4 text-sm font-semibold text-white shadow-sm hover:bg-amber-700 focus:outline-none focus:ring-2 focus:ring-amber-600 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {isRegenerating && regenAction === "apply" ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                )}
+                <span>Appliquer la régénération</span>
+              </button>
+            </div>
+
+            {regenResult && (
+              <div
+                aria-label="Résultat de la régénération"
+                className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 space-y-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <span
+                      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
+                        regenResult.dry_run
+                          ? "border-amber-200 bg-amber-50 text-amber-800"
+                          : "border-emerald-200 bg-emerald-50 text-emerald-700"
+                      }`}
+                    >
+                      {regenResult.dry_run
+                        ? "Aperçu de l'impact (aucune écriture)"
+                        : "Régénération appliquée"}
+                    </span>
+                    <span className="text-xs text-slate-600">
+                      {formatDate(regenResult.date_debut)} →{" "}
+                      {formatDate(regenResult.date_fin)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+                  <div className="rounded-lg border border-slate-200 bg-white p-3">
+                    <div className="text-xs font-medium text-slate-500">À créer</div>
+                    <div className="mt-1 text-2xl font-bold text-emerald-700">
+                      {regenResult.to_create}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-white p-3">
+                    <div className="text-xs font-medium text-slate-500">
+                      À mettre à jour
+                    </div>
+                    <div className="mt-1 text-2xl font-bold text-blue-700">
+                      {regenResult.to_update}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-white p-3">
+                    <div className="text-xs font-medium text-slate-500">
+                      À supprimer
+                    </div>
+                    <div className="mt-1 text-2xl font-bold text-red-700">
+                      {regenResult.to_delete}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-white p-3">
+                    <div className="text-xs font-medium text-slate-500">
+                      Modifications manuelles préservées
+                    </div>
+                    <div className="mt-1 text-2xl font-bold text-slate-700">
+                      {regenResult.preserved}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-white p-3">
+                    <div className="text-xs font-medium text-slate-500">
+                      Jours fériés
+                    </div>
+                    <div className="mt-1 text-2xl font-bold text-blue-700">
+                      {regenResult.holidays_applied}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-white p-3">
+                    <div className="text-xs font-medium text-slate-500">Conflits</div>
+                    <div
+                      className={`mt-1 text-2xl font-bold ${
+                        regenResult.conflicts.length > 0
+                          ? "text-amber-700"
+                          : "text-emerald-700"
+                      }`}
+                    >
+                      {regenResult.conflicts.length}
+                    </div>
+                  </div>
+                </div>
+
+                {regenResult.conflicts.length > 0 && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3 space-y-2">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-800">
+                      Conflits détectés
+                    </h3>
+                    <ul className="space-y-1.5 text-xs text-amber-900">
+                      {regenResult.conflicts.slice(0, 20).map((conflict, index) => (
+                        <li
+                          key={`${conflict.code}-${conflict.date ?? "na"}-${conflict.user_id ?? "na"}-${index}`}
+                          className="flex flex-wrap items-baseline gap-x-2"
+                        >
+                          <span className="font-mono font-semibold text-amber-800">
+                            {conflict.code}
+                          </span>
+                          {conflict.date && (
+                            <span className="text-amber-700">
+                              {formatDate(conflict.date)}
+                            </span>
+                          )}
+                          {conflict.demi_journee && (
+                            <span className="text-amber-700">
+                              ({conflict.demi_journee})
+                            </span>
+                          )}
+                          <span>{conflict.detail}</span>
+                        </li>
+                      ))}
+                    </ul>
+                    {regenResult.conflicts.length > 20 && (
+                      <p className="text-xs font-medium text-amber-800">
+                        … et {regenResult.conflicts.length - 20} autre(s) conflit(s) non
+                        affiché(s).
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
 
           {/* Mini-aperçu des créneaux générés */}
           <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">

@@ -13,6 +13,7 @@ import type {
   GeneratePlanningResult,
   PlanningAssignment,
   PlanRoulement,
+  RegeneratePlanningResult,
   Service,
   Team,
   TeamComposition,
@@ -460,6 +461,34 @@ function setupDefaultFetchMock(overrides?: {
       };
       return jsonResponse(result, 200);
     }
+    if (url === "/api/v1/planning/regenerate" && method === "POST") {
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      const result: RegeneratePlanningResult = {
+        equipe_id: body.equipe_id ?? 100,
+        date_debut: body.date_debut ?? "2026-04-01",
+        date_fin: body.date_fin ?? "2026-04-30",
+        conserver_modifications: Boolean(body.conserver_modifications ?? true),
+        jours_feries_mode: body.jours_feries_mode ?? "poste",
+        dry_run: Boolean(body.dry_run),
+        to_create: 5,
+        to_update: 3,
+        to_delete: 2,
+        preserved: 4,
+        holidays_applied: 1,
+        regenerated: body.dry_run ? 0 : 8,
+        conflicts: [
+          {
+            code: "OTHER_TEAM_ASSIGNMENT",
+            detail: "Agent déjà affecté sur une autre équipe.",
+            date: "2026-04-10",
+            user_id: 11,
+            demi_journee: "07-19",
+            poste_id: 50,
+          },
+        ],
+      };
+      return jsonResponse(result, 200);
+    }
     if (url.startsWith("/api/v1/planning/assignments") && method === "GET") {
       const item: PlanningAssignment = {
         id: 901,
@@ -772,7 +801,7 @@ describe("Planning — Affectations périodiques (Bloc 3.1)", () => {
     renderWithRouter("/admin/affectations");
     await screen.findByText("Jean Dupont");
 
-    const genTab = screen.getByRole("tab", { name: "Génération planning" });
+    const genTab = screen.getByRole("tab", { name: "Génération & Régénération" });
     await user.click(genTab);
     expect(genTab).toHaveAttribute("aria-selected", "true");
 
@@ -782,8 +811,9 @@ describe("Planning — Affectations périodiques (Bloc 3.1)", () => {
     ).not.toBeInTheDocument();
     expect(screen.queryByPlaceholderText(/Rechercher agent, plan, poste/i)).not.toBeInTheDocument();
 
-    const panel = screen.getByRole("tabpanel", { name: "Génération planning" });
-    await user.selectOptions(within(panel).getByLabelText("Équipe"), "100");
+    const panel = screen.getByRole("tabpanel", { name: "Génération & Régénération" });
+    const equipeSelects = within(panel).getAllByLabelText("Équipe");
+    await user.selectOptions(equipeSelects[0], "100");
 
     const debutInput = within(panel).getByLabelText("Date début");
     await user.clear(debutInput);
@@ -793,7 +823,8 @@ describe("Planning — Affectations périodiques (Bloc 3.1)", () => {
     await user.clear(finInput);
     await user.type(finInput, "2026-03-31");
 
-    await user.selectOptions(within(panel).getByLabelText("Jours fériés"), "tous");
+    const feriesSelects = within(panel).getAllByLabelText("Jours fériés");
+    await user.selectOptions(feriesSelects[0], "tous");
 
     // Aperçu (dry_run: true)
     await user.click(within(panel).getByRole("button", { name: "Aperçu" }));
@@ -861,5 +892,153 @@ describe("Planning — Affectations périodiques (Bloc 3.1)", () => {
     expect(within(previewTable).getByText("Chef de quart")).toBeInTheDocument();
     expect(within(previewTable).getByText("M")).toBeInTheDocument();
     expect(within(previewTable).getByText("Planifié")).toBeInTheDocument();
+  });
+
+  it("exécute le flux de régénération en 2 étapes, invalide l'aperçu au changement et gère conserver_modifications", async () => {
+    const fetchMock = setupDefaultFetchMock();
+    const user = userEvent.setup();
+
+    renderWithRouter("/admin/affectations");
+    await screen.findByText("Jean Dupont");
+
+    await user.click(screen.getByRole("tab", { name: "Génération & Régénération" }));
+    const panel = screen.getByRole("tabpanel", { name: "Génération & Régénération" });
+
+    // Rappel sur le passé inchangé
+    expect(
+      within(panel).getByText(
+        /Les affectations antérieures à la date « À partir du » ne sont jamais modifiées/i,
+      ),
+    ).toBeInTheDocument();
+
+    const applyButton = within(panel).getByRole("button", {
+      name: "Appliquer la régénération",
+    });
+    expect(applyButton).toBeDisabled();
+
+    const equipeSelects = within(panel).getAllByLabelText("Équipe");
+    await user.selectOptions(equipeSelects[1], "100");
+
+    const regenDebut = within(panel).getByLabelText("À partir du");
+    await user.clear(regenDebut);
+    await user.type(regenDebut, "2026-04-01");
+
+    const conserverCheckbox = within(panel).getByLabelText(
+      "Conserver les modifications manuelles",
+    );
+    expect(conserverCheckbox).toBeChecked();
+
+    const feriesSelects = within(panel).getAllByLabelText("Jours fériés");
+    await user.selectOptions(feriesSelects[1], "tous");
+
+    // Étape 1 : Aperçu de l'impact (dry_run: true, date_fin vide -> null)
+    await user.click(
+      within(panel).getByRole("button", { name: "Aperçu de l'impact" }),
+    );
+
+    const resultCard = await within(panel).findByLabelText(
+      "Résultat de la régénération",
+    );
+    expect(
+      within(resultCard).getByText("Aperçu de l'impact (aucune écriture)"),
+    ).toBeInTheDocument();
+    expect(within(resultCard).getByText("01/04/2026 → 30/04/2026")).toBeInTheDocument();
+    expect(within(resultCard).getByText("À créer")).toBeInTheDocument();
+    expect(within(resultCard).getByText("5")).toBeInTheDocument();
+    expect(within(resultCard).getByText("À mettre à jour")).toBeInTheDocument();
+    expect(within(resultCard).getByText("3")).toBeInTheDocument();
+    expect(within(resultCard).getByText("À supprimer")).toBeInTheDocument();
+    expect(within(resultCard).getByText("2")).toBeInTheDocument();
+    expect(
+      within(resultCard).getByText("Modifications manuelles préservées"),
+    ).toBeInTheDocument();
+    expect(within(resultCard).getByText("4")).toBeInTheDocument();
+    expect(within(resultCard).getByText("Jours fériés")).toBeInTheDocument();
+    expect(within(resultCard).getByText("Conflits")).toBeInTheDocument();
+    expect(within(resultCard).getByText("OTHER_TEAM_ASSIGNMENT")).toBeInTheDocument();
+    expect(
+      within(resultCard).getByText("Agent déjà affecté sur une autre équipe."),
+    ).toBeInTheDocument();
+
+    expect(applyButton).toBeEnabled();
+
+    const firstPreviewCall = fetchMock.mock.calls.find(([input, init]) => {
+      const url = typeof input === "string" ? input : input.toString();
+      return url === "/api/v1/planning/regenerate" && init?.method === "POST";
+    });
+    expect(firstPreviewCall).toBeTruthy();
+    expect(JSON.parse(String(firstPreviewCall?.[1]?.body))).toEqual({
+      equipe_id: 100,
+      date_debut: "2026-04-01",
+      date_fin: null,
+      conserver_modifications: true,
+      jours_feries_mode: "tous",
+      dry_run: true,
+    });
+
+    // Étape 2 : Changer une date invalide l'aperçu et désactive "Appliquer"
+    await user.clear(regenDebut);
+    await user.type(regenDebut, "2026-04-05");
+    expect(applyButton).toBeDisabled();
+
+    // Relancer un aperçu puis décocher la case doit aussi désactiver "Appliquer"
+    await user.click(
+      within(panel).getByRole("button", { name: "Aperçu de l'impact" }),
+    );
+    await waitFor(() => {
+      expect(applyButton).toBeEnabled();
+    });
+
+    await user.click(conserverCheckbox);
+    expect(conserverCheckbox).not.toBeChecked();
+    expect(applyButton).toBeDisabled();
+
+    // Nouvel aperçu avec conserver_modifications: false puis application réelle
+    await user.click(
+      within(panel).getByRole("button", { name: "Aperçu de l'impact" }),
+    );
+    await waitFor(() => {
+      expect(applyButton).toBeEnabled();
+    });
+
+    await user.click(applyButton);
+
+    expect(
+      await within(resultCard).findByText("Régénération appliquée"),
+    ).toBeInTheDocument();
+
+    await waitFor(() => {
+      const applyCall = fetchMock.mock.calls.find(([input, init]) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url !== "/api/v1/planning/regenerate" || init?.method !== "POST") {
+          return false;
+        }
+        const parsed = JSON.parse(String(init.body));
+        return parsed.dry_run === false;
+      });
+      expect(applyCall).toBeTruthy();
+      expect(JSON.parse(String(applyCall?.[1]?.body))).toEqual({
+        equipe_id: 100,
+        date_debut: "2026-04-05",
+        date_fin: null,
+        conserver_modifications: false,
+        jours_feries_mode: "tous",
+        dry_run: false,
+      });
+    });
+
+    await waitFor(() => {
+      const assignmentsCall = fetchMock.mock.calls.find(([input, init]) => {
+        const url = typeof input === "string" ? input : input.toString();
+        return (
+          url.startsWith("/api/v1/planning/assignments?") &&
+          url.includes("equipe_id=100") &&
+          url.includes("date_debut=2026-04-05") &&
+          url.includes("date_fin=2026-04-30") &&
+          (init?.method ?? "GET") === "GET"
+        );
+      });
+      expect(assignmentsCall).toBeTruthy();
+    });
   });
 });

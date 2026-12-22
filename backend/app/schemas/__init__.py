@@ -53,6 +53,8 @@ from app.schemas.planning import (
     PlanningConflictOut,
     PlanningGenerateOut,
     PlanningGenerateRequest,
+    PlanningRegenerateOut,
+    PlanningRegenerateRequest,
 )
 from app.schemas.poste import PosteBase, PosteCreate, PosteOut, PosteUpdate
 from app.schemas.service import (
@@ -142,6 +144,8 @@ __all__ = [
     "PlanningConflictOut",
     "PlanningGenerateOut",
     "PlanningGenerateRequest",
+    "PlanningRegenerateOut",
+    "PlanningRegenerateRequest",
     "PosteBase",
     "PosteCreate",
     "PosteOut",

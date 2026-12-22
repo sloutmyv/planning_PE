@@ -49,6 +49,44 @@ class PlanningGenerateOut(BaseModel):
     conflicts: list[PlanningConflictOut]
 
 
+class PlanningRegenerateRequest(BaseModel):
+    equipe_id: int
+    date_debut: datetime.date
+    date_fin: datetime.date | None = None
+    conserver_modifications: bool = True
+    jours_feries_mode: JoursFeriesMode = "poste"
+    dry_run: bool = False
+
+    @model_validator(mode="after")
+    def validate_period(self) -> "PlanningRegenerateRequest":
+        if self.date_fin is not None:
+            if self.date_fin < self.date_debut:
+                raise ValueError(
+                    "La date de fin doit être postérieure ou égale à la date de début"
+                )
+            if (self.date_fin - self.date_debut).days > 730:
+                raise ValueError(
+                    "La période de régénération ne peut pas dépasser 730 jours"
+                )
+        return self
+
+
+class PlanningRegenerateOut(BaseModel):
+    equipe_id: int
+    date_debut: datetime.date
+    date_fin: datetime.date
+    conserver_modifications: bool
+    jours_feries_mode: JoursFeriesMode
+    dry_run: bool
+    to_create: int
+    to_update: int
+    to_delete: int
+    preserved: int
+    holidays_applied: int
+    regenerated: int
+    conflicts: list[PlanningConflictOut]
+
+
 class AssignmentOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
