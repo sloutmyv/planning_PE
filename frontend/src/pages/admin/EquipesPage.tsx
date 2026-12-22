@@ -1756,29 +1756,29 @@ export default function EquipesPage() {
                                             key={ag.affectation_id}
                                             className="px-3 py-2 text-xs space-y-2"
                                           >
-                                            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                                              <div className="min-w-0">
-                                                <div className="flex flex-wrap items-center gap-1.5">
-                                                  <span className="font-mono text-slate-500">
-                                                    {ag.matricule}
-                                                  </span>
-                                                  <span className="font-medium text-slate-900">
-                                                    {ag.prenom} {ag.nom}
-                                                  </span>
-                                                  <span className="text-slate-500">({ag.role})</span>
-                                                  {badge && (
-                                                    <span
-                                                      className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium ring-1 ring-inset ${badge.className}`}
-                                                    >
-                                                      {badge.label}
-                                                    </span>
-                                                  )}
-                                                </div>
-                                                <div className="text-[11px] text-slate-500">
+                                            <div className="flex items-center justify-between gap-2">
+                                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+                                                <span className="font-mono text-slate-500">
+                                                  {ag.matricule}
+                                                </span>
+                                                <span className="font-medium text-slate-900">
+                                                  {ag.prenom} {ag.nom}
+                                                </span>
+                                                <span className="text-slate-300" aria-hidden="true">
+                                                  ·
+                                                </span>
+                                                <span className="text-[11px] text-slate-500 whitespace-nowrap">
                                                   {ag.date_debut} → {ag.date_fin ?? "en cours"}
-                                                </div>
+                                                </span>
+                                                {badge && (
+                                                  <span
+                                                    className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium ring-1 ring-inset ${badge.className}`}
+                                                  >
+                                                    {badge.label}
+                                                  </span>
+                                                )}
                                               </div>
-                                              <div className="flex items-center gap-1 self-start sm:self-center">
+                                              <div className="flex items-center gap-1 shrink-0">
                                                 <EditIconButton
                                                   onClick={() =>
                                                     setEditingAgentAssignment({
@@ -1974,15 +1974,15 @@ export default function EquipesPage() {
                                           key={ag.affectation_id}
                                           className="py-1.5 text-[11px] text-slate-500 space-y-2"
                                         >
-                                          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
-                                            <span>
+                                          <div className="flex items-center justify-between gap-2">
+                                            <span className="min-w-0 truncate">
                                               <span className="font-mono">{ag.matricule}</span>{" "}
                                               <span className="font-medium text-slate-600">
                                                 {ag.prenom} {ag.nom}
                                               </span>{" "}
                                               — du {ag.date_debut} au {ag.date_fin ?? "—"}
                                             </span>
-                                            <div className="flex items-center gap-1 self-start sm:self-center">
+                                            <div className="flex items-center gap-1 shrink-0">
                                               <EditIconButton
                                                 onClick={() =>
                                                   setEditingAgentAssignment({
@@ -2101,28 +2101,29 @@ export default function EquipesPage() {
                                         key={plan.affectation_id}
                                         className="px-3 py-2 text-xs space-y-2"
                                       >
-                                        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                                          <div className="min-w-0">
-                                            <div className="flex flex-wrap items-center gap-1.5">
-                                              <span className="font-medium text-slate-900">
-                                                {plan.nom}
-                                              </span>
-                                              <span className="text-slate-500">
-                                                ({plan.duree_semaines} sem.)
-                                              </span>
-                                              {badge && (
-                                                <span
-                                                  className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium ring-1 ring-inset ${badge.className}`}
-                                                >
-                                                  {badge.label}
-                                                </span>
-                                              )}
-                                            </div>
-                                            <div className="text-[11px] text-slate-500">
+                                        <div className="flex items-center justify-between gap-2">
+                                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+                                            <span className="font-medium text-slate-900">
+                                              {plan.nom}
+                                            </span>
+                                            <span className="text-slate-500">
+                                              ({plan.duree_semaines} sem.)
+                                            </span>
+                                            <span className="text-slate-300" aria-hidden="true">
+                                              ·
+                                            </span>
+                                            <span className="text-[11px] text-slate-500 whitespace-nowrap">
                                               {plan.date_debut} → {plan.date_fin ?? "en cours"}
-                                            </div>
+                                            </span>
+                                            {badge && (
+                                              <span
+                                                className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium ring-1 ring-inset ${badge.className}`}
+                                              >
+                                                {badge.label}
+                                              </span>
+                                            )}
                                           </div>
-                                          <div className="flex items-center gap-1 self-start sm:self-center">
+                                          <div className="flex items-center gap-1 shrink-0">
                                             <EditIconButton
                                               onClick={() =>
                                                 setEditingPlanAssignment({
@@ -2316,14 +2317,14 @@ export default function EquipesPage() {
                                           key={plan.affectation_id}
                                           className="py-1.5 text-[11px] text-slate-500 space-y-2"
                                         >
-                                          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
-                                            <span>
+                                          <div className="flex items-center justify-between gap-2">
+                                            <span className="min-w-0 truncate">
                                               <span className="font-medium text-slate-600">
                                                 {plan.nom}
                                               </span>{" "}
                                               — du {plan.date_debut} au {plan.date_fin ?? "—"}
                                             </span>
-                                            <div className="flex items-center gap-1 self-start sm:self-center">
+                                            <div className="flex items-center gap-1 shrink-0">
                                               <EditIconButton
                                                 onClick={() =>
                                                   setEditingPlanAssignment({

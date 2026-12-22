@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { AlertCircle, Info, Loader2, Plus, Search } from "lucide-react";
+import {
+  AlertCircle,
+  ArrowRightLeft,
+  CheckCircle2,
+  Info,
+  Loader2,
+  Plus,
+  Search,
+} from "lucide-react";
 import { DeleteIconButton, EditIconButton } from "../../components/admin/ActionIconButtons";
 import ConfirmDialog from "../../components/admin/ConfirmDialog";
 import Modal from "../../components/admin/Modal";
@@ -9,18 +17,24 @@ import {
   deleteAgent,
   detachAgentLinks,
   extractDeletionBlockContext,
+  getTeamComposition,
+  listAgentAffectations,
   listAgents,
   listDepartements,
   listEquipes,
   listServices,
+  transferAgent,
   updateAgent,
   type AccesPlanning,
   type Agent,
+  type AgentAffectation,
   type AgentPayload,
+  type AgentTransferPayload,
   type DeletionBlockContext,
   type Departement,
   type Service,
   type Team,
+  type TeamCompositionPoste,
   type TypeAgent,
   type UserStatut,
 } from "../../lib/adminApi";
@@ -29,9 +43,9 @@ import { ApiError, type UserRole } from "../../lib/api";
 const PAGE_SIZE = 20;
 
 const STATUT_LABELS: Record<UserStatut, string> = {
-  encadrant: "Encadrant",
+  executant: "Agent",
   maitrise: "Maîtrise",
-  executant: "Exécutant",
+  encadrant: "Cadre",
 };
 
 const TYPE_AGENT_LABELS: Record<TypeAgent, string> = {
@@ -43,7 +57,7 @@ const ROLE_LABELS: Record<UserRole, string> = {
   admin: "Admin",
   cadre: "Cadre",
   manager: "Manager",
-  agent: "Agent",
+  agent: "Exécutant",
 };
 
 const ROLE_PLANNING_SCOPE: Record<UserRole, string> = {
@@ -96,6 +110,28 @@ function getTodayIso(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+function addDaysIso(dateIso: string, days: number): string {
+  const parts = dateIso.split("-").map(Number);
+  const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + days));
+  return dt.toISOString().slice(0, 10);
+}
+
+interface TransferFormState {
+  date_effet: string;
+  service_id: string;
+  departement_id: string;
+  equipe_id: string;
+  poste_id: string;
+}
+
+const INITIAL_TRANSFER_FORM: TransferFormState = {
+  date_effet: "",
+  service_id: "",
+  departement_id: "",
+  equipe_id: "",
+  poste_id: "",
+};
+
 function getErrorMessage(err: unknown, fallback: string): string {
   if (err instanceof ApiError) {
     return err.message;
@@ -140,6 +176,17 @@ export default function AgentsPage() {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [blockedContext, setBlockedContext] = useState<DeletionBlockContext | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+
+  const [transferringAgent, setTransferringAgent] = useState<Agent | null>(null);
+  const [transferForm, setTransferForm] = useState<TransferFormState>(INITIAL_TRANSFER_FORM);
+  const [transferAffectations, setTransferAffectations] = useState<AgentAffectation[]>([]);
+  const [transferAffectationsLoading, setTransferAffectationsLoading] = useState(false);
+  const [transferPostes, setTransferPostes] = useState<TeamCompositionPoste[]>([]);
+  const [transferPostesLoading, setTransferPostesLoading] = useState(false);
+  const [transferError, setTransferError] = useState<string | null>(null);
+  const [isTransferring, setIsTransferring] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -209,6 +256,170 @@ export default function AgentsPage() {
     const deptId = Number(form.departement_id);
     return equipes.filter((eq) => eq.departement_id === deptId);
   }, [equipes, form.departement_id]);
+
+  const transferFilteredDepartements = useMemo(() => {
+    if (!transferForm.service_id) {
+      return [];
+    }
+    const serviceId = Number(transferForm.service_id);
+    return departements.filter((dept) => dept.service_id === serviceId);
+  }, [departements, transferForm.service_id]);
+
+  const transferFilteredEquipes = useMemo(() => {
+    if (transferForm.departement_id) {
+      const deptId = Number(transferForm.departement_id);
+      return equipes.filter((eq) => eq.departement_id === deptId);
+    }
+    if (!transferForm.service_id) {
+      return [];
+    }
+    const serviceDeptIds = new Set(transferFilteredDepartements.map((dept) => dept.id));
+    return equipes.filter((eq) => serviceDeptIds.has(eq.departement_id));
+  }, [equipes, transferFilteredDepartements, transferForm.departement_id, transferForm.service_id]);
+
+  const openTransferModal = (agent: Agent) => {
+    const today = getTodayIso();
+    setSuccessMessage(null);
+    setTransferringAgent(agent);
+    setTransferForm({
+      date_effet: today,
+      service_id: "",
+      departement_id: "",
+      equipe_id: "",
+      poste_id: "",
+    });
+    setTransferAffectations([]);
+    setTransferPostes([]);
+    setTransferError(null);
+    setTransferAffectationsLoading(true);
+
+    void listAgentAffectations(agent.id)
+      .then((items) => {
+        setTransferAffectations(items);
+        const currentOrFuture = items.filter(
+          (aff) => aff.active || aff.date_fin === null || aff.date_fin >= today,
+        );
+        let suggestedDate = today;
+        for (const aff of currentOrFuture) {
+          if (aff.date_debut >= today) {
+            const nextDay = addDaysIso(aff.date_debut, 1);
+            if (nextDay > suggestedDate) {
+              suggestedDate = nextDay;
+            }
+          }
+        }
+        setTransferForm((prev) => ({ ...prev, date_effet: suggestedDate }));
+      })
+      .catch((err) => {
+        setTransferError(
+          getErrorMessage(err, "Impossible de charger les affectations de l'agent."),
+        );
+      })
+      .finally(() => {
+        setTransferAffectationsLoading(false);
+      });
+  };
+
+  const closeTransferModal = () => {
+    if (isTransferring) {
+      return;
+    }
+    setTransferringAgent(null);
+    setTransferForm(INITIAL_TRANSFER_FORM);
+    setTransferAffectations([]);
+    setTransferPostes([]);
+    setTransferError(null);
+  };
+
+  const handleTransferServiceChange = (serviceId: string) => {
+    setTransferPostes([]);
+    setTransferForm((prev) => ({
+      ...prev,
+      service_id: serviceId,
+      departement_id: "",
+      equipe_id: "",
+      poste_id: "",
+    }));
+  };
+
+  const handleTransferDepartementChange = (departementId: string) => {
+    setTransferPostes([]);
+    setTransferForm((prev) => ({
+      ...prev,
+      departement_id: departementId,
+      equipe_id: "",
+      poste_id: "",
+    }));
+  };
+
+  const handleTransferEquipeChange = (equipeId: string) => {
+    setTransferForm((prev) => ({
+      ...prev,
+      equipe_id: equipeId,
+      poste_id: "",
+    }));
+    setTransferPostes([]);
+    const parsedId = parseOptionalId(equipeId);
+    if (!parsedId) {
+      return;
+    }
+    setTransferPostesLoading(true);
+    void getTeamComposition(parsedId)
+      .then((comp) => {
+        setTransferPostes([...comp.postes].sort((a, b) => a.ordre - b.ordre));
+      })
+      .catch(() => {
+        setTransferPostes([]);
+      })
+      .finally(() => {
+        setTransferPostesLoading(false);
+      });
+  };
+
+  const handleTransferSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!transferringAgent) {
+      return;
+    }
+    setTransferError(null);
+
+    const serviceId = parseOptionalId(transferForm.service_id);
+    if (!serviceId) {
+      setTransferError("Veuillez sélectionner un nouveau service.");
+      return;
+    }
+    if (!transferForm.date_effet.trim()) {
+      setTransferError("Veuillez renseigner la date d'effet.");
+      return;
+    }
+
+    const payload: AgentTransferPayload = {
+      service_id: serviceId,
+      departement_id: parseOptionalId(transferForm.departement_id),
+      equipe_id: parseOptionalId(transferForm.equipe_id),
+      poste_id: parseOptionalId(transferForm.poste_id),
+      date_effet: transferForm.date_effet.trim(),
+    };
+
+    setIsTransferring(true);
+    try {
+      const result = await transferAgent(transferringAgent.id, payload);
+      setTransferringAgent(null);
+      setTransferForm(INITIAL_TRANSFER_FORM);
+      setTransferAffectations([]);
+      setTransferPostes([]);
+      setSuccessMessage(
+        result.effective_immediately
+          ? "Mutation enregistrée."
+          : `Mutation planifiée au ${payload.date_effet}.`,
+      );
+      await fetchAgents();
+    } catch (err) {
+      setTransferError(getErrorMessage(err, "Impossible d'enregistrer la mutation."));
+    } finally {
+      setIsTransferring(false);
+    }
+  };
 
   const handleSearchChange = (value: string) => {
     setSearch(value);
@@ -496,9 +707,11 @@ export default function AgentsPage() {
             className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
           >
             <option value="">Tous les statuts</option>
-            <option value="encadrant">Encadrant</option>
-            <option value="maitrise">Maîtrise</option>
-            <option value="executant">Exécutant</option>
+            {(Object.keys(STATUT_LABELS) as UserStatut[]).map((statut) => (
+              <option key={statut} value={statut}>
+                {STATUT_LABELS[statut]}
+              </option>
+            ))}
           </select>
 
           <select
@@ -523,6 +736,19 @@ export default function AgentsPage() {
           </label>
         </div>
       </div>
+
+      {successMessage && (
+        <div
+          role="status"
+          className="flex items-start gap-2.5 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800"
+        >
+          <CheckCircle2
+            className="h-4 w-4 mt-0.5 shrink-0 text-emerald-600"
+            aria-hidden="true"
+          />
+          <span>{successMessage}</span>
+        </div>
+      )}
 
       {error && (
         <div
@@ -667,6 +893,15 @@ export default function AgentsPage() {
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => openTransferModal(agent)}
+                            title="Mutation / Changer de service"
+                            aria-label="Mutation / Changer de service"
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 transition-colors hover:bg-indigo-50 hover:text-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                          >
+                            <ArrowRightLeft className="h-4 w-4" aria-hidden="true" />
+                          </button>
                           <EditIconButton onClick={() => openEditModal(agent)} />
                           <DeleteIconButton onClick={() => openDeleteDialog(agent)} />
                         </div>
@@ -1004,6 +1239,258 @@ export default function AgentsPage() {
             </button>
           </div>
         </form>
+      </Modal>
+
+      {/* Modal Mutation / Changer de service */}
+      <Modal
+        isOpen={transferringAgent !== null}
+        onClose={closeTransferModal}
+        title="Mutation / Changer de service"
+        size="md"
+      >
+        {transferringAgent && (
+          <form onSubmit={handleTransferSubmit} className="space-y-4">
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm">
+              <div className="font-semibold text-slate-900">
+                <span className="font-mono text-xs text-slate-500 mr-1.5">
+                  {transferringAgent.matricule}
+                </span>
+                — {transferringAgent.prenom} {transferringAgent.nom}
+              </div>
+              <div className="mt-0.5 text-xs text-slate-600">
+                Rattachement actuel :{" "}
+                {[
+                  transferringAgent.service_nom,
+                  transferringAgent.departement_nom,
+                  transferringAgent.equipe_nom,
+                ]
+                  .filter((part): part is string => Boolean(part))
+                  .join(" · ") || "Aucun rattachement"}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="text-xs font-semibold text-slate-700">
+                Affectations en cours / à venir
+              </p>
+              {transferAffectationsLoading ? (
+                <div className="inline-flex items-center gap-2 text-xs text-slate-500">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  <span>Chargement des affectations...</span>
+                </div>
+              ) : (() => {
+                const today = getTodayIso();
+                const currentOrFuture = transferAffectations.filter(
+                  (aff) => aff.active || aff.date_fin === null || aff.date_fin >= today,
+                );
+                const history = transferAffectations.filter(
+                  (aff) => !aff.active && aff.date_fin !== null && aff.date_fin < today,
+                );
+                return (
+                  <div className="space-y-2">
+                    {currentOrFuture.length === 0 ? (
+                      <p className="text-xs text-slate-500">
+                        Aucune affectation de poste en cours ou à venir.
+                      </p>
+                    ) : (
+                      <ul className="divide-y divide-slate-100 rounded-md border border-slate-200 bg-white text-xs">
+                        {currentOrFuture.map((aff) => (
+                          <li key={aff.id} className="px-3 py-2">
+                            <span className="font-medium text-slate-900">
+                              {aff.service_nom} · {aff.departement_nom} · {aff.equipe_nom}
+                            </span>{" "}
+                            — {aff.poste_nom}{" "}
+                            <span className="text-slate-500">
+                              ({aff.date_debut} → {aff.date_fin ?? "en cours"})
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {history.length > 0 && (
+                      <details className="text-xs text-slate-500">
+                        <summary className="cursor-pointer font-medium hover:text-slate-700">
+                          Historique ({history.length})
+                        </summary>
+                        <ul className="mt-1 space-y-1 pl-2 border-l border-slate-200">
+                          {history.map((aff) => (
+                            <li key={aff.id}>
+                              {aff.service_nom} · {aff.equipe_nom} — {aff.poste_nom} (
+                              {aff.date_debut} → {aff.date_fin})
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    )}
+                  </div>
+                );
+              })()}
+            </div>
+
+            {transferError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-800"
+              >
+                <AlertCircle className="h-4 w-4 mt-0.5 shrink-0 text-red-600" aria-hidden="true" />
+                <span>{transferError}</span>
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="transfer-date-effet"
+                className="block text-sm font-medium text-slate-700"
+              >
+                Date d&apos;effet <span className="text-red-600">*</span>
+              </label>
+              <input
+                id="transfer-date-effet"
+                type="date"
+                required
+                value={transferForm.date_effet}
+                onChange={(event) =>
+                  setTransferForm((prev) => ({ ...prev, date_effet: event.target.value }))
+                }
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="transfer-service"
+                className="block text-sm font-medium text-slate-700"
+              >
+                Nouveau service <span className="text-red-600">*</span>
+              </label>
+              <select
+                id="transfer-service"
+                required
+                value={transferForm.service_id}
+                onChange={(event) => handleTransferServiceChange(event.target.value)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+              >
+                <option value="">Sélectionner un service...</option>
+                {services.map((service) => (
+                  <option key={service.id} value={service.id}>
+                    {service.nom} ({service.code})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="transfer-departement"
+                className="block text-sm font-medium text-slate-700"
+              >
+                Département
+              </label>
+              <select
+                id="transfer-departement"
+                value={transferForm.departement_id}
+                onChange={(event) => handleTransferDepartementChange(event.target.value)}
+                disabled={!transferForm.service_id}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20 disabled:bg-slate-50 disabled:text-slate-400"
+              >
+                <option value="">— Aucun département —</option>
+                {transferFilteredDepartements.map((dept) => (
+                  <option key={dept.id} value={dept.id}>
+                    {dept.nom} ({dept.code})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="transfer-equipe"
+                className="block text-sm font-medium text-slate-700"
+              >
+                Équipe
+              </label>
+              <select
+                id="transfer-equipe"
+                value={transferForm.equipe_id}
+                onChange={(event) => handleTransferEquipeChange(event.target.value)}
+                disabled={!transferForm.service_id}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20 disabled:bg-slate-50 disabled:text-slate-400"
+              >
+                <option value="">— Aucune équipe —</option>
+                {transferFilteredEquipes.map((team) => (
+                  <option key={team.id} value={team.id}>
+                    {team.nom}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {transferForm.equipe_id && (
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="transfer-poste"
+                  className="block text-sm font-medium text-slate-700"
+                >
+                  Poste
+                </label>
+                <select
+                  id="transfer-poste"
+                  value={transferForm.poste_id}
+                  onChange={(event) =>
+                    setTransferForm((prev) => ({ ...prev, poste_id: event.target.value }))
+                  }
+                  disabled={transferPostesLoading}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20 disabled:bg-slate-50 disabled:text-slate-400"
+                >
+                  <option value="">
+                    {transferPostesLoading ? "Chargement des postes..." : "— Aucun poste —"}
+                  </option>
+                  {transferPostes.map((poste) => {
+                    const activeAgents = poste.agents.filter((ag) => ag.active);
+                    const occupancy =
+                      activeAgents.length === 0
+                        ? "(Vacant)"
+                        : `(Occupé par ${activeAgents.map((ag) => `${ag.prenom} ${ag.nom}`).join(", ")})`;
+                    return (
+                      <option key={poste.poste_id} value={poste.poste_id}>
+                        {poste.nom} {occupancy}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+            )}
+
+            <div className="flex items-start gap-2 rounded-lg border border-blue-200/80 bg-blue-50/70 px-3 py-2.5 text-xs text-blue-900">
+              <Info className="h-4 w-4 mt-0.5 shrink-0 text-blue-600" aria-hidden="true" />
+              <span>
+                L&apos;ancienne affectation sera automatiquement clôturée à la veille de la date
+                d&apos;effet afin de conserver l&apos;historique dans l&apos;ancien service. La{" "}
+                <span className="font-mono">date_depart</span> reste réservée aux départs de
+                l&apos;entreprise.
+              </span>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={closeTransferModal}
+                disabled={isTransferring}
+                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                disabled={isTransferring}
+                className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {isTransferring && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+                <span>Valider la mutation</span>
+              </button>
+            </div>
+          </form>
+        )}
       </Modal>
 
       {/* Dialog de confirmation de suppression */}

@@ -264,6 +264,36 @@ export interface Agent {
   updated_at: string;
 }
 
+export interface AgentAffectation {
+  id: number;
+  equipe_id: number;
+  equipe_nom: string;
+  departement_id: number;
+  departement_nom: string;
+  service_id: number;
+  service_nom: string;
+  poste_id: number;
+  poste_nom: string;
+  date_debut: string;
+  date_fin: string | null;
+  active: boolean;
+}
+
+export interface AgentTransferPayload {
+  service_id: number;
+  departement_id: number | null;
+  equipe_id: number | null;
+  poste_id: number | null;
+  date_effet: string;
+}
+
+export interface AgentTransferResult {
+  agent: Agent;
+  closed_affectations: number;
+  created_affectation_id: number | null;
+  effective_immediately: boolean;
+}
+
 export interface AgentPayload {
   matricule: string;
   nom: string;
@@ -767,6 +797,20 @@ export async function detachAgentLinks(id: number): Promise<void> {
   return apiFetch<void>(`/admin/agents/${id}/detach-links`, {
     method: "POST",
     body: JSON.stringify({}),
+  });
+}
+
+export async function listAgentAffectations(agentId: number): Promise<AgentAffectation[]> {
+  return apiFetch<AgentAffectation[]>(`/admin/agents/${agentId}/affectations`);
+}
+
+export async function transferAgent(
+  agentId: number,
+  payload: AgentTransferPayload,
+): Promise<AgentTransferResult> {
+  return apiFetch<AgentTransferResult>(`/admin/agents/${agentId}/transfer`, {
+    method: "POST",
+    body: JSON.stringify(payload),
   });
 }
 

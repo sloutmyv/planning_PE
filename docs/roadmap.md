@@ -322,18 +322,25 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Objectif** : Gérer la mutation / changement de service d'un agent sans utiliser `date_depart`, compacter les lignes de la modale `Composition`, pré-charger les 12 jours fériés légaux de Nouvelle-Calédonie et clarifier les libellés Statut / Rôle des agents.
 
 **Livrables** :
-- [ ] **Mutation / changement de service d'un agent (Option A)** :
+- [x] **Mutation / changement de service d'un agent (Option A)** :
   - `GET /api/v1/admin/agents/{id}/affectations` : historique et affectations en cours d'un agent (service, département, équipe, poste, `date_debut`, `date_fin`, `active`)
   - `POST /api/v1/admin/agents/{id}/transfer` (`service_id`, `departement_id?`, `equipe_id?`, `poste_id?`, `date_effet`) : clôture automatique à `date_effet - 1 jour` des affectations actives débutant `< date_effet` (`409 CONFLICT_OVERLAP` si une affectation débute `>= date_effet` ou si le poste cible est déjà occupé), création optionnelle de la nouvelle affectation à `date_effet`, mise à jour du rattachement courant (`effective_immediately = true` si `poste_id` est nul ou `date_effet <= today`) ; `date_depart` reste strictement réservée au départ de l'entreprise
   - Modale **« Mutation / Changer de service »** dans `/admin/agents`
-- [ ] **Composition d'équipe sur 1 ligne sans `({role})`** :
+- [x] **Composition d'équipe sur 1 ligne sans `({role})`** :
   - Dans la modale `Composition`, chaque ligne d'agent et de plan de roulement affiche toutes les informations (matricule, prénom nom, période `début → fin`, badge d'état, icônes `Modifier`/`Supprimer`) sur **une seule ligne** et ne précise plus `(agent)` / le rôle à côté de la ressource
-- [ ] **Référentiel des jours fériés Nouvelle-Calédonie (Code du travail NC art. Lp. 232-1)** :
+- [x] **Référentiel des jours fériés Nouvelle-Calédonie (Code du travail NC art. Lp. 232-1)** :
   - 12 jours fériés légaux NC : 9 fixes annuels (`date_annuel`, globaux : 1er janv., 1er mai, 8 mai, 14 juil., 15 août, 24 sept., 1er nov., 11 nov., 25 déc.) + 3 mobiles spécifiques (`chome_specifique`, globaux, calculés depuis Pâques : Lundi de Pâques +1j, Jeudi de l'Ascension +39j, Lundi de Pentecôte +50j)
   - Commande CLI idempotente `python -m app.cli seed-jours-feries [--start-year 2026 --end-year 2030]`
-- [ ] **Libellés Statut et Rôle dans Agents** :
+- [x] **Libellés Statut et Rôle dans Agents** :
   - Statut (valeurs techniques inchangées `executant`/`maitrise`/`encadrant`) : libellés affichés dans l'ordre **`Agent`** / **`Maîtrise`** / **`Cadre`**
   - Rôle (valeurs techniques inchangées `admin`/`cadre`/`manager`/`agent`) : `agent` affiché en **`Exécutant`** (`Admin` / `Cadre` / `Manager` / `Exécutant`)
+
+**Validation (2026-12-22)** :
+- Build Docker `planning-pe:dev` : OK (aucune migration DB requise)
+- Vitest (`frontend-test`) : 7 fichiers / 21 tests passés
+- Seed live `python -m app.cli seed-jours-feries` : 9 fixes + 15 spécifiques (2026–2030) = 24 créés au 1er passage, 0 au 2e (idempotent)
+- Pytest (`planning_pe_test`, Redis `/1`) : 70/70 passés (`63` sur les autres fichiers + `7/7` sur `test_agents.py` après correction de la date de reprise de `poste_a` dans le test de mutation future)
+- Smoke checks live (`:8080`) : health OK, 9 jours fixes NC (dont `24/09 Fête de la Citoyenneté`), 15 jours mobiles 2026–2030 (dont `2026-04-06 Lundi de Pâques`), 62 agents intacts, `GET /api/v1/admin/agents/{id}/affectations` OK
 
 **Critères d'acceptation** :
 - `GET /api/v1/admin/agents/{id}/affectations` retourne l'historique et les affectations en cours enrichies (service, département, équipe, poste, dates, `active`)
@@ -640,7 +647,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 2 | 2.7 Multi-services, ordre & composition | Validé | 2026-12-21 | 2026-12-21 | 97df345 |
 | 2 | 2.8 Roulements 24h/24, JF 2 cat & UX admin | Validé | 2026-12-21 | 2026-12-21 | 14fea15 |
 | 2 | 2.9 Simplification Équipes/Postes, anti-chevauchement & UX | Validé | 2026-12-22 | 2026-12-22 | aaaa1e4 |
-| 2 | 2.10 Mutation agent, composition 1 ligne, JF NC & libellés | En cours | 2026-12-22 | — | — |
+| 2 | 2.10 Mutation agent, composition 1 ligne, JF NC & libellés | Validé | 2026-12-22 | 2026-12-22 | — |
 | 3 | 3.1 Affectations | À faire | — | — | — |
 | 3 | 3.2 Génération | À faire | — | — | — |
 | 3 | 3.3 Régénération | À faire | — | — | — |

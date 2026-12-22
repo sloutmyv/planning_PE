@@ -1,4 +1,6 @@
 """Endpoints CRUD d'administration pour les Agents (Users)."""
+from datetime import date, timedelta
+
 from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
@@ -9,11 +11,19 @@ from app.core.deps import require_admin
 from app.core.exceptions import AppError
 from app.models.affectation_agent_poste import AffectationAgentPoste
 from app.models.departement import Departement
+from app.models.equipe_poste import EquipePoste
 from app.models.poste import Poste
 from app.models.service import Service
 from app.models.team import Team
 from app.models.user import TypeAgent, User, UserRole, UserStatut
-from app.schemas.agent import AgentCreate, AgentOut, AgentUpdate
+from app.schemas.agent import (
+    AgentAffectationOut,
+    AgentCreate,
+    AgentOut,
+    AgentTransferOut,
+    AgentTransferRequest,
+    AgentUpdate,
+)
 from app.schemas.common import PaginatedResponse, build_paginated
 from app.services.deletion_guard import build_link_group, raise_conflict_in_use
 
@@ -393,3 +403,247 @@ async def detach_agent_links(
             "affectations_agent_poste": int(aff_res.rowcount or 0),
         }
     }
+
+
+@router.get("/{agent_id}/affectations", response_model=list[AgentAffectationOut])
+async def list_agent_affectations(
+    agent_id: int,
+    db: AsyncSession = Depends(get_db),
+) -> list[AgentAffectationOut]:
+    """Liste l'historique des affectations poste d'un agent (plus récentes en premier)."""
+    await _get_agent_or_404(db, agent_id)
+    rows = (
+        await db.execute(
+            select(
+                AffectationAgentPoste,
+                Team.nom,
+                Departement.id,
+                Departement.nom,
+                Service.id,
+                Service.nom,
+                Poste.nom,
+            )
+            .join(Team, AffectationAgentPoste.equipe_id == Team.id)
+            .join(Departement, Team.departement_id == Departement.id)
+            .join(Service, Departement.service_id == Service.id)
+            .join(Poste, AffectationAgentPoste.poste_id == Poste.id)
+            .where(AffectationAgentPoste.user_id == agent_id)
+            .order_by(
+                AffectationAgentPoste.date_debut.desc(),
+                AffectationAgentPoste.id.desc(),
+            )
+        )
+    ).all()
+
+    today = date.today()
+    return [
+        AgentAffectationOut(
+            id=aff.id,
+            equipe_id=aff.equipe_id,
+            equipe_nom=equipe_nom,
+            departement_id=dept_id,
+            departement_nom=dept_nom,
+            service_id=service_id,
+            service_nom=service_nom,
+            poste_id=aff.poste_id,
+            poste_nom=poste_nom,
+            date_debut=aff.date_debut,
+            date_fin=aff.date_fin,
+            active=aff.date_debut <= today
+            and (aff.date_fin is None or aff.date_fin >= today),
+        )
+        for aff, equipe_nom, dept_id, dept_nom, service_id, service_nom, poste_nom in rows
+    ]
+
+
+@router.post("/{agent_id}/transfer", response_model=AgentTransferOut)
+async def transfer_agent(
+    agent_id: int,
+    payload: AgentTransferRequest,
+    db: AsyncSession = Depends(get_db),
+) -> AgentTransferOut:
+    """Mute un agent vers un nouveau service/département/équipe/poste à une date d'effet."""
+    agent = await _get_agent_or_404(db, agent_id)
+    agent_pk = agent.id
+
+    service_exists = (
+        await db.execute(select(Service.id).where(Service.id == payload.service_id))
+    ).scalar_one_or_none()
+    if service_exists is None:
+        raise AppError(404, "Service introuvable", "NOT_FOUND", field="service_id")
+
+    target_departement_id: int | None
+    target_equipe_id: int | None
+    if payload.equipe_id is not None:
+        team_row = (
+            await db.execute(
+                select(Team, Departement)
+                .join(Departement, Team.departement_id == Departement.id)
+                .where(Team.id == payload.equipe_id)
+            )
+        ).one_or_none()
+        if team_row is None:
+            raise AppError(404, "Équipe introuvable", "NOT_FOUND", field="equipe_id")
+        team, dept = team_row
+        if dept.service_id != payload.service_id:
+            raise AppError(
+                422,
+                "Cette équipe n'appartient pas au service cible",
+                "VALIDATION_ERROR",
+                field="equipe_id",
+            )
+        if (
+            payload.departement_id is not None
+            and payload.departement_id != team.departement_id
+        ):
+            raise AppError(
+                422,
+                "Cette équipe n'appartient pas au département sélectionné",
+                "VALIDATION_ERROR",
+                field="departement_id",
+            )
+        target_departement_id = team.departement_id
+        target_equipe_id = team.id
+    elif payload.departement_id is not None:
+        dept = (
+            await db.execute(
+                select(Departement).where(Departement.id == payload.departement_id)
+            )
+        ).scalar_one_or_none()
+        if dept is None:
+            raise AppError(
+                404,
+                "Département introuvable",
+                "NOT_FOUND",
+                field="departement_id",
+            )
+        if dept.service_id != payload.service_id:
+            raise AppError(
+                422,
+                "Ce département n'appartient pas au service cible",
+                "VALIDATION_ERROR",
+                field="departement_id",
+            )
+        target_departement_id = dept.id
+        target_equipe_id = None
+    else:
+        target_departement_id = None
+        target_equipe_id = None
+
+    if payload.poste_id is not None:
+        ep_exists = (
+            await db.execute(
+                select(EquipePoste.id).where(
+                    EquipePoste.equipe_id == target_equipe_id,
+                    EquipePoste.poste_id == payload.poste_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if ep_exists is None:
+            raise AppError(
+                404,
+                "Ce poste n'est pas rattaché à l'équipe cible",
+                "NOT_FOUND",
+                field="poste_id",
+            )
+
+    overlapping_affs = (
+        (
+            await db.execute(
+                select(AffectationAgentPoste)
+                .where(
+                    AffectationAgentPoste.user_id == agent_pk,
+                    or_(
+                        AffectationAgentPoste.date_fin.is_(None),
+                        AffectationAgentPoste.date_fin >= payload.date_effet,
+                    ),
+                )
+                .order_by(
+                    AffectationAgentPoste.date_debut.asc(),
+                    AffectationAgentPoste.id.asc(),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    for aff in overlapping_affs:
+        if aff.date_debut >= payload.date_effet:
+            raise AppError(
+                409,
+                (
+                    f"Cet agent possède déjà une affectation débutant le {aff.date_debut.isoformat()} "
+                    f"(date d'effet demandée : {payload.date_effet.isoformat()}). "
+                    "Choisissez une date d'effet postérieure ou supprimez d'abord cette affectation."
+                ),
+                "CONFLICT_OVERLAP",
+                field="date_effet",
+            )
+
+    closed_affectations = 0
+    close_date = payload.date_effet - timedelta(days=1)
+    for aff in overlapping_affs:
+        aff.date_fin = close_date
+        closed_affectations += 1
+
+    await db.flush()
+
+    created_affectation_id: int | None = None
+    if payload.poste_id is not None:
+        assert target_equipe_id is not None
+        occ_user = (
+            await db.execute(
+                select(User)
+                .join(
+                    AffectationAgentPoste,
+                    AffectationAgentPoste.user_id == User.id,
+                )
+                .where(
+                    AffectationAgentPoste.equipe_id == target_equipe_id,
+                    AffectationAgentPoste.poste_id == payload.poste_id,
+                    AffectationAgentPoste.date_debut <= date.max,
+                    or_(
+                        AffectationAgentPoste.date_fin.is_(None),
+                        AffectationAgentPoste.date_fin >= payload.date_effet,
+                    ),
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if occ_user is not None:
+            occ_prenom = occ_user.prenom
+            occ_nom = occ_user.nom
+            await db.rollback()
+            raise AppError(
+                409,
+                f"Ce poste est déjà occupé par {occ_prenom} {occ_nom} dans cette équipe sur cette période",
+                "CONFLICT_OVERLAP",
+                field="poste_id",
+            )
+
+        new_aff = AffectationAgentPoste(
+            user_id=agent_pk,
+            equipe_id=target_equipe_id,
+            poste_id=payload.poste_id,
+            date_debut=payload.date_effet,
+            date_fin=None,
+        )
+        db.add(new_aff)
+        await db.flush()
+        created_affectation_id = new_aff.id
+
+    today = date.today()
+    effective_immediately = (payload.poste_id is None) or (payload.date_effet <= today)
+    if effective_immediately:
+        agent.service_id = payload.service_id
+        agent.departement_id = target_departement_id
+        agent.equipe_id = target_equipe_id
+
+    await db.commit()
+    return AgentTransferOut(
+        agent=await _load_agent_out(db, agent_pk),
+        closed_affectations=closed_affectations,
+        created_affectation_id=created_affectation_id,
+        effective_immediately=effective_immediately,
+    )

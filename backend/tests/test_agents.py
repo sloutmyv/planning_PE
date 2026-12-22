@@ -1,5 +1,5 @@
-"""Tests CRUD et validations pour les Agents (Étape B)."""
-from datetime import date
+"""Tests CRUD et validations pour les Agents (Étape B & Bloc 2.10)."""
+from datetime import date, timedelta
 
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -430,3 +430,434 @@ async def test_agents_self_protection_and_rbac(
         headers=user_headers,
     )
     assert forbidden_resp.status_code == 403
+
+
+async def _create_transfer_setup(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+) -> dict:
+    svc_a = (
+        await api_client.post(
+            "/api/v1/admin/services",
+            headers=admin_auth_headers,
+            json={"code": "SVC_A", "nom": "Service A"},
+        )
+    ).json()
+    dept_a = (
+        await api_client.post(
+            "/api/v1/admin/departements",
+            headers=admin_auth_headers,
+            json={"code": "DEPT_A", "nom": "Département A", "service_id": svc_a["id"]},
+        )
+    ).json()
+    team_a = (
+        await api_client.post(
+            "/api/v1/admin/equipes",
+            headers=admin_auth_headers,
+            json={"nom": "Équipe A", "departement_id": dept_a["id"]},
+        )
+    ).json()
+    poste_a = (
+        await api_client.post(
+            "/api/v1/admin/postes",
+            headers=admin_auth_headers,
+            json={"nom": "Poste A"},
+        )
+    ).json()
+    await api_client.post(
+        f"/api/v1/admin/equipes/{team_a['id']}/postes",
+        headers=admin_auth_headers,
+        json={"poste_id": poste_a["id"]},
+    )
+
+    svc_b = (
+        await api_client.post(
+            "/api/v1/admin/services",
+            headers=admin_auth_headers,
+            json={"code": "SVC_B", "nom": "Service B"},
+        )
+    ).json()
+    dept_b = (
+        await api_client.post(
+            "/api/v1/admin/departements",
+            headers=admin_auth_headers,
+            json={"code": "DEPT_B", "nom": "Département B", "service_id": svc_b["id"]},
+        )
+    ).json()
+    team_b = (
+        await api_client.post(
+            "/api/v1/admin/equipes",
+            headers=admin_auth_headers,
+            json={"nom": "Équipe B", "departement_id": dept_b["id"]},
+        )
+    ).json()
+    poste_b = (
+        await api_client.post(
+            "/api/v1/admin/postes",
+            headers=admin_auth_headers,
+            json={"nom": "Poste B"},
+        )
+    ).json()
+    await api_client.post(
+        f"/api/v1/admin/equipes/{team_b['id']}/postes",
+        headers=admin_auth_headers,
+        json={"poste_id": poste_b["id"]},
+    )
+
+    return {
+        "svc_a": svc_a,
+        "dept_a": dept_a,
+        "team_a": team_a,
+        "poste_a": poste_a,
+        "svc_b": svc_b,
+        "dept_b": dept_b,
+        "team_b": team_b,
+        "poste_b": poste_b,
+    }
+
+
+async def test_agent_transfer_immediate_with_poste_and_history(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+) -> None:
+    setup = await _create_transfer_setup(api_client, admin_auth_headers)
+    today = date.today()
+    start_a = today - timedelta(days=30)
+
+    agent = (
+        await api_client.post(
+            "/api/v1/admin/agents",
+            headers=admin_auth_headers,
+            json={
+                "matricule": "TR001",
+                "nom": "Muté",
+                "prenom": "Jean",
+                "service_id": setup["svc_a"]["id"],
+                "departement_id": setup["dept_a"]["id"],
+                "equipe_id": setup["team_a"]["id"],
+            },
+        )
+    ).json()
+
+    assign_resp = await api_client.post(
+        f"/api/v1/admin/equipes/{setup['team_a']['id']}/postes/{setup['poste_a']['id']}/agents",
+        headers=admin_auth_headers,
+        json={"user_id": agent["id"], "date_debut": start_a.isoformat()},
+    )
+    assert assign_resp.status_code == 201
+
+    transfer_resp = await api_client.post(
+        f"/api/v1/admin/agents/{agent['id']}/transfer",
+        headers=admin_auth_headers,
+        json={
+            "service_id": setup["svc_b"]["id"],
+            "departement_id": setup["dept_b"]["id"],
+            "equipe_id": setup["team_b"]["id"],
+            "poste_id": setup["poste_b"]["id"],
+            "date_effet": today.isoformat(),
+        },
+    )
+    assert transfer_resp.status_code == 200
+    body = transfer_resp.json()
+    assert body["closed_affectations"] == 1
+    assert body["created_affectation_id"] is not None
+    assert body["effective_immediately"] is True
+    assert body["agent"]["service_id"] == setup["svc_b"]["id"]
+    assert body["agent"]["service_nom"] == "Service B"
+    assert body["agent"]["departement_id"] == setup["dept_b"]["id"]
+    assert body["agent"]["departement_nom"] == "Département B"
+    assert body["agent"]["equipe_id"] == setup["team_b"]["id"]
+    assert body["agent"]["equipe_nom"] == "Équipe B"
+
+    history_resp = await api_client.get(
+        f"/api/v1/admin/agents/{agent['id']}/affectations",
+        headers=admin_auth_headers,
+    )
+    assert history_resp.status_code == 200
+    history = history_resp.json()
+    assert len(history) == 2
+
+    current_aff, old_aff = history
+    assert current_aff["id"] == body["created_affectation_id"]
+    assert current_aff["service_id"] == setup["svc_b"]["id"]
+    assert current_aff["service_nom"] == "Service B"
+    assert current_aff["departement_id"] == setup["dept_b"]["id"]
+    assert current_aff["equipe_id"] == setup["team_b"]["id"]
+    assert current_aff["poste_id"] == setup["poste_b"]["id"]
+    assert current_aff["date_debut"] == today.isoformat()
+    assert current_aff["date_fin"] is None
+    assert current_aff["active"] is True
+
+    assert old_aff["service_id"] == setup["svc_a"]["id"]
+    assert old_aff["equipe_id"] == setup["team_a"]["id"]
+    assert old_aff["poste_id"] == setup["poste_a"]["id"]
+    assert old_aff["date_debut"] == start_a.isoformat()
+    assert old_aff["date_fin"] == (today - timedelta(days=1)).isoformat()
+    assert old_aff["active"] is False
+
+
+async def test_agent_transfer_without_poste_and_future_scheduled(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+) -> None:
+    setup = await _create_transfer_setup(api_client, admin_auth_headers)
+    today = date.today()
+    start_a = today - timedelta(days=20)
+
+    # 1. Mutation sans poste : clôture ancienne affectation, maj immédiate rattachement
+    agent1 = (
+        await api_client.post(
+            "/api/v1/admin/agents",
+            headers=admin_auth_headers,
+            json={
+                "matricule": "TR002",
+                "nom": "SansPoste",
+                "prenom": "Luc",
+                "service_id": setup["svc_a"]["id"],
+                "departement_id": setup["dept_a"]["id"],
+                "equipe_id": setup["team_a"]["id"],
+            },
+        )
+    ).json()
+    assert (
+        await api_client.post(
+            f"/api/v1/admin/equipes/{setup['team_a']['id']}/postes/{setup['poste_a']['id']}/agents",
+            headers=admin_auth_headers,
+            json={"user_id": agent1["id"], "date_debut": start_a.isoformat()},
+        )
+    ).status_code == 201
+
+    no_poste_resp = await api_client.post(
+        f"/api/v1/admin/agents/{agent1['id']}/transfer",
+        headers=admin_auth_headers,
+        json={
+            "service_id": setup["svc_b"]["id"],
+            "departement_id": setup["dept_b"]["id"],
+            "date_effet": today.isoformat(),
+        },
+    )
+    assert no_poste_resp.status_code == 200
+    np_body = no_poste_resp.json()
+    assert np_body["closed_affectations"] == 1
+    assert np_body["created_affectation_id"] is None
+    assert np_body["effective_immediately"] is True
+    assert np_body["agent"]["service_id"] == setup["svc_b"]["id"]
+    assert np_body["agent"]["departement_id"] == setup["dept_b"]["id"]
+    assert np_body["agent"]["equipe_id"] is None
+
+    # 2. Mutation planifiée future avec poste : rattachement courant conservé
+    future_date = today + timedelta(days=15)
+    agent2 = (
+        await api_client.post(
+            "/api/v1/admin/agents",
+            headers=admin_auth_headers,
+            json={
+                "matricule": "TR003",
+                "nom": "Futur",
+                "prenom": "Alice",
+                "service_id": setup["svc_a"]["id"],
+                "departement_id": setup["dept_a"]["id"],
+                "equipe_id": setup["team_a"]["id"],
+            },
+        )
+    ).json()
+    assert (
+        await api_client.post(
+            f"/api/v1/admin/equipes/{setup['team_a']['id']}/postes/{setup['poste_a']['id']}/agents",
+            headers=admin_auth_headers,
+            json={"user_id": agent2["id"], "date_debut": today.isoformat()},
+        )
+    ).status_code == 201
+
+    future_resp = await api_client.post(
+        f"/api/v1/admin/agents/{agent2['id']}/transfer",
+        headers=admin_auth_headers,
+        json={
+            "service_id": setup["svc_b"]["id"],
+            "equipe_id": setup["team_b"]["id"],
+            "poste_id": setup["poste_b"]["id"],
+            "date_effet": future_date.isoformat(),
+        },
+    )
+    assert future_resp.status_code == 200
+    f_body = future_resp.json()
+    assert f_body["closed_affectations"] == 1
+    assert f_body["created_affectation_id"] is not None
+    assert f_body["effective_immediately"] is False
+    # Rattachement courant toujours sur service A
+    assert f_body["agent"]["service_id"] == setup["svc_a"]["id"]
+    assert f_body["agent"]["departement_id"] == setup["dept_a"]["id"]
+    assert f_body["agent"]["equipe_id"] == setup["team_a"]["id"]
+
+    f_hist = (
+        await api_client.get(
+            f"/api/v1/admin/agents/{agent2['id']}/affectations",
+            headers=admin_auth_headers,
+        )
+    ).json()
+    assert len(f_hist) == 2
+    assert f_hist[0]["date_debut"] == future_date.isoformat()
+    assert f_hist[0]["active"] is False
+    assert f_hist[1]["date_fin"] == (future_date - timedelta(days=1)).isoformat()
+    assert f_hist[1]["active"] is True
+
+
+async def test_agent_transfer_errors_conflicts_and_validations(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+) -> None:
+    setup = await _create_transfer_setup(api_client, admin_auth_headers)
+    today = date.today()
+
+    agent = (
+        await api_client.post(
+            "/api/v1/admin/agents",
+            headers=admin_auth_headers,
+            json={
+                "matricule": "TR_ERR",
+                "nom": "Erreur",
+                "prenom": "Marc",
+                "service_id": setup["svc_a"]["id"],
+                "departement_id": setup["dept_a"]["id"],
+                "equipe_id": setup["team_a"]["id"],
+            },
+        )
+    ).json()
+    occupant = (
+        await api_client.post(
+            "/api/v1/admin/agents",
+            headers=admin_auth_headers,
+            json={
+                "matricule": "TR_OCC",
+                "nom": "Occupant",
+                "prenom": "Paul",
+                "service_id": setup["svc_b"]["id"],
+                "departement_id": setup["dept_b"]["id"],
+                "equipe_id": setup["team_b"]["id"],
+            },
+        )
+    ).json()
+
+    # 404 agent inconnu (GET affectations & POST transfer)
+    assert (
+        await api_client.get(
+            "/api/v1/admin/agents/999999/affectations",
+            headers=admin_auth_headers,
+        )
+    ).status_code == 404
+    assert (
+        await api_client.post(
+            "/api/v1/admin/agents/999999/transfer",
+            headers=admin_auth_headers,
+            json={"service_id": setup["svc_b"]["id"], "date_effet": today.isoformat()},
+        )
+    ).status_code == 404
+
+    # 404 service inconnu
+    bad_svc = await api_client.post(
+        f"/api/v1/admin/agents/{agent['id']}/transfer",
+        headers=admin_auth_headers,
+        json={"service_id": 999999, "date_effet": today.isoformat()},
+    )
+    assert bad_svc.status_code == 404
+    assert bad_svc.json()["field"] == "service_id"
+
+    # 422 poste_id sans equipe_id
+    no_eq = await api_client.post(
+        f"/api/v1/admin/agents/{agent['id']}/transfer",
+        headers=admin_auth_headers,
+        json={
+            "service_id": setup["svc_b"]["id"],
+            "poste_id": setup["poste_b"]["id"],
+            "date_effet": today.isoformat(),
+        },
+    )
+    assert no_eq.status_code == 422
+
+    # 422 hiérarchie incohérente : équipe d'un autre service
+    wrong_eq = await api_client.post(
+        f"/api/v1/admin/agents/{agent['id']}/transfer",
+        headers=admin_auth_headers,
+        json={
+            "service_id": setup["svc_a"]["id"],
+            "equipe_id": setup["team_b"]["id"],
+            "date_effet": today.isoformat(),
+        },
+    )
+    assert wrong_eq.status_code == 422
+    assert wrong_eq.json()["field"] == "equipe_id"
+
+    # 404 poste inconnu / non rattaché à l'équipe cible
+    bad_poste = await api_client.post(
+        f"/api/v1/admin/agents/{agent['id']}/transfer",
+        headers=admin_auth_headers,
+        json={
+            "service_id": setup["svc_b"]["id"],
+            "equipe_id": setup["team_b"]["id"],
+            "poste_id": 999999,
+            "date_effet": today.isoformat(),
+        },
+    )
+    assert bad_poste.status_code == 404
+    assert bad_poste.json()["field"] == "poste_id"
+
+    # 409 CONFLICT_OVERLAP si affectation existante débute >= date_effet
+    assert (
+        await api_client.post(
+            f"/api/v1/admin/equipes/{setup['team_a']['id']}/postes/{setup['poste_a']['id']}/agents",
+            headers=admin_auth_headers,
+            json={"user_id": agent["id"], "date_debut": today.isoformat()},
+        )
+    ).status_code == 201
+
+    overlap_self = await api_client.post(
+        f"/api/v1/admin/agents/{agent['id']}/transfer",
+        headers=admin_auth_headers,
+        json={
+            "service_id": setup["svc_b"]["id"],
+            "equipe_id": setup["team_b"]["id"],
+            "poste_id": setup["poste_b"]["id"],
+            "date_effet": today.isoformat(),
+        },
+    )
+    assert overlap_self.status_code == 409
+    assert overlap_self.json()["code"] == "CONFLICT_OVERLAP"
+    assert overlap_self.json()["field"] == "date_effet"
+
+    # 409 CONFLICT_OVERLAP si poste cible déjà occupé par un autre agent (vérifie rollback propre)
+    assert (
+        await api_client.post(
+            f"/api/v1/admin/equipes/{setup['team_b']['id']}/postes/{setup['poste_b']['id']}/agents",
+            headers=admin_auth_headers,
+            json={
+                "user_id": occupant["id"],
+                "date_debut": (today - timedelta(days=5)).isoformat(),
+            },
+        )
+    ).status_code == 201
+
+    later_date = today + timedelta(days=5)
+    overlap_poste = await api_client.post(
+        f"/api/v1/admin/agents/{agent['id']}/transfer",
+        headers=admin_auth_headers,
+        json={
+            "service_id": setup["svc_b"]["id"],
+            "equipe_id": setup["team_b"]["id"],
+            "poste_id": setup["poste_b"]["id"],
+            "date_effet": later_date.isoformat(),
+        },
+    )
+    assert overlap_poste.status_code == 409
+    assert overlap_poste.json()["code"] == "CONFLICT_OVERLAP"
+    assert overlap_poste.json()["field"] == "poste_id"
+    assert "Paul Occupant" in overlap_poste.json()["detail"]
+
+    # Vérifier que l'affectation d'origine de l'agent n'a PAS été clôturée après le rollback
+    hist_after_rollback = (
+        await api_client.get(
+            f"/api/v1/admin/agents/{agent['id']}/affectations",
+            headers=admin_auth_headers,
+        )
+    ).json()
+    assert len(hist_after_rollback) == 1
+    assert hist_after_rollback[0]["date_fin"] is None

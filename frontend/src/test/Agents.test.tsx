@@ -6,10 +6,13 @@ import { AppRoutes } from "../App";
 import { AuthProvider } from "../context/AuthContext";
 import type {
   Agent,
+  AgentAffectation,
+  AgentTransferResult,
   Departement,
   PaginatedResponse,
   Service,
   Team,
+  TeamComposition,
 } from "../lib/adminApi";
 import type { AuthUser, TokenResponse } from "../lib/api";
 
@@ -241,6 +244,12 @@ describe("Planning PE — CRUD Agents simplifié", () => {
     expect(await screen.findByRole("heading", { name: "Agents" })).toBeInTheDocument();
     expect(await screen.findByText("Aucun agent trouvé.")).toBeInTheDocument();
 
+    const statutFilterSelect = screen.getByLabelText("Filtrer par statut");
+    const statutFilterOptions = within(statutFilterSelect)
+      .getAllByRole("option")
+      .map((opt) => opt.textContent);
+    expect(statutFilterOptions).toEqual(["Tous les statuts", "Agent", "Maîtrise", "Cadre"]);
+
     await user.click(screen.getByRole("button", { name: /Nouvel agent/i }));
 
     const dialog = await screen.findByRole("dialog", { name: /Nouvel agent/i });
@@ -249,12 +258,26 @@ describe("Planning PE — CRUD Agents simplifié", () => {
     expect(within(dialog).queryByLabelText(/TOP 5/i)).not.toBeInTheDocument();
     expect(within(dialog).queryByLabelText(/Éligible dérogation 60h/i)).not.toBeInTheDocument();
 
+    const roleSelect = within(dialog).getByLabelText(/^Rôle$/i);
+    expect(
+      within(roleSelect)
+        .getAllByRole("option")
+        .map((opt) => opt.textContent),
+    ).toEqual(["Admin", "Cadre", "Manager", "Exécutant"]);
+
+    const statutSelect = within(dialog).getByLabelText(/^Statut$/i);
+    expect(
+      within(statutSelect)
+        .getAllByRole("option")
+        .map((opt) => opt.textContent),
+    ).toEqual(["Agent", "Maîtrise", "Cadre"]);
+
     await user.type(within(dialog).getByLabelText(/Matricule/i), "AG042");
     await user.type(within(dialog).getByLabelText(/^Nom/i), "Durand");
     await user.type(within(dialog).getByLabelText(/^Prénom/i), "Sophie");
     await user.type(within(dialog).getByLabelText(/^Email$/i), "s.durand@planning-pe.local");
-    await user.selectOptions(within(dialog).getByLabelText(/^Rôle$/i), "cadre");
-    await user.selectOptions(within(dialog).getByLabelText(/^Statut$/i), "encadrant");
+    await user.selectOptions(roleSelect, "cadre");
+    await user.selectOptions(statutSelect, "encadrant");
 
     expect(
       within(dialog).getByText(/Modification des plannings de tout son service/i),
@@ -264,6 +287,7 @@ describe("Planning PE — CRUD Agents simplifié", () => {
 
     expect(await screen.findByText("Durand Sophie")).toBeInTheDocument();
     expect(screen.getByText("Écriture service")).toBeInTheDocument();
+    expect(screen.getAllByText("Cadre").length).toBeGreaterThanOrEqual(2);
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
@@ -285,6 +309,279 @@ describe("Planning PE — CRUD Agents simplifié", () => {
             departement_id: null,
             equipe_id: null,
             is_active: true,
+          }),
+        }),
+      );
+      expect(listCalls).toBe(2);
+    });
+  });
+
+  it("affiche les libellés Agent / Maîtrise / Cadre et Exécutant dans le tableau", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (url.endsWith("/api/v1/auth/refresh")) {
+        return jsonResponse(makeTokenResponse(), 200);
+      }
+      if (url.startsWith("/api/v1/admin/services") && method === "GET") {
+        return jsonResponse(makeEmptyServicesResponse(), 200);
+      }
+      if (url.startsWith("/api/v1/admin/departements") && method === "GET") {
+        return jsonResponse(makeEmptyDepartementsResponse(), 200);
+      }
+      if (url.startsWith("/api/v1/admin/equipes") && method === "GET") {
+        return jsonResponse(makeEmptyEquipesResponse(), 200);
+      }
+      if (url.startsWith("/api/v1/admin/agents") && method === "GET") {
+        return jsonResponse(
+          { items: [ACTIVE_AGENT], total: 1, page: 1, page_size: 20, pages: 1 },
+          200,
+        );
+      }
+      return jsonResponse({ detail: `Unexpected URL: ${method} ${url}` }, 500);
+    });
+
+    renderWithRouter("/admin/agents");
+
+    const row = (await screen.findByText("Dupont Jean")).closest("tr") as HTMLElement;
+    expect(within(row).getByText("Agent")).toBeInTheDocument();
+    expect(within(row).getByText("Exécutant")).toBeInTheDocument();
+  });
+
+  it("ouvre la modale Mutation / Changer de service, charge les affectations et soumet le transfert", async () => {
+    const services: Service[] = [
+      {
+        id: 1,
+        code: "CN",
+        nom: "Centrale Nouméa",
+        fuseau_horaire: "Pacific/Noumea",
+        adresse: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: 2,
+        code: "PR",
+        nom: "Centrale Prony",
+        fuseau_horaire: "Pacific/Noumea",
+        adresse: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+
+    const departements: Departement[] = [
+      {
+        id: 10,
+        code: "PROD",
+        nom: "Production",
+        service_id: 1,
+        service_nom: "Centrale Nouméa",
+        ordre: 10,
+        date_cloture: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: 11,
+        code: "MAINT",
+        nom: "Maintenance",
+        service_id: 2,
+        service_nom: "Centrale Prony",
+        ordre: 10,
+        date_cloture: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+
+    const targetTeam: Team = {
+      id: 25,
+      nom: "Équipe Prony B",
+      description: null,
+      departement_id: 11,
+      departement_nom: "Maintenance",
+      ordre: 10,
+      couleur: "#10B981",
+      manager_id: null,
+      manager_nom: null,
+      effectif_cible: 4,
+      postes_count: 1,
+      agents_count: 0,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+
+    const affectations: AgentAffectation[] = [
+      {
+        id: 90,
+        equipe_id: 20,
+        equipe_nom: "Équipe A",
+        departement_id: 10,
+        departement_nom: "Production",
+        service_id: 1,
+        service_nom: "Centrale Nouméa",
+        poste_id: 30,
+        poste_nom: "Opérateur",
+        date_debut: "2025-06-01",
+        date_fin: null,
+        active: true,
+      },
+    ];
+
+    const targetComposition: TeamComposition = {
+      team: targetTeam,
+      postes: [
+        {
+          id: 200,
+          poste_id: 40,
+          nom: "Technicien",
+          ordre: 10,
+          agents: [],
+          agents_historique: [],
+          plans_roulement: [],
+          plans_roulement_historique: [],
+          jours_feries: [],
+        },
+        {
+          id: 201,
+          poste_id: 41,
+          nom: "Chef d'équipe",
+          ordre: 20,
+          agents: [
+            {
+              affectation_id: 300,
+              user_id: 99,
+              matricule: "AG099",
+              nom: "Martin",
+              prenom: "Luc",
+              role: "manager",
+              date_debut: "2025-01-01",
+              date_fin: null,
+              active: true,
+            },
+          ],
+          agents_historique: [],
+          plans_roulement: [],
+          plans_roulement_historique: [],
+          jours_feries: [],
+        },
+      ],
+      unassigned_agents: [],
+    };
+
+    const transferredAgent: Agent = {
+      ...ACTIVE_AGENT,
+      service_id: 2,
+      service_nom: "Centrale Prony",
+      departement_id: 11,
+      departement_nom: "Maintenance",
+      equipe_id: 25,
+      equipe_nom: "Équipe Prony B",
+    };
+
+    const transferResult: AgentTransferResult = {
+      agent: transferredAgent,
+      closed_affectations: 1,
+      created_affectation_id: 501,
+      effective_immediately: true,
+    };
+
+    let listCalls = 0;
+
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (url.endsWith("/api/v1/auth/refresh")) {
+        return jsonResponse(makeTokenResponse(), 200);
+      }
+      if (url.startsWith("/api/v1/admin/services") && method === "GET") {
+        return jsonResponse(
+          { items: services, total: services.length, page: 1, page_size: 200, pages: 1 },
+          200,
+        );
+      }
+      if (url.startsWith("/api/v1/admin/departements") && method === "GET") {
+        return jsonResponse(
+          { items: departements, total: departements.length, page: 1, page_size: 200, pages: 1 },
+          200,
+        );
+      }
+      if (url.endsWith("/api/v1/admin/equipes/25/composition") && method === "GET") {
+        return jsonResponse(targetComposition, 200);
+      }
+      if (url.startsWith("/api/v1/admin/equipes") && method === "GET") {
+        return jsonResponse(
+          { items: [targetTeam], total: 1, page: 1, page_size: 200, pages: 1 },
+          200,
+        );
+      }
+      if (url.endsWith("/api/v1/admin/agents/2/affectations") && method === "GET") {
+        return jsonResponse(affectations, 200);
+      }
+      if (url.endsWith("/api/v1/admin/agents/2/transfer") && method === "POST") {
+        return jsonResponse(transferResult, 200);
+      }
+      if (url.startsWith("/api/v1/admin/agents") && method === "GET") {
+        listCalls += 1;
+        const items = listCalls === 1 ? [ACTIVE_AGENT] : [transferredAgent];
+        return jsonResponse({ items, total: 1, page: 1, page_size: 20, pages: 1 }, 200);
+      }
+      return jsonResponse({ detail: `Unexpected URL: ${method} ${url}` }, 500);
+    });
+
+    const user = userEvent.setup();
+    renderWithRouter("/admin/agents");
+
+    expect(await screen.findByText("Dupont Jean")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Mutation / Changer de service" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "Mutation / Changer de service" });
+    expect(within(dialog).getByText(/AG001/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Jean Dupont/i)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(
+        within(dialog).getAllByText(/Centrale Nouméa · Production · Équipe A/i).length,
+      ).toBeGreaterThanOrEqual(2);
+    });
+    expect(within(dialog).getByText(/Opérateur/i)).toBeInTheDocument();
+
+    const dateInput = within(dialog).getByLabelText(/Date d'effet/i);
+    await user.clear(dateInput);
+    await user.type(dateInput, "2026-12-22");
+
+    await user.selectOptions(within(dialog).getByLabelText(/Nouveau service/i), "2");
+    await user.selectOptions(within(dialog).getByLabelText(/^Département$/i), "11");
+    await user.selectOptions(within(dialog).getByLabelText(/^Équipe$/i), "25");
+
+    const posteSelect = await within(dialog).findByLabelText(/^Poste$/i);
+    expect(
+      await within(posteSelect).findByRole("option", { name: "Technicien (Vacant)" }),
+    ).toBeInTheDocument();
+    expect(
+      within(posteSelect).getByRole("option", { name: "Chef d'équipe (Occupé par Luc Martin)" }),
+    ).toBeInTheDocument();
+
+    await user.selectOptions(posteSelect, "40");
+    await user.click(within(dialog).getByRole("button", { name: "Valider la mutation" }));
+
+    expect(await screen.findByText("Mutation enregistrée.")).toBeInTheDocument();
+    expect(await screen.findByText("Centrale Prony")).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/v1/admin/agents/2/transfer",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({
+            service_id: 2,
+            departement_id: 11,
+            equipe_id: 25,
+            poste_id: 40,
+            date_effet: "2026-12-22",
           }),
         }),
       );

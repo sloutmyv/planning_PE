@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import AsyncSessionLocal
 from app.core.importer import import_agents_from_data, import_postes_from_data
 from app.core.security import hash_password
-from app.core.seed import seed_default_shift_types
+from app.core.seed import seed_default_shift_types, seed_nc_jours_feries
 from app.models.user import TypeAgent, User, UserRole, UserStatut
 
 _MIN_PASSWORD_LENGTH = 8
@@ -107,6 +107,13 @@ async def _run_seed_shift_types() -> int:
         return await seed_default_shift_types(session)
 
 
+async def _run_seed_jours_feries(start_year: int, end_year: int) -> dict[str, int]:
+    async with AsyncSessionLocal() as session:
+        return await seed_nc_jours_feries(
+            session, start_year=start_year, end_year=end_year
+        )
+
+
 def _load_json_input(file_arg: str) -> dict[str, Any]:
     raw = sys.stdin.read() if file_arg == "-" else Path(file_arg).read_text(encoding="utf-8")
     data = json.loads(raw)
@@ -162,6 +169,22 @@ def _build_parser() -> argparse.ArgumentParser:
         "seed-shift-types",
         help="Insère les 28 types d'horaire par défaut de manière idempotente",
     )
+    seed_jf = subparsers.add_parser(
+        "seed-jours-feries",
+        help="Insère les jours fériés officiels de Nouvelle-Calédonie de manière idempotente",
+    )
+    seed_jf.add_argument(
+        "--start-year",
+        type=int,
+        default=2026,
+        help="Année de début pour les jours fériés mobiles (défaut: 2026)",
+    )
+    seed_jf.add_argument(
+        "--end-year",
+        type=int,
+        default=2030,
+        help="Année de fin pour les jours fériés mobiles (défaut: 2030)",
+    )
     import_postes = subparsers.add_parser(
         "import-postes",
         help="Importe un référentiel de postes depuis un fichier JSON (ou '-' pour stdin)",
@@ -201,6 +224,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "seed-shift-types":
         created = asyncio.run(_run_seed_shift_types())
         print(f"{created} type(s) d'horaire créé(s).")
+        return 0
+
+    if args.command == "seed-jours-feries":
+        try:
+            stats = asyncio.run(
+                _run_seed_jours_feries(args.start_year, args.end_year)
+            )
+        except ValueError as exc:
+            print(f"Erreur : {exc}", file=sys.stderr)
+            sys.exit(1)
+        print(
+            f"Jours fériés NC créés : {stats['fixed_created']} fixe(s), "
+            f"{stats['specific_created']} spécifique(s) ({stats['total_created']} au total)."
+        )
         return 0
 
     if args.command == "import-postes":

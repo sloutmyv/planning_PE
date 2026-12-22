@@ -149,3 +149,43 @@ class AgentOut(BaseModel):
     is_active: bool
     created_at: datetime
     updated_at: datetime
+
+
+class AgentAffectationOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    equipe_id: int
+    equipe_nom: str
+    departement_id: int
+    departement_nom: str
+    service_id: int
+    service_nom: str
+    poste_id: int
+    poste_nom: str
+    date_debut: date
+    date_fin: date | None = None
+    active: bool
+
+
+class AgentTransferRequest(BaseModel):
+    service_id: int
+    departement_id: int | None = None
+    equipe_id: int | None = None
+    poste_id: int | None = None
+    date_effet: date
+
+    @model_validator(mode="after")
+    def validate_poste_requires_equipe(self) -> "AgentTransferRequest":
+        if self.poste_id is not None and self.equipe_id is None:
+            raise ValueError(
+                "Une équipe doit être sélectionnée pour affecter un poste"
+            )
+        return self
+
+
+class AgentTransferOut(BaseModel):
+    agent: AgentOut
+    closed_affectations: int
+    created_affectation_id: int | None = None
+    effective_immediately: bool

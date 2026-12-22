@@ -1,8 +1,20 @@
-"""Tests CRUD, validation par catégorie, association aux postes d'équipe et tri pour Jours fériés (Bloc 2.7 & 2.8)."""
+"""Tests CRUD, validation par catégorie, association aux postes d'équipe, tri et seed NC pour Jours fériés (Bloc 2.7, 2.8 & 2.10)."""
+from datetime import date
+from unittest.mock import patch
+
 import httpx
+import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.cli import main
 from app.core.security import create_access_token
+from app.core.seed import (
+    easter_sunday,
+    nc_movable_jours_feries,
+    seed_nc_jours_feries,
+)
+from app.models.jour_ferie import JourFerie, TypeJourFerie
 from app.models.user import User, UserRole
 
 
@@ -416,3 +428,72 @@ async def test_jours_feries_equipe_poste_links_and_deletion_guard(
     assert (
         await api_client.get("/api/v1/admin/jours-feries", headers=user_headers)
     ).status_code == 403
+
+
+def test_easter_sunday_and_nc_movable_jours_feries() -> None:
+    assert easter_sunday(2026) == date(2026, 4, 5)
+    assert easter_sunday(2027) == date(2027, 3, 28)
+    assert easter_sunday(2028) == date(2028, 4, 16)
+    assert easter_sunday(2029) == date(2029, 4, 1)
+    assert easter_sunday(2030) == date(2030, 4, 21)
+
+    assert nc_movable_jours_feries(2026) == [
+        ("Lundi de Pâques", date(2026, 4, 6)),
+        ("Jeudi de l'Ascension", date(2026, 5, 14)),
+        ("Lundi de Pentecôte", date(2026, 5, 25)),
+    ]
+
+
+async def test_seed_nc_jours_feries_idempotent(
+    db_session: AsyncSession,
+) -> None:
+    with pytest.raises(ValueError):
+        await seed_nc_jours_feries(db_session, start_year=2030, end_year=2026)
+
+    first = await seed_nc_jours_feries(db_session)
+    assert first == {
+        "fixed_created": 9,
+        "specific_created": 15,
+        "total_created": 24,
+    }
+
+    rows = (
+        await db_session.execute(
+            select(JourFerie).where(JourFerie.service_id.is_(None))
+        )
+    ).scalars().all()
+    assert len(rows) == 24
+
+    fixed = [jf for jf in rows if jf.type == TypeJourFerie.date_annuel]
+    specific = [jf for jf in rows if jf.type == TypeJourFerie.chome_specifique]
+    assert len(fixed) == 9
+    assert len(specific) == 15
+    assert any(
+        jf.jour == 24 and jf.mois == 9 and jf.nom == "Fête de la Citoyenneté"
+        for jf in fixed
+    )
+
+    second = await seed_nc_jours_feries(db_session)
+    assert second == {
+        "fixed_created": 0,
+        "specific_created": 0,
+        "total_created": 0,
+    }
+
+
+def test_cli_seed_jours_feries_subcommand(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def _fake_run(coro: object) -> dict[str, int]:
+        if hasattr(coro, "close"):
+            coro.close()
+        return {"fixed_created": 9, "specific_created": 15, "total_created": 24}
+
+    with patch("app.cli.asyncio.run", side_effect=_fake_run) as mock_run:
+        rc = main(
+            ["seed-jours-feries", "--start-year", "2026", "--end-year", "2030"]
+        )
+    assert rc == 0
+    assert mock_run.called
+    out = capsys.readouterr().out
+    assert "Jours fériés NC créés : 9 fixe(s), 15 spécifique(s) (24 au total)." in out

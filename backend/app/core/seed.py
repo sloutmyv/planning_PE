@@ -1,7 +1,10 @@
-"""Seed idempotent des types d'horaire par défaut (spec-fonctionnelle §3.8)."""
+"""Seed idempotent des référentiels par défaut (types d'horaire et jours fériés NC)."""
+from datetime import date, timedelta
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.jour_ferie import JourFerie, TypeJourFerie
 from app.models.shift_type import ShiftType
 
 DEFAULT_SHIFT_TYPES: list[tuple[str, str, str, bool]] = [
@@ -58,3 +61,121 @@ async def seed_default_shift_types(session: AsyncSession) -> int:
     session.add_all(to_create)
     await session.commit()
     return len(to_create)
+
+
+NC_FIXED_JOURS_FERIES: list[tuple[str, int, int]] = [
+    ("Jour de l'An", 1, 1),
+    ("Fête du Travail", 1, 5),
+    ("Victoire 1945", 8, 5),
+    ("Fête nationale", 14, 7),
+    ("Assomption", 15, 8),
+    ("Fête de la Citoyenneté", 24, 9),
+    ("Toussaint", 1, 11),
+    ("Armistice 1918", 11, 11),
+    ("Noël", 25, 12),
+]
+
+
+def easter_sunday(year: int) -> date:
+    """Calcule la date du dimanche de Pâques (algorithme grégorien anonyme)."""
+    a = year % 19
+    b = year // 100
+    c = year % 100
+    d = b // 4
+    e = b % 4
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i = c // 4
+    k = c % 4
+    l = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l) // 451
+    month = (h + l - 7 * m + 114) // 31
+    day = ((h + l - 7 * m + 114) % 31) + 1
+    return date(year, month, day)
+
+
+def nc_movable_jours_feries(year: int) -> list[tuple[str, date]]:
+    """Retourne les jours fériés mobiles de Nouvelle-Calédonie pour une année donnée."""
+    easter = easter_sunday(year)
+    return [
+        ("Lundi de Pâques", easter + timedelta(days=1)),
+        ("Jeudi de l'Ascension", easter + timedelta(days=39)),
+        ("Lundi de Pentecôte", easter + timedelta(days=50)),
+    ]
+
+
+async def seed_nc_jours_feries(
+    session: AsyncSession,
+    start_year: int = 2026,
+    end_year: int = 2030,
+) -> dict[str, int]:
+    """Insère de manière idempotente les jours fériés globaux de Nouvelle-Calédonie."""
+    if end_year < start_year:
+        raise ValueError(
+            "L'année de fin doit être supérieure ou égale à l'année de début"
+        )
+
+    existing_rows = (
+        await session.execute(
+            select(
+                JourFerie.type, JourFerie.jour, JourFerie.mois, JourFerie.date
+            ).where(JourFerie.service_id.is_(None))
+        )
+    ).all()
+
+    existing_fixed: set[tuple[int, int]] = set()
+    existing_specific: set[date] = set()
+    for jf_type, jour, mois, jf_date in existing_rows:
+        if (
+            jf_type == TypeJourFerie.date_annuel
+            and jour is not None
+            and mois is not None
+        ):
+            existing_fixed.add((jour, mois))
+        elif jf_type == TypeJourFerie.chome_specifique and jf_date is not None:
+            existing_specific.add(jf_date)
+
+    to_create: list[JourFerie] = []
+    fixed_created = 0
+    for nom, jour, mois in NC_FIXED_JOURS_FERIES:
+        if (jour, mois) not in existing_fixed:
+            existing_fixed.add((jour, mois))
+            to_create.append(
+                JourFerie(
+                    nom=nom,
+                    jour=jour,
+                    mois=mois,
+                    date=None,
+                    type=TypeJourFerie.date_annuel,
+                    service_id=None,
+                )
+            )
+            fixed_created += 1
+
+    specific_created = 0
+    for year in range(start_year, end_year + 1):
+        for nom, jf_date in nc_movable_jours_feries(year):
+            if jf_date not in existing_specific:
+                existing_specific.add(jf_date)
+                to_create.append(
+                    JourFerie(
+                        nom=nom,
+                        jour=None,
+                        mois=None,
+                        date=jf_date,
+                        type=TypeJourFerie.chome_specifique,
+                        service_id=None,
+                    )
+                )
+                specific_created += 1
+
+    if to_create:
+        session.add_all(to_create)
+        await session.commit()
+
+    return {
+        "fixed_created": fixed_created,
+        "specific_created": specific_created,
+        "total_created": fixed_created + specific_created,
+    }

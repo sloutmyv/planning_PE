@@ -460,11 +460,14 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
     expect(within(dialog).queryByRole("button", { name: "Détacher" })).not.toBeInTheDocument();
     expect(within(dialog).queryByRole("button", { name: "Clôturer" })).not.toBeInTheDocument();
 
-    // Bouton Modifier inline sur affectation active
+    // Bouton Modifier inline sur affectation active — sur 1 ligne sans ({role})
     const activeRow = within(dialog)
       .getAllByText("Jean Dupont")
       .map((el) => el.closest("li"))
       .find((li): li is HTMLLIElement => li !== null) as HTMLElement;
+    expect(within(activeRow).queryByText(/\(agent\)/i)).not.toBeInTheDocument();
+    expect(within(activeRow).queryByText(/\(manager\)/i)).not.toBeInTheDocument();
+    expect(within(activeRow).getByText("2026-01-01 → en cours")).toBeInTheDocument();
     expect(within(activeRow).getByRole("button", { name: "Supprimer" })).toBeInTheDocument();
     await user.click(within(activeRow).getByRole("button", { name: "Modifier" }));
     await user.click(within(activeRow).getByRole("button", { name: "Enregistrer" }));
