@@ -8,10 +8,10 @@ Un seul champ `role` détermine automatiquement le niveau d'accès au planning (
 
 | Rôle | Périmètre | `acces_planning` dérivé | Droits |
 |------|-----------|-------------------------|--------|
-| `admin` | Tous les services | `ecriture_tout` | Interface d'administration multi-services + modification de tous les plannings |
-| `cadre` | Son service | `ecriture_service` | Modification de tous les plannings de son service |
-| `manager` | Son équipe | `ecriture_equipe` | Modification de tous les plannings de son équipe |
-| `agent` | Son service | `lecture_seul` | Consultation en lecture seule du planning de son service |
+| `admin` | Tous les services | `ecriture_tout` | Interface d'administration multi-services + modification de tous les plannings (libellé UI : **`Admin`**) |
+| `cadre` | Son service | `ecriture_service` | Modification de tous les plannings de son service (libellé UI : **`Cadre`**) |
+| `manager` | Son équipe | `ecriture_equipe` | Modification de tous les plannings de son équipe (libellé UI : **`Manager`**) |
+| `agent` | Son service | `lecture_seul` | Consultation en lecture seule du planning de son service (libellé UI : **`Exécutant`**) |
 
 ### 1.2 Cloisonnement par Service
 
@@ -42,17 +42,28 @@ Un seul champ `role` détermine automatiquement le niveau d'accès au planning (
 | Nom | string | Nom de famille |
 | Prénom | string | Prénom |
 | Email professionnel | string | Email |
-| Statut | enum | `encadrant` / `maitrise` / `executant` |
+| Statut | enum | `executant` / `maitrise` / `encadrant` — libellés affichés dans l'ordre **`Agent`** / **`Maîtrise`** / **`Cadre`** (valeurs techniques inchangées) |
 | Type agent | enum | `enercal` / `externe` |
-| Rôle | enum | `admin` / `cadre` / `manager` / `agent` (détermine automatiquement `acces_planning`) |
+| Rôle | enum | `admin` / `cadre` / `manager` / `agent` — libellés affichés **`Admin`** / **`Cadre`** / **`Manager`** / **`Exécutant`** (valeurs techniques inchangées ; détermine automatiquement `acces_planning`) |
 | Service | FK (`service_id`) | Service de rattachement (`ON DELETE RESTRICT`) |
 | Département | FK (`departement_id`) | Département de rattachement (`ON DELETE RESTRICT`) |
 | Équipe | FK (`equipe_id`) | Équipe de rattachement (`ON DELETE RESTRICT`) |
-| Date départ | date | Masqué si renseigné |
+| Date départ | date | Masqué si renseigné. **Strictement réservée au départ de l'entreprise** (ne jamais utiliser pour une mutation / changement de service). |
 | Photo | file | Photo profil |
 | Téléphone | string | Téléphone |
 
 **Note** : `acces_planning` n'est pas un champ saisi : il est exposé uniquement en **propriété dérivée lecture seule** (`ecriture_tout`, `ecriture_service`, `ecriture_equipe`, `lecture_seul`). Les champs `manager` (bool), `cadre` (bool), `eligible_derogation_60h`, `quotite`, `contrat_heures`, `is_cadre_astreinte`, `is_chef_centrale`, `is_delegataire_chef` et `is_top5` sont supprimés. Les chambres et arrêts navette ne sont PAS sur User. Voir §7.5 et §8.3 (affectations périodiques).
+
+### 2.3 Mutation / changement de service d'un agent (Option A)
+
+Une mutation interne (changement de service, département, équipe et/ou poste) est gérée par un flux dédié distinct du départ de l'entreprise (`date_depart`) :
+- Consultation de l'historique et des affectations en cours d'un agent (`GET /api/v1/admin/agents/{id}/affectations`).
+- Exécution d'une mutation à une `date_effet` (`POST /api/v1/admin/agents/{id}/transfer`) :
+  - clôture automatiquement à `date_effet - 1 jour` les affectations actives débutant `< date_effet` ;
+  - rejette en `409 CONFLICT_OVERLAP` si une affectation existante débute `>= date_effet` ou si le poste cible est déjà occupé ;
+  - crée optionnellement la nouvelle affectation à `date_effet` si `poste_id` est renseigné ;
+  - met à jour le rattachement courant (`effective_immediately = true` si `poste_id` est nul ou si `date_effet <= today`).
+- `date_depart` reste **strictement réservée au départ de l'entreprise**.
 
 ## 3. Structure organisationnelle
 
@@ -274,6 +285,23 @@ Le champ `type` (`journee` / `quart`) est supprimé : un plan de roulement est d
 - Association optionnelle par couple équipe/poste via la table `equipe_poste_jours_feries`.
 - Le cycle n'est pas décalé : le jour férié remplace le type d'horaire généré.
 - Exemple : cycle = 4 JT/semaine, mercredi = férié → 3 JT + 1 FERIE.
+
+**Référentiel légal Nouvelle-Calédonie (Code du travail NC art. Lp. 232-1) — 12 jours fériés** :
+- **9 fixes annuels (`date_annuel`, globaux)** :
+  - 1er janvier — Jour de l'An
+  - 1er mai — Fête du Travail
+  - 8 mai — Victoire 1945
+  - 14 juillet — Fête nationale
+  - 15 août — Assomption
+  - 24 septembre — Fête de la Citoyenneté
+  - 1er novembre — Toussaint
+  - 11 novembre — Armistice 1918
+  - 25 décembre — Noël
+- **3 mobiles spécifiques (`chome_specifique`, globaux, calculés depuis Pâques)** :
+  - Lundi de Pâques (+1j)
+  - Jeudi de l'Ascension (+39j)
+  - Lundi de Pentecôte (+50j)
+- Chargement idempotent via `python -m app.cli seed-jours-feries [--start-year 2026 --end-year 2030]`.
 
 ## 5. Règles métier et déviations
 
@@ -619,11 +647,12 @@ User A demande → User B accepte → Manager valide → Effectif
 | Email interne copie | — | Admin |
 | Langue | fr | User |
 
-## 18. Import JSON initial (CLI)
+## 18. Import JSON initial & seed référentiel (CLI)
 
 Commandes CLI idempotentes pour l'initialisation des données :
 - `python -m app.cli import-postes <chemin|->` (déduplication par `nom` uniquement, sans `code` ni `date_cloture`)
 - `python -m app.cli import-agents <chemin|-> [--service-code CODE]`
+- `python -m app.cli seed-jours-feries [--start-year 2026 --end-year 2030]` (seed des 12 jours fériés légaux Nouvelle-Calédonie, art. Lp. 232-1 : 9 `date_annuel` fixes + 3 `chome_specifique` mobiles par année dans la plage)
 
 ---
 

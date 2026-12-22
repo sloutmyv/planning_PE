@@ -83,7 +83,7 @@ Service
 
 | Entité | Description |
 |--------|-------------|
-| `User` | Matricule, nom, prénom, email, statut, type_agent, `role` (`admin` / `cadre` / `manager` / `agent`), `service_id`, `departement_id`, `equipe_id`, `date_depart` (`acces_planning` exposé en propriété dérivée lecture seule) |
+| `User` | Matricule, nom, prénom, email, `statut` (`executant` « Agent » / `maitrise` « Maîtrise » / `encadrant` « Cadre »), type_agent, `role` (`admin` « Admin » / `cadre` « Cadre » / `manager` « Manager » / `agent` « Exécutant »), `service_id`, `departement_id`, `equipe_id`, `date_depart` (réservée au départ de l'entreprise, jamais pour une mutation ; `acces_planning` exposé en propriété dérivée lecture seule) |
 | `Service` | Service organisationnel (table `services`), code, nom, fuseau horaire, adresse |
 | `Departement` | Département, `service_id`, `ordre` (`int >= 0`, `step=1`, défaut `10`), date_cloture (sans `couleur` ; tri `(service_nom ASC, ordre ASC, nom ASC, id ASC)`) |
 | `Team` | Équipe, département, `nom` unique par département `(departement_id, nom)`, description, `couleur`, `ordre` (`int >= 0`, `step=1`, défaut `10`), manager, effectif_cible (sans `code` ni `date_cloture`) |
@@ -117,10 +117,11 @@ Service
 | Agent → ArrêtNavette | `AffectationAgentArret` | Affectation agent à un arrêt sur période |
 | Agent → Chambre | `AffectationAgentChambre` | Affectation agent à une chambre sur période |
 
-### Import JSON initial (CLI idempotente)
+### Import JSON initial & seed référentiel (CLI idempotente)
 
 - `python -m app.cli import-postes <chemin|->` (déduplication par `nom` uniquement, sans `code` ni `date_cloture`)
 - `python -m app.cli import-agents <chemin|-> [--service-code CODE]`
+- `python -m app.cli seed-jours-feries [--start-year 2026 --end-year 2030]` (12 jours fériés légaux Nouvelle-Calédonie — art. Lp. 232-1 : 9 `date_annuel` fixes + 3 `chome_specifique` mobiles calculés depuis Pâques)
 
 **Note** : Les champs `n_chambre` et `arret_navette` sur `User` sont supprimés. La source unique de vérité est les tables d'affectation périodiques. Les vues planning affichent la chambre/navette via jointure sur la période courante.
 

@@ -345,11 +345,33 @@ Gestion postes (indépendants et réutilisables entre équipes).
 
 Gestion agents.
 
-**Champs** : matricule, nom, prenom, email, statut, type_agent, `role` (`admin` / `cadre` / `manager` / `agent`), `service_id`, `departement_id`, `equipe_id`, `date_depart`
+**Champs** : matricule, nom, prenom, email, `statut` (`executant` « Agent » / `maitrise` « Maîtrise » / `encadrant` « Cadre »), type_agent, `role` (`admin` « Admin » / `cadre` « Cadre » / `manager` « Manager » / `agent` « Exécutant »), `service_id`, `departement_id`, `equipe_id`, `date_depart`
 
 **Propriétés lecture seule en réponse** : `service_nom`, `acces_planning` (dérivé automatiquement du `role`).
 
-**Note** : Les champs `manager` (bool), `cadre` (bool), `eligible_derogation_60h`, `quotite`, `contrat_heures`, `is_cadre_astreinte`, `is_chef_centrale`, `is_delegataire_chef`, `is_top5`, `n_chambre` et `arret_navette` ne sont PAS présents sur Agent.
+**Note** : Les valeurs techniques `statut` et `role` sont inchangées côté API/DB (seuls les libellés affichés côté UI changent). `date_depart` reste strictement réservée au départ de l'entreprise (utiliser `/transfer` pour une mutation). Les champs `manager` (bool), `cadre` (bool), `eligible_derogation_60h`, `quotite`, `contrat_heures`, `is_cadre_astreinte`, `is_chef_centrale`, `is_delegataire_chef`, `is_top5`, `n_chambre` et `arret_navette` ne sont PAS présents sur Agent.
+
+#### Historique et mutation d'agent (Option A)
+
+- `GET /api/v1/admin/agents/{id}/affectations` : retourne l'historique et les affectations en cours d'un agent (avec `service`, `departement`, `equipe`, `poste`, `date_debut`, `date_fin`, `active`).
+- `POST /api/v1/admin/agents/{id}/transfer` : mute un agent vers un nouveau service (et optionnellement département, équipe, poste) à une date d'effet.
+  - **Request** :
+    ```json
+    {
+      "service_id": 2,
+      "departement_id": 5,
+      "equipe_id": 8,
+      "poste_id": 12,
+      "date_effet": "2027-01-01"
+    }
+    ```
+    (`departement_id`, `equipe_id` et `poste_id` sont optionnels.)
+  - **Règles métier** :
+    - clôture automatique à `date_effet - 1 jour` des affectations actives débutant `< date_effet` ;
+    - rejet `409 CONFLICT_OVERLAP` si une affectation débute `>= date_effet` ou si le poste cible est déjà occupé ;
+    - création optionnelle de la nouvelle affectation à `date_effet` (si `poste_id` est fourni) ;
+    - mise à jour du rattachement courant (`effective_immediately = true` si `poste_id` est nul ou `date_effet <= today`).
+    - `date_depart` reste strictement réservée au départ de l'entreprise.
 
 ### Verrouillage des suppressions & détachement de liaisons
 
@@ -464,6 +486,12 @@ Gestion du référentiel des jours fériés (table `jours_feries`), répartis en
 **Champs** : `nom`, `type` (`date_annuel` / `chome_specifique`), `jour` (`1..31` ou `null`), `mois` (`1..12` ou `null`), `date` (`YYYY-MM-DD` ou `null`)
 
 **Association optionnelle équipe/poste** : via `POST /admin/equipes/{id}/postes/{poste_id}/jours-feries` et `DELETE /admin/equipes/{id}/postes/{poste_id}/jours-feries/{jour_ferie_id}` (table `equipe_poste_jours_feries`).
+
+**Seed CLI Nouvelle-Calédonie (Code du travail NC art. Lp. 232-1)** :
+- `python -m app.cli seed-jours-feries [--start-year 2026 --end-year 2030]` (idempotent)
+- Charge les **12 jours fériés légaux NC** :
+  - **9 fixes annuels (`date_annuel`, globaux)** : 1er janvier (Jour de l'An), 1er mai (Fête du Travail), 8 mai (Victoire 1945), 14 juillet (Fête nationale), 15 août (Assomption), 24 septembre (Fête de la Citoyenneté), 1er novembre (Toussaint), 11 novembre (Armistice 1918), 25 décembre (Noël).
+  - **3 mobiles spécifiques (`chome_specifique`, globaux, calculés depuis Pâques)** : Lundi de Pâques (+1j), Jeudi de l'Ascension (+39j), Lundi de Pentecôte (+50j).
 
 ---
 

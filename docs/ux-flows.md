@@ -175,11 +175,19 @@ L'en-tête de l'interface d'administration affiche **`Planning - Admin`** (appli
   → Colonne Rattachement sur 2 lignes (sans troncature) :
       • Ligne 1 : Service
       • Ligne 2 : Département · Équipe
-  → Actions : créer, modifier, supprimer, masquer
+  → Actions : créer, modifier, **Mutation / Changer de service**, supprimer, masquer
   → Export/Import JSON (admin uniquement)
 ```
 
-Fiche Agent simplifiée (sans les sections 3 & 4 dédiées aux anciens droits/temps partiel/validateurs) : un seul sélecteur **`role`** (`admin`, `cadre`, `manager`, `agent`) qui calcule automatiquement **`acces_planning`** affiché en lecture seule.
+- Fiche Agent simplifiée (sans les sections 3 & 4 dédiées aux anciens droits/temps partiel/validateurs) :
+  - **Statut** (valeurs techniques inchangées `executant`/`maitrise`/`encadrant`) : affiché dans l'ordre **`Agent`** / **`Maîtrise`** / **`Cadre`**.
+  - **Rôle** (valeurs techniques inchangées `admin`/`cadre`/`manager`/`agent`) : affiché **`Admin`** / **`Cadre`** / **`Manager`** / **`Exécutant`** (`agent` affiché en `Exécutant`), calculant automatiquement **`acces_planning`** en lecture seule.
+  - **`date_depart`** : strictement réservée au départ de l'entreprise (ne pas utiliser pour une mutation).
+- Modale **« Mutation / Changer de service »** :
+  - Affiche l'historique et les affectations en cours de l'agent (`GET /api/v1/admin/agents/{id}/affectations` : service, département, équipe, poste, `date_debut`, `date_fin`, `active`).
+  - Formulaire de mutation (`POST /api/v1/admin/agents/{id}/transfer`) : `service_id`, `departement_id` (opt.), `equipe_id` (opt.), `poste_id` (opt.), `date_effet`.
+  - Clôture automatiquement à `date_effet - 1 jour` les affectations actives débutant `< date_effet` ; affiche une erreur si `409 CONFLICT_OVERLAP` (affectation débutant `>= date_effet` ou poste cible déjà occupé).
+  - Crée optionnellement la nouvelle affectation à `date_effet` et met à jour le rattachement courant (`effective_immediately = true` si `poste_id` est nul ou `date_effet <= today`).
 
 ### 3.3 Gestion types horaire
 
@@ -249,6 +257,7 @@ Fiche Agent simplifiée (sans les sections 3 & 4 dédiées aux anciens droits/te
           - Agents sur période (`affectations_agent_poste`) : un seul agent à la fois par `(equipe_id, poste_id)` et un seul poste à la fois par agent (`409 CONFLICT_OVERLAP`) ; section **actifs/à venir** + section **historique** (`date_fin < today`) en dessous
           - Action **`Supprimer`** (remplace `Détacher`) sur les affectations agent-poste
           - Plans de roulement sur période (`affectations_plan_poste`) : actifs/à venir + historique, même `service_id`, anti-chevauchement par `(equipe_id, poste_id)` (sans champ `type`)
+          - Affichage compact sur **1 seule ligne** : chaque ligne d'agent et de plan de roulement affiche toutes les informations (matricule, prénom nom, période `début → fin`, badge d'état, icônes `Modifier`/`Supprimer`) sur **une seule ligne** et ne précise plus `(agent)` / le rôle à côté de la ressource
           - Bouton **Modifier** (en remplacement de **Clôturer**) sur les affectations actives ET historiques d'agents et de plans : édition inline de `date_debut` / `date_fin` (vider `date_fin` permet de rouvrir une affectation clôturée)
           - Badges d'état : `En cours`, `Se termine aujourd'hui`, `Jusqu'au YYYY-MM-DD`, `À venir`
           - Jours fériés optionnels (`equipe_poste_jours_feries` → référentiel `/admin/jours-feries`), affichés au format `14 juillet` (`date_annuel`) ou `06/04/2026` (`chome_specifique`)
