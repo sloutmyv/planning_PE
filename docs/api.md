@@ -184,45 +184,108 @@ Planning individuel.
 
 **Query params** : `start_date`, `end_date`
 
+### GET /planning/assignments
+
+Liste paginée des créneaux de planning (`Assignment`), filtrée selon les droits de lecture (cloisonnement par service pour les profils non `admin`).
+
+**Query params**
+| Param | Type | Défaut | Description |
+|-------|------|--------|-------------|
+| equipe_id | int | — | Filtre équipe |
+| user_id | int | — | Filtre agent |
+| date_debut | date | — | Date de début incluse |
+| date_fin | date | — | Date de fin incluse |
+| page | int | `1` | Numéro de page (`>= 1`) |
+| page_size | int | `50` | Taille de page (`1..500`) |
+
+**Response 200** : `PaginatedResponse[AssignmentOut]` contenant pour chaque créneau : `id`, `user_id`, `user_matricule`, `user_nom`, `user_prenom`, `equipe_id`, `equipe_nom`, `poste_id`, `poste_nom`, `date`, `demi_journee` (`"07-19"` ou `"19-07"`), `type_horaire_id`, `type_horaire_code`, `type_horaire_nom`, `type_horaire_couleur`, `plan_journalier_id`, `heure_debut`, `heure_fin`, `statut`, `is_manual`, `override_reason`, `created_at`, `updated_at`.
+
 ### POST /planning/generate
 
-Générer planning à partir des plans roulement.
+Générer (ou simuler avec `dry_run: true`) les créneaux de planning `Assignment` d'une équipe à partir des affectations périodiques et des plans de roulement.
+
+**Droits** : contrôle d'écriture équipe/service (`admin` : tout, `cadre` : son service, `manager` : son équipe, `agent` : `403 PLANNING_WRITE_DENIED`).
 
 **Request**
+| Champ | Type | Défaut | Description |
+|-------|------|--------|-------------|
+| equipe_id | int | requis | Équipe cible |
+| date_debut | date | requis | Début de la période |
+| date_fin | date | requis | Fin de la période (`>= date_debut`, max **730 jours**) |
+| jours_feries_mode | `"poste" \| "tous" \| "aucun"` | `"poste"` | Mode d'application des jours fériés |
+| dry_run | bool | `false` | Simulation sans écriture en base |
+
 ```json
 {
   "equipe_id": 5,
   "date_debut": "2026-01-01",
-  "date_fin": "2026-12-31"
+  "date_fin": "2026-12-31",
+  "jours_feries_mode": "poste",
+  "dry_run": false
 }
 ```
 
 **Response 200**
 ```json
 {
+  "equipe_id": 5,
+  "date_debut": "2026-01-01",
+  "date_fin": "2026-12-31",
+  "dry_run": false,
   "generated": 3650,
+  "holidays_applied": 12,
+  "skipped_existing": 0,
   "conflicts": []
 }
 ```
 
 ### POST /planning/regenerate
 
-Régénérer planning à partir d'une date.
+Régénérer (ou prévisualiser avec `dry_run: true`) le planning d'une équipe à partir de `date_debut`.
+
+**Droits** : contrôle d'écriture équipe/service, identique à `POST /planning/generate`.
 
 **Request**
+| Champ | Type | Défaut | Description |
+|-------|------|--------|-------------|
+| equipe_id | int | requis | Équipe cible |
+| date_debut | date | requis | Date de début de régénération (le passé strict `< date_debut` n'est jamais lu pour modification ni supprimé) |
+| date_fin | date \| null | optionnel | Par défaut `max(max_existing_assignment_date_for_team_ge_start, dernier_jour_du_mois(date_debut))` (max **730 jours**) |
+| conserver_modifications | bool | `true` | Préserve les créneaux `is_manual = true` |
+| jours_feries_mode | `"poste" \| "tous" \| "aucun"` | `"poste"` | Mode d'application des jours fériés |
+| dry_run | bool | `false` | Aperçu d'impact sans écriture en base |
+
 ```json
 {
   "equipe_id": 5,
   "date_debut": "2026-12-21",
-  "conserver_modifications": true
+  "date_fin": null,
+  "conserver_modifications": true,
+  "jours_feries_mode": "poste",
+  "dry_run": true
 }
 ```
+
+**Règles métier** :
+- **Invariant du passé** : aucune ligne `Assignment.date < date_debut` n'est lue pour modification ni supprimée.
+- **Préservation manuelle** : si `conserver_modifications = true`, les créneaux avec `is_manual = true` sont conservés (`preserved`).
+- **Conflits inter-équipes** : si un créneau `(user_id, date, demi_journee)` appartient déjà à une autre équipe, le conflit est signalé par le code `OTHER_TEAM_ASSIGNMENT` dans `conflicts` (aucune erreur 500 `UniqueViolation`).
 
 **Response 200**
 ```json
 {
-  "regenerated": 180,
+  "equipe_id": 5,
+  "date_debut": "2026-12-21",
+  "date_fin": "2026-12-31",
+  "conserver_modifications": true,
+  "jours_feries_mode": "poste",
+  "dry_run": true,
+  "to_create": 40,
+  "to_update": 120,
+  "to_delete": 10,
   "preserved": 12,
+  "holidays_applied": 2,
+  "regenerated": 170,
   "conflicts": []
 }
 ```
@@ -423,11 +486,24 @@ Gestion des plans de roulement (multi-semaines `1–52`, exploitation 24h/24). *
 
 ---
 
-## 5. Affectations périodiques
+## 5. Affectations périodiques (`/api/v1/admin/affectations`)
+
+Accès réservé à `admin`. L'intégrité temporelle est garantie en base PostgreSQL par l'extension `btree_gist` et 3 contraintes `EXCLUDE USING gist` (migration `0008_affectations_exclusions`) :
+- `ex_aff_agent_poste_user_period` : un seul poste à la fois par agent sur une période ;
+- `ex_aff_agent_poste_slot_period` : un seul agent à la fois par `(equipe_id, poste_id)` sur une période ;
+- `ex_aff_plan_poste_slot_period` : un seul plan de roulement à la fois par `(equipe_id, poste_id)` sur une période.
+
+Tout chevauchement (détecté en applicatif ou via `IntegrityError` d'exclusion DB) renvoie **`409 CONFLICT_OVERLAP`**.
+
+### GET /admin/affectations
+
+Liste paginée et filtrée des affectations périodiques `agent_postes` et `plan_postes`.
+
+**Query params** : `kind` (`"all" | "agent_poste" | "plan_poste"`), `service_id`, `departement_id`, `equipe_id`, `poste_id`, `user_id`, `plan_roulement_id`, `status` (`"all" | "active" | "upcoming" | "past"`), `search`, `page` (`1`), `page_size` (`20`, max `200`).
 
 ### POST /admin/affectations/agent-poste
 
-Affecter agent à poste + équipe.
+Affecter un agent à un poste d'équipe sur période (`201 Created`). Met également à jour le rattachement courant de l'agent si la période couvre la date du jour.
 
 **Request**
 ```json
@@ -440,13 +516,29 @@ Affecter agent à poste + équipe.
 }
 ```
 
+### PUT /admin/affectations/agent-poste/{affectation_id}
+
+Modifier les dates (`date_debut`, `date_fin`) d'une affectation agent→poste existante (`409 CONFLICT_OVERLAP` en cas de chevauchement, `422 VALIDATION_ERROR` si `date_fin < date_debut`).
+
+### DELETE /admin/affectations/agent-poste/{affectation_id}
+
+Supprimer une affectation agent→poste (`204 No Content`).
+
 ### POST /admin/affectations/plan-poste
 
-Affecter plan roulement à poste + équipe.
+Affecter un plan de roulement à un poste d'équipe sur période (`201 Created`). Le plan doit appartenir au même `service_id` que l'équipe (`422 PLAN_ROULEMENT_SERVICE_MISMATCH` sinon).
+
+### PUT /admin/affectations/plan-poste/{affectation_id}
+
+Modifier les dates (`date_debut`, `date_fin`) d'une affectation plan→poste existante (`409 CONFLICT_OVERLAP` en cas de chevauchement).
+
+### DELETE /admin/affectations/plan-poste/{affectation_id}
+
+Supprimer une affectation plan→poste (`204 No Content`).
 
 ### POST /admin/affectations/agent-arret
 
-Affecter agent à arrêt navette.
+Affecter agent à arrêt navette *(Phase 6)*.
 
 **Request**
 ```json
@@ -460,11 +552,7 @@ Affecter agent à arrêt navette.
 
 ### POST /admin/affectations/agent-chambre
 
-Affecter agent à chambre.
-
-### GET /admin/affectations
-
-Liste affectations avec filtres.
+Affecter agent à chambre *(Phase 6)*.
 
 ---
 

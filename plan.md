@@ -92,7 +92,7 @@ Service
 | `ShiftType` | Type d'horaire (25 types : JT, JTC, AS_SITE, AS_DOM, CP, RC, FERIE, REPOS, etc.) |
 | `PlanRoulementJournalier` | Roulement journalier (nom, description, type horaire avec `utilisable_dans_roulement = true`, heures début/fin, `service_id`) |
 | `PlanRoulement` | Cycle de roulement multi-semaines 1–52 (nom, description, temps_pause, duree_semaines, sequence multi-créneaux 24h/24 via `plan_journalier_ids`, `service_id` ; sans champ `type`) |
-| `Assignment` | Affectation user/type_horaire/date/demi_journee, statut |
+| `Assignment` | Créneau de planning par demi-journée (`0009_assignments_table`) : `user_id`, `equipe_id`, `poste_id`, `date`, `demi_journee` (`DemiJournee` : `jour="07-19"`, `nuit="19-07"`), `type_horaire_id`, `plan_journalier_id`, `heure_debut`, `heure_fin`, `statut` (`AssignmentStatut`), `is_manual`, `override_reason`, `override_by`, `created_by`, `updated_by` ; unicité `uq_assignments_user_date_demi` |
 | `RCCounter` | Compteur RC par user |
 | `ArretNavette` | Arrêt de navette (nom, adresse, `service_id`) |
 | `Trajet` | Trajet navette (nom, direction, arrets_ordonnes, `service_id`) |
@@ -111,8 +111,8 @@ Service
 | Relation | Table | Description |
 |----------|-------|-------------|
 | Équipe ↔ Poste | `equipe_postes` (`EquipePoste`) | Rattachement réutilisable d'un poste à une équipe (`ordre`, `unique (equipe_id, poste_id)`) |
-| Agent → Poste + Équipe | `affectations_agent_poste` (`AffectationAgentPoste`) | Affectation agent à un poste dans une équipe sur période (un seul poste à la fois par agent **et** un seul agent à la fois par `(equipe_id, poste_id)` sur une période donnée → `409 CONFLICT_OVERLAP` ; actifs/à venir séparés de l'historique `date_fin < today`) |
-| PlanRoulement → Poste + Équipe | `affectations_plan_poste` (`AffectationPlanPoste`) | Affectation plan de roulement à un poste dans une équipe sur période (anti-chevauchement par `(equipe_id, poste_id)`, même `service_id`, actifs + historique) |
+| Agent → Poste + Équipe | `affectations_agent_poste` (`AffectationAgentPoste`) | Affectation agent à un poste dans une équipe sur période (contraintes DB `EXCLUDE USING gist` via `btree_gist` — migration `0008_affectations_exclusions` : `ex_aff_agent_poste_user_period` et `ex_aff_agent_poste_slot_period` → `409 CONFLICT_OVERLAP` ; actifs/à venir séparés de l'historique `date_fin < today`) |
+| PlanRoulement → Poste + Équipe | `affectations_plan_poste` (`AffectationPlanPoste`) | Affectation plan de roulement à un poste dans une équipe sur période (contrainte DB `EXCLUDE USING gist` `ex_aff_plan_poste_slot_period`, même `service_id`, actifs + historique) |
 | Équipe+Poste ↔ Jour férié | `equipe_poste_jours_feries` | Association optionnelle de jours fériés (`jours_feries`) à un poste d'une équipe |
 | Agent → ArrêtNavette | `AffectationAgentArret` | Affectation agent à un arrêt sur période |
 | Agent → Chambre | `AffectationAgentChambre` | Affectation agent à une chambre sur période |
@@ -145,8 +145,10 @@ Service
 ### Stratégie PostgreSQL
 - **Isolation level** : `READ COMMITTED` (défaut) ou `REPEATABLE READ` pour rapports
 - **Verrous** : `SELECT FOR UPDATE` sur affectations conflictuelles
-- **Contraintes** : `UNIQUE(user_id, date, demi_journee)` pour éviter double booking
-- **Verrouillage référentiel** : FKs `users.service_id`, `users.departement_id`, `users.equipe_id` en `RESTRICT` (plus de `SET NULL` silencieux). Toute suppression bloquée renvoie `409 CONFLICT_IN_USE` enrichi avec les liaisons actives et permet un détachement explicite (`detach-links`).
+- **Contraintes** :
+  - `uq_assignments_user_date_demi` : `UNIQUE(user_id, date, demi_journee)` pour éviter toute double affectation sur une même demi-journée
+  - Exclusions temporelles PostgreSQL `EXCLUDE USING gist` (extension `btree_gist`, migration `0008_affectations_exclusions`) : `ex_aff_agent_poste_user_period`, `ex_aff_agent_poste_slot_period` et `ex_aff_plan_poste_slot_period`
+- **Verrouillage référentiel** : FKs `users.service_id`, `users.departement_id`, `users.equipe_id` ainsi que `assignments.user_id` et `assignments.type_horaire_id` en `RESTRICT` (plus de `SET NULL` silencieux ; garde-fous de suppression sur agents et types d'horaire). Toute suppression bloquée renvoie `409 CONFLICT_IN_USE` enrichi avec les liaisons actives et permet un détachement explicite (`detach-links`).
 - **Retry** : backoff exponentiel sur deadlock (SQLAlchemy)
 
 ### Pool de connexions

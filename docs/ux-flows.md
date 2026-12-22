@@ -281,14 +281,26 @@ Lorsqu'une suppression est bloquée par `409 CONFLICT_IN_USE` (`context.links`),
   - **Réaffecter vers [cible] et supprimer** ;
   - **Détacher toutes les liaisons et supprimer** (appelle `POST /admin/{entity}/{id}/detach-links` avant suppression).
 
-### 3.9 Affectations périodiques
+### 3.9 Affectations périodiques, génération & régénération (`/admin/affectations`)
+
+La page d'administration `/admin/affectations` regroupe **3 onglets** :
+1. **`Agents → Postes`** : CRUD complet des affectations périodiques agent→poste d'équipe (`/api/v1/admin/affectations/agent-poste`), filtres par service/département/équipe/poste/statut/recherche, séparation des périodes actives, à venir et passées.
+2. **`Plans → Postes`** : CRUD complet des affectations périodiques plan de roulement→poste d'équipe (`/api/v1/admin/affectations/plan-poste`), anti-chevauchement garanti (`409 CONFLICT_OVERLAP`).
+3. **`Génération & Régénération`** :
+   - **Génération initiale** (`POST /api/v1/planning/generate`) : choix de l'équipe, période `date_debut` → `date_fin` (max 730 jours), mode jours fériés (`poste` / `tous` / `aucun`), simulation (`dry_run`) puis application.
+   - **Panneau « Régénération à partir d'une date »** (`POST /api/v1/planning/regenerate`) en **2 étapes** :
+     1. **« Aperçu de l'impact »** (`dry_run: true`) : sélection de l'équipe, `date_debut`, `date_fin` (optionnelle), option « Conserver les modifications manuelles » (`conserver_modifications`, cochée par défaut) et mode jours fériés ; affiche le bilan (`to_create`, `to_update`, `to_delete`, `preserved`, `holidays_applied`, `regenerated`) et d'éventuels conflits (ex. `OTHER_TEAM_ASSIGNMENT`).
+     2. **« Appliquer la régénération »** (`dry_run: false`) : régénère effectivement à partir de `date_debut` sans toucher au passé (`< date_debut`) tout en préservant les créneaux manuels si l'option est active.
 
 ```
-[Admin] → [Affectations]
-  → Agent → Poste + Équipe : sélection agent, poste, équipe, dates
-  → Plan roulement → Poste + Équipe : sélection plan, poste, équipe, dates
-  → Agent → Arrêt navette : sélection agent, arrêt, dates
-  → Agent → Chambre : sélection agent, chambre, dates
+[Admin] → [Affectations] (/admin/affectations)
+  ├── Onglet « Agents → Postes » : liste filtrée + création / modification dates / suppression
+  ├── Onglet « Plans → Postes » : liste filtrée + création / modification dates / suppression
+  └── Onglet « Génération & Régénération » :
+        ├── Génération initiale (POST /api/v1/planning/generate)
+        └── Panneau « Régénération à partir d'une date » :
+              1. « Aperçu de l'impact » (dry_run: true)
+              2. « Appliquer la régénération » (dry_run: false)
 ```
 
 ### 3.10 Gestion jours fériés

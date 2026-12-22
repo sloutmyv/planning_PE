@@ -359,10 +359,10 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Objectif** : Affectation agents et plans roulement à postes/équipes.
 
 **Livrables** :
-- [x] Modèle affectation agent→poste+équipe (période)
-- [x] Modèle affectation plan→poste+équipe (période)
-- [x] Endpoints CRUD /admin/affectations
-- [x] UI gestion affectations (dans interface admin)
+- [x] Modèle affectation agent→poste+équipe (période) — migration `0008_affectations_exclusions` (`btree_gist` + `ex_aff_agent_poste_user_period`, `ex_aff_agent_poste_slot_period`)
+- [x] Modèle affectation plan→poste+équipe (période) — contrainte `ex_aff_plan_poste_slot_period`
+- [x] Endpoints CRUD `/api/v1/admin/affectations` (agents→postes et plans→postes)
+- [x] UI gestion affectations `/admin/affectations` (onglets `Agents → Postes`, `Plans → Postes`)
 
 **Validation (2026-12-22)** :
 - Build Docker `planning-pe:dev` : OK
@@ -382,10 +382,10 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Objectif** : Application plans roulement sur période.
 
 **Livrables** :
-- [x] Service génération assignments
-- [x] Décalage cycle par date début période
-- [x] Gestion jours fériés (remplacement type horaire)
-- [x] Endpoint POST /planning/generate
+- [x] Modèle `Assignment` & migration `0009_assignments_table` (`DemiJournee`, `AssignmentStatut`, `uq_assignments_user_date_demi`, garde-fous `ON DELETE RESTRICT` sur agents et types d'horaire)
+- [x] Service génération assignments + décalage cycle par date début période + gestion jours fériés (`poste` / `tous` / `aucun`)
+- [x] Endpoint `POST /api/v1/planning/generate` (max 730 jours, `dry_run`, bilan `generated`, `holidays_applied`, `skipped_existing`, `conflicts`)
+- [x] Endpoint `GET /api/v1/planning/assignments` (liste paginée filtrée selon droits de lecture)
 
 **Validation (2026-12-22)** :
 - Build Docker `planning-pe:dev` : OK
@@ -405,9 +405,9 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Objectif** : Régénérer à partir d'une date sans toucher passé.
 
 **Livrables** :
-- [ ] Endpoint POST /planning/regenerate
-- [ ] Option conserver modifications manuelles
-- [ ] Aperçu impact avant application
+- [ ] Endpoint `POST /api/v1/planning/regenerate` (invariant du passé `< date_debut`, `date_fin` optionnelle max 730 jours, conflit inter-équipes `OTHER_TEAM_ASSIGNMENT`)
+- [ ] Option `conserver_modifications` (préservation des créneaux `is_manual = true`)
+- [ ] Aperçu d'impact avant application (`dry_run: true` puis `false`) dans `/admin/affectations`, onglet `Génération & Régénération`
 
 **Critères d'acceptation** :
 - Passé inchangé

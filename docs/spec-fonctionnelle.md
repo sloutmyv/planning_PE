@@ -147,7 +147,7 @@ Contrainte d'unicité : `UNIQUE(equipe_id, poste_id)`. À chaque poste d'une éq
 
 ### 3.6 Affectation agent → poste + équipe (`AffectationAgentPoste`)
 
-Table `affectations_agent_poste`. Un agent = un poste max sur période, une équipe max sur période (sans chevauchement pour un même agent) **et un seul agent à la fois par `(equipe_id, poste_id)` sur une période donnée** (violation → `409 CONFLICT_OVERLAP`). Les affectations actives/à venir (`date_fin` null ou `>= today`) sont séparées de l'**historique** (`date_fin < today`) ; il est possible de modifier/clôturer une période sans supprimer l'historique, ou de **Supprimer** une affectation agent-poste.
+Table `affectations_agent_poste`. Un agent = un poste max sur période, une équipe max sur période (sans chevauchement pour un même agent) **et un seul agent à la fois par `(equipe_id, poste_id)` sur une période donnée** (violation → `409 CONFLICT_OVERLAP`). Cette règle est garantie en base PostgreSQL par l'extension `btree_gist` et deux contraintes `EXCLUDE USING gist` (migration `0008_affectations_exclusions`) : `ex_aff_agent_poste_user_period` et `ex_aff_agent_poste_slot_period`. Les affectations actives/à venir (`date_fin` null ou `>= today`) sont séparées de l'**historique** (`date_fin < today`) ; il est possible de modifier/clôturer une période sans supprimer l'historique, ou de **Supprimer** une affectation agent-poste.
 
 | Champ | Type | Description |
 |-------|------|-------------|
@@ -160,7 +160,7 @@ Table `affectations_agent_poste`. Un agent = un poste max sur période, une équ
 
 ### 3.7 Affectation plan roulement → poste + équipe (`affectations_plan_poste`)
 
-Table `affectations_plan_poste`. Un seul plan valable sur une période pour un poste dans une équipe (anti-chevauchement par `(equipe_id, poste_id)`). Le plan doit appartenir au même `service_id` que l'équipe. Séparation **actifs/à venir** et **historique** (`date_fin < today`).
+Table `affectations_plan_poste`. Un seul plan valable sur une période pour un poste dans une équipe (anti-chevauchement garanti en base par la contrainte `EXCLUDE USING gist` `ex_aff_plan_poste_slot_period`, migration `0008_affectations_exclusions`). Le plan doit appartenir au même `service_id` que l'équipe. Séparation **actifs/à venir** et **historique** (`date_fin < today`).
 
 | Champ | Type | Description |
 |-------|------|-------------|
@@ -259,21 +259,28 @@ Le champ `type` (`journee` / `quart`) est supprimé : un plan de roulement est d
 ### 4.1 Génération initiale
 
 1. Admin définit : types horaire, roulements journaliers, plans de roulement
-2. Admin affecte : plan roulement → poste + équipe (période)
-3. Système génère les affectations pour chaque agent selon son poste et son plan
+2. Admin affecte : agent → poste + équipe et plan roulement → poste + équipe (période) via `/admin/affectations` (onglets `Agents → Postes` et `Plans → Postes`) ou la modale Composition d'équipe
+3. Système génère les créneaux `Assignment` via `POST /api/v1/planning/generate` pour chaque agent selon son poste et son plan (onglet `Génération & Régénération` de `/admin/affectations`) :
+   - Paramètres : `equipe_id`, `date_debut`, `date_fin` (période max **730 jours**), `jours_feries_mode` ∈ `["poste", "tous", "aucun"]` (défaut `"poste"`), `dry_run` (simulation sans écriture en base).
+   - Retourne le bilan : `generated`, `holidays_applied`, `skipped_existing`, `conflicts`.
+   - Consultation paginée des créneaux via `GET /api/v1/planning/assignments` (cloisonnée par service selon les droits de lecture).
 4. Décalage : date de début de période du plan roulement décale le cycle
 
 ### 4.2 Modification manuelle
 
-- Manager/Cadre modifie une demi-journée : remplace le type d'horaire généré
+- Manager/Cadre modifie une demi-journée : remplace le type d'horaire généré et marque la ligne `is_manual = true`
 - Ne casse pas le cycle : modification locale uniquement
 - Exemple : cycle = 4 JT/semaine, agent pose congé → 3 JT + 1 CP sur cette semaine
 
 ### 4.3 Régénération à partir d'une date
 
-- Régénérer le planning à partir d'une date donnée
-- Sans modifier le passé : tout ce qui est avant la date est conservé
-- Option : conserver modifications manuelles
+Endpoint `POST /api/v1/planning/regenerate` (contrôle d'écriture équipe/service identique à `generate`) et panneau « Régénération à partir d'une date » dans `/admin/affectations` (onglet `Génération & Régénération`) :
+- **Période** : `date_debut` obligatoire ; `date_fin` optionnelle (par défaut : `max(max_existing_assignment_date_for_team_ge_start, dernier_jour_du_mois(date_debut))`, max **730 jours**).
+- **Invariant du passé** : aucune ligne `Assignment.date < date_debut` n'est lue pour modification ni supprimée.
+- **Modifications manuelles** : si `conserver_modifications = true` (défaut), les créneaux `is_manual = true` sont préservés intacts (`preserved`).
+- **Jours fériés** : `jours_feries_mode` (`"poste" | "tous" | "aucun"`, défaut `"poste"`).
+- **Conflits inter-équipes** : un créneau déjà détenu par une autre équipe sur `(user_id, date, demi_journee)` est signalé par le code `OTHER_TEAM_ASSIGNMENT` dans `conflicts` (aucune erreur 500 `UniqueViolation`).
+- **Aperçu avant application** : mode `dry_run = true` (« Aperçu de l'impact ») retournant `to_create`, `to_update`, `to_delete`, `preserved`, `holidays_applied`, `regenerated` et `conflicts`, puis application effective avec `dry_run = false` (« Appliquer la régénération »).
 
 ### 4.4 Jours fériés
 
@@ -503,11 +510,15 @@ Il manque des heures dans le PHI.
 | `annule` | Annulé avant | Manager/Admin |
 | `absent` | Absence déclarée | Manager |
 
-### 9.2 Règles de gestion
+### 9.2 Règles de gestion et structure (`Assignment`, migration `0009_assignments_table`)
+
+**Champs principaux** : `user_id` (`ON DELETE RESTRICT`), `equipe_id` (`SET NULL`), `poste_id` (`SET NULL`), `date`, `demi_journee` (enum `DemiJournee` : `jour="07-19"`, `nuit="19-07"`), `type_horaire_id` (`ON DELETE RESTRICT`), `plan_journalier_id` (`SET NULL`), `heure_debut`, `heure_fin`, `statut` (enum `AssignmentStatut` : `planifie`, `confirme`, `realise`, `annule`, `absent`), `is_manual` (bool, défaut `false`), `override_reason`, `override_by`, `created_by`, `updated_by`.
+
+**Garde-fous de suppression** : les clés étrangères `assignments.user_id` et `assignments.type_horaire_id` en `ON DELETE RESTRICT` empêchent la suppression d'un agent ou d'un type d'horaire utilisé dans le planning.
 
 **Conflit double affectation**
 - Un user = un shift par demi-journée
-- Contrainte DB : `UNIQUE(user_id, date, demi_journee)`
+- Contrainte DB : `UNIQUE(user_id, date, demi_journee)` (`uq_assignments_user_date_demi`)
 
 **Repos minimum**
 - Vérification automatique : fin shift précédent + repos min ≤ début suivant
