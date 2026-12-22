@@ -104,14 +104,12 @@ export interface ManagerOption {
 
 export interface Team {
   id: number;
-  code: string;
   nom: string;
   description: string | null;
   departement_id: number;
   departement_nom: string | null;
   ordre: number;
   couleur: string | null;
-  date_cloture: string | null;
   manager_id: number | null;
   manager_nom: string | null;
   effectif_cible: number | null;
@@ -122,13 +120,11 @@ export interface Team {
 }
 
 export interface TeamPayload {
-  code: string;
   nom: string;
   description: string | null;
   departement_id: number;
   ordre: number;
   couleur: string | null;
-  date_cloture: string | null;
   manager_id: number | null;
   effectif_cible: number | null;
 }
@@ -191,7 +187,6 @@ export interface ListJoursFeriesParams {
 export interface TeamCompositionPoste {
   id: number;
   poste_id: number;
-  code: string;
   nom: string;
   ordre: number;
   agents: TeamCompositionAgent[];
@@ -234,19 +229,15 @@ export interface AssignPlanPayload {
 
 export interface Poste {
   id: number;
-  code: string;
   nom: string;
   description: string | null;
-  date_cloture: string | null;
   created_at: string;
   updated_at: string;
 }
 
 export interface PostePayload {
-  code: string;
   nom: string;
   description: string | null;
-  date_cloture: string | null;
 }
 
 export interface Agent {
@@ -308,14 +299,12 @@ export interface ListEquipesParams {
   page_size?: number;
   search?: string;
   departement_id?: number;
-  include_closed?: boolean;
 }
 
 export interface ListPostesParams {
   page?: number;
   page_size?: number;
   search?: string;
-  include_closed?: boolean;
 }
 
 export interface ListAgentsParams {
@@ -367,6 +356,7 @@ export interface PlanJournalier {
   heure_debut: string;
   heure_fin: string;
   service_id: number;
+  service_code: string | null;
   service_nom: string | null;
   created_at: string;
   updated_at: string;
@@ -546,7 +536,6 @@ export async function listEquipes(
     page_size: params.page_size,
     search: params.search,
     departement_id: params.departement_id,
-    include_closed: params.include_closed,
   });
   return apiFetch<PaginatedResponse<Team>>(`/admin/equipes${qs}`);
 }
@@ -705,7 +694,6 @@ export async function listPostes(
     page: params.page,
     page_size: params.page_size,
     search: params.search,
-    include_closed: params.include_closed,
   });
   return apiFetch<PaginatedResponse<Poste>>(`/admin/postes${qs}`);
 }

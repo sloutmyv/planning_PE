@@ -9,7 +9,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.cli import main
 from app.core.importer import (
-    generate_poste_code,
     import_agents_from_data,
     import_postes_from_data,
 )
@@ -33,29 +32,6 @@ def _sample_33_postes() -> dict:
     }
 
 
-def test_generate_poste_code_normalization_and_collision() -> None:
-    existing: set[str] = set()
-    c1 = generate_poste_code("Agent de Maîtrise EIA", existing)
-    assert c1 == "AGENT_MAITRISE_EIA"
-    assert len(c1) <= 20
-    existing.add(c1)
-
-    c2 = generate_poste_code("Chef de bloc/Rondier/Chimiste", existing)
-    assert len(c2) <= 20
-    assert "_" in c2
-    existing.add(c2)
-
-    # Collision -> suffixe _2, _3 en gardant ≤ 20 caractères
-    dup1 = generate_poste_code("Chef de bloc/Rondier/Chimiste", existing)
-    assert dup1.endswith("_2")
-    assert len(dup1) <= 20
-    existing.add(dup1)
-
-    dup2 = generate_poste_code("Chef de bloc/Rondier/Chimiste", existing)
-    assert dup2.endswith("_3")
-    assert len(dup2) <= 20
-
-
 async def test_import_postes_idempotent_33_postes(
     db_session: AsyncSession,
 ) -> None:
@@ -67,13 +43,30 @@ async def test_import_postes_idempotent_33_postes(
 
     postes = (await db_session.execute(select(Poste))).scalars().all()
     assert len(postes) == 33
-    codes = [p.code for p in postes]
-    assert len(set(codes)) == 33
-    assert all(1 <= len(c) <= 20 for c in codes)
+    noms = [p.nom for p in postes]
+    assert len(set(noms)) == 33
 
     # 2e appel strictement idempotent
     second = await import_postes_from_data(db_session, data)
     assert second == {"created": 0, "skipped": 33}
+
+    # Clés héritées (code, couleur, date_cloture) ignorées proprement + déduplication insensible à la casse
+    legacy = await import_postes_from_data(
+        db_session,
+        {
+            "postes": [
+                {"nom": postes[0].nom.upper()},
+                {
+                    "nom": "Poste Hérité",
+                    "code": "LEG",
+                    "couleur": "#123456",
+                    "date_cloture": "2026-01-01",
+                    "description": "Ignorer clés héritées",
+                },
+            ]
+        },
+    )
+    assert legacy == {"created": 1, "skipped": 1}
 
 
 async def test_import_agents_idempotent_and_service_code(

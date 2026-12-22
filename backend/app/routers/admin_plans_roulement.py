@@ -273,12 +273,12 @@ async def delete_plan_roulement(
         ).scalar_one()
     )
     aff_rows = [
-        (row.id, f"{row.equipe_code} — {row.poste_nom}")
+        (row.id, f"{row.equipe_nom} — {row.poste_nom}")
         for row in (
             await db.execute(
                 select(
                     AffectationPlanPoste.id,
-                    Team.code.label("equipe_code"),
+                    Team.nom.label("equipe_nom"),
                     Poste.nom.label("poste_nom"),
                 )
                 .join(Team, AffectationPlanPoste.equipe_id == Team.id)

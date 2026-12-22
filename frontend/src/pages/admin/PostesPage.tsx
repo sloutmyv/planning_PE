@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { AlertCircle, Loader2, Pencil, Plus, Search, Trash2 } from "lucide-react";
+import { AlertCircle, Loader2, Plus, Search } from "lucide-react";
+import { DeleteIconButton, EditIconButton } from "../../components/admin/ActionIconButtons";
 import ConfirmDialog from "../../components/admin/ConfirmDialog";
 import Modal from "../../components/admin/Modal";
 import Pagination from "../../components/admin/Pagination";
@@ -19,22 +20,14 @@ import { ApiError } from "../../lib/api";
 const PAGE_SIZE = 20;
 
 interface PosteFormState {
-  code: string;
   nom: string;
   description: string;
-  date_cloture: string;
 }
 
 const INITIAL_FORM_STATE: PosteFormState = {
-  code: "",
   nom: "",
   description: "",
-  date_cloture: "",
 };
-
-function getTodayIso(): string {
-  return new Date().toISOString().slice(0, 10);
-}
 
 function getErrorMessage(err: unknown, fallback: string): string {
   if (err instanceof ApiError) {
@@ -50,7 +43,6 @@ export default function PostesPage() {
   const [pages, setPages] = useState(1);
 
   const [search, setSearch] = useState("");
-  const [includeClosed, setIncludeClosed] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -74,7 +66,6 @@ export default function PostesPage() {
         page,
         page_size: PAGE_SIZE,
         search: search.trim() || undefined,
-        include_closed: includeClosed,
       });
       setPostes(response.items);
       setTotal(response.total);
@@ -84,7 +75,7 @@ export default function PostesPage() {
     } finally {
       setLoading(false);
     }
-  }, [page, search, includeClosed]);
+  }, [page, search]);
 
   useEffect(() => {
     void fetchPostes();
@@ -92,11 +83,6 @@ export default function PostesPage() {
 
   const handleSearchChange = (value: string) => {
     setSearch(value);
-    setPage(1);
-  };
-
-  const handleIncludeClosedChange = (checked: boolean) => {
-    setIncludeClosed(checked);
     setPage(1);
   };
 
@@ -110,10 +96,8 @@ export default function PostesPage() {
   const openEditModal = (poste: Poste) => {
     setEditingPoste(poste);
     setForm({
-      code: poste.code,
       nom: poste.nom,
       description: poste.description ?? "",
-      date_cloture: poste.date_cloture ?? "",
     });
     setFormError(null);
     setIsModalOpen(true);
@@ -132,19 +116,16 @@ export default function PostesPage() {
     event.preventDefault();
     setFormError(null);
 
-    const trimmedCode = form.code.trim();
     const trimmedNom = form.nom.trim();
 
-    if (!trimmedCode || !trimmedNom) {
-      setFormError("Veuillez renseigner le code et le nom.");
+    if (!trimmedNom) {
+      setFormError("Veuillez renseigner le nom.");
       return;
     }
 
     const payload: PostePayload = {
-      code: trimmedCode,
       nom: trimmedNom,
       description: form.description.trim() === "" ? null : form.description.trim(),
-      date_cloture: form.date_cloture.trim() === "" ? null : form.date_cloture.trim(),
     };
 
     setIsSubmitting(true);
@@ -211,27 +192,6 @@ export default function PostesPage() {
     }
   };
 
-  const handleClosePoste = async () => {
-    if (!deletingPoste) {
-      return;
-    }
-    setIsDeleting(true);
-    setDeleteError(null);
-    try {
-      await updatePoste(deletingPoste.id, {
-        code: deletingPoste.code,
-        nom: deletingPoste.nom,
-        description: deletingPoste.description,
-        date_cloture: getTodayIso(),
-      });
-      await handleAfterDelete();
-    } catch (err) {
-      setDeleteError(getErrorMessage(err, "Impossible de clôturer ce poste."));
-    } finally {
-      setIsDeleting(false);
-    }
-  };
-
   const handleDetachAndDelete = async (_targetId: number | null) => {
     if (!deletingPoste) {
       return;
@@ -284,21 +244,11 @@ export default function PostesPage() {
               type="search"
               value={search}
               onChange={(event) => handleSearchChange(event.target.value)}
-              placeholder="Rechercher par code ou nom..."
+              placeholder="Rechercher par nom..."
               aria-label="Rechercher un poste"
               className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
             />
           </div>
-
-          <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer select-none whitespace-nowrap">
-            <input
-              type="checkbox"
-              checked={includeClosed}
-              onChange={(event) => handleIncludeClosedChange(event.target.checked)}
-              className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
-            />
-            <span>Inclure clôturés</span>
-          </label>
         </div>
       </div>
 
@@ -322,12 +272,6 @@ export default function PostesPage() {
                   scope="col"
                   className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
                 >
-                  Code
-                </th>
-                <th
-                  scope="col"
-                  className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
-                >
                   Nom
                 </th>
                 <th
@@ -335,12 +279,6 @@ export default function PostesPage() {
                   className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
                 >
                   Description
-                </th>
-                <th
-                  scope="col"
-                  className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
-                >
-                  Date clôture
                 </th>
                 <th
                   scope="col"
@@ -353,7 +291,7 @@ export default function PostesPage() {
             <tbody className="divide-y divide-slate-200 bg-white">
               {loading ? (
                 <tr>
-                  <td colSpan={5} className="px-4 py-10 text-center text-slate-500">
+                  <td colSpan={3} className="px-4 py-10 text-center text-slate-500">
                     <span className="inline-flex items-center gap-2">
                       <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                       <span>Chargement des postes...</span>
@@ -362,7 +300,7 @@ export default function PostesPage() {
                 </tr>
               ) : postes.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-4 py-10 text-center text-slate-500">
+                  <td colSpan={3} className="px-4 py-10 text-center text-slate-500">
                     Aucun poste trouvé.
                   </td>
                 </tr>
@@ -370,33 +308,15 @@ export default function PostesPage() {
                 postes.map((poste) => (
                   <tr key={poste.id} className="hover:bg-slate-50/80 transition-colors">
                     <td className="px-4 py-3 font-medium text-slate-900 whitespace-nowrap">
-                      {poste.code}
+                      {poste.nom}
                     </td>
-                    <td className="px-4 py-3 text-slate-900 whitespace-nowrap">{poste.nom}</td>
                     <td className="px-4 py-3 text-slate-600 max-w-xs truncate">
                       {poste.description ?? "—"}
                     </td>
-                    <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
-                      {poste.date_cloture ?? "—"}
-                    </td>
                     <td className="px-4 py-3 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(poste)}
-                          className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                        >
-                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Modifier</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openDeleteDialog(poste)}
-                          className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-red-600"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Supprimer</span>
-                        </button>
+                        <EditIconButton onClick={() => openEditModal(poste)} />
+                        <DeleteIconButton onClick={() => openDeleteDialog(poste)} />
                       </div>
                     </td>
                   </tr>
@@ -434,22 +354,6 @@ export default function PostesPage() {
           )}
 
           <div className="space-y-1.5">
-            <label htmlFor="poste-code" className="block text-sm font-medium text-slate-700">
-              Code <span className="text-red-600">*</span>
-            </label>
-            <input
-              id="poste-code"
-              type="text"
-              required
-              maxLength={20}
-              value={form.code}
-              onChange={(event) => setForm((prev) => ({ ...prev, code: event.target.value }))}
-              placeholder="Ex. CDE"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-            />
-          </div>
-
-          <div className="space-y-1.5">
             <label htmlFor="poste-nom" className="block text-sm font-medium text-slate-700">
               Nom <span className="text-red-600">*</span>
             </label>
@@ -481,21 +385,6 @@ export default function PostesPage() {
             />
           </div>
 
-          <div className="space-y-1.5">
-            <label htmlFor="poste-cloture" className="block text-sm font-medium text-slate-700">
-              Date de clôture
-            </label>
-            <input
-              id="poste-cloture"
-              type="date"
-              value={form.date_cloture}
-              onChange={(event) =>
-                setForm((prev) => ({ ...prev, date_cloture: event.target.value }))
-              }
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-            />
-          </div>
-
           <div className="flex items-center justify-end gap-2 pt-2">
             <button
               type="button"
@@ -523,7 +412,7 @@ export default function PostesPage() {
         title="Supprimer le poste"
         message={
           deletingPoste
-            ? `Voulez-vous vraiment supprimer le poste « ${deletingPoste.nom} » (${deletingPoste.code}) ?`
+            ? `Voulez-vous vraiment supprimer le poste « ${deletingPoste.nom} » ?`
             : ""
         }
         confirmLabel="Supprimer"
@@ -533,7 +422,6 @@ export default function PostesPage() {
         allowDetachWithoutTarget
         onConfirm={handleConfirmDelete}
         onCancel={closeDeleteDialog}
-        onCloseEntity={handleClosePoste}
         onDetachAndDelete={handleDetachAndDelete}
       />
     </div>

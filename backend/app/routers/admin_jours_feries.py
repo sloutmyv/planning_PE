@@ -252,13 +252,12 @@ async def delete_jour_ferie(
         ).scalar_one()
     )
     ep_rows = [
-        (row.id, f"{row.team_code} / {row.poste_code} — {row.poste_nom}")
+        (row.id, f"{row.team_nom} / {row.poste_nom}")
         for row in (
             await db.execute(
                 select(
                     EquipePosteJourFerie.id,
-                    Team.code.label("team_code"),
-                    Poste.code.label("poste_code"),
+                    Team.nom.label("team_nom"),
                     Poste.nom.label("poste_nom"),
                 )
                 .join(

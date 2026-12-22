@@ -194,6 +194,7 @@ describe("Planning PE — CRUD Types horaire et Plans journalier", () => {
       heure_debut: "19:00:00",
       heure_fin: "07:00:00",
       service_id: 1,
+      service_code: "DON",
       service_nom: "Centrale Nouméa",
       created_at: "2026-01-02T00:00:00Z",
       updated_at: "2026-01-02T00:00:00Z",
@@ -272,9 +273,9 @@ describe("Planning PE — CRUD Types horaire et Plans journalier", () => {
     expect(debutInput.value).toBe("07:00");
     expect(finInput.value).toBe("19:00");
 
-    expect(within(dialog).getByRole("option", { name: /CP — Congé payé/i })).toBeInTheDocument();
-
-    await user.click(within(dialog).getByLabelText(/Uniquement utilisables en roulement/i));
+    expect(
+      within(dialog).queryByLabelText(/Uniquement utilisables en roulement/i),
+    ).not.toBeInTheDocument();
     expect(
       within(dialog).queryByRole("option", { name: /CP — Congé payé/i }),
     ).not.toBeInTheDocument();
@@ -290,8 +291,11 @@ describe("Planning PE — CRUD Types horaire et Plans journalier", () => {
     await user.click(within(dialog).getByRole("button", { name: "Créer" }));
 
     expect(await screen.findByText("Quart Nuit 12h")).toBeInTheDocument();
+    expect(screen.getByText("DON")).toBeInTheDocument();
     expect(screen.getByText("19:00 – 07:00")).toBeInTheDocument();
     expect(screen.getByText("Nuit")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Modifier" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Supprimer" })).toBeInTheDocument();
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(

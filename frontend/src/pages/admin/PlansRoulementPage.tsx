@@ -6,12 +6,12 @@ import {
   Copy,
   Info,
   Loader2,
-  Pencil,
   Plus,
   Search,
   Trash2,
   X,
 } from "lucide-react";
+import { DeleteIconButton, EditIconButton } from "../../components/admin/ActionIconButtons";
 import ConfirmDialog from "../../components/admin/ConfirmDialog";
 import Modal from "../../components/admin/Modal";
 import Pagination from "../../components/admin/Pagination";
@@ -766,22 +766,8 @@ export default function PlansRoulementPage() {
                     </td>
                     <td className="px-4 py-3 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(plan)}
-                          className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                        >
-                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Modifier</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openDeleteDialog(plan)}
-                          className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-red-600"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Supprimer</span>
-                        </button>
+                        <EditIconButton onClick={() => openEditModal(plan)} />
+                        <DeleteIconButton onClick={() => openDeleteDialog(plan)} />
                       </div>
                     </td>
                   </tr>
@@ -1073,10 +1059,9 @@ export default function PlansRoulementPage() {
                               disabled={sequence.length >= MAX_SEMAINES}
                               aria-label={`Dupliquer la semaine ${week.semaine}`}
                               title="Dupliquer en fin de cycle"
-                              className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 hover:bg-blue-50 hover:text-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:cursor-not-allowed disabled:opacity-40"
                             >
-                              <Copy className="h-3 w-3" aria-hidden="true" />
-                              <span>Dupliquer</span>
+                              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                             </button>
                             <button
                               type="button"
@@ -1084,10 +1069,9 @@ export default function PlansRoulementPage() {
                               disabled={sequence.length <= MIN_SEMAINES}
                               aria-label={`Supprimer la semaine ${week.semaine}`}
                               title="Supprimer cette semaine"
-                              className="inline-flex items-center gap-1 rounded border border-red-200 bg-white px-2 py-1 text-[11px] font-medium text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-40"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-red-50 hover:text-red-600 focus:outline-none focus:ring-2 focus:ring-red-600 disabled:cursor-not-allowed disabled:opacity-40"
                             >
-                              <Trash2 className="h-3 w-3" aria-hidden="true" />
-                              <span>Supprimer</span>
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                             </button>
                           </div>
                         </td>

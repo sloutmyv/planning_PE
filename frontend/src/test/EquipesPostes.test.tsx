@@ -84,14 +84,12 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
 
     const createdTeam: Team = {
       id: 21,
-      code: "EQ-A",
       nom: "Équipe Quart A",
       description: null,
       departement_id: 10,
       departement_nom: "Production",
       ordre: 10,
       couleur: "#0EA5E9",
-      date_cloture: null,
       manager_id: 5,
       manager_nom: "Jean Dupont",
       effectif_cible: 6,
@@ -165,8 +163,11 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
     await user.click(screen.getByRole("button", { name: /Nouvelle équipe/i }));
 
     const dialog = await screen.findByRole("dialog", { name: /Nouvelle équipe/i });
-    expect(within(dialog).getByLabelText(/Ordre/i)).toHaveValue(10);
-    await user.type(within(dialog).getByLabelText(/Code/i), "EQ-A");
+    const ordreInput = within(dialog).getByLabelText(/Ordre/i);
+    expect(ordreInput).toHaveValue(10);
+    expect(ordreInput).toHaveAttribute("step", "1");
+    expect(within(dialog).queryByLabelText(/^Code/i)).not.toBeInTheDocument();
+    expect(within(dialog).queryByLabelText(/Date de clôture/i)).not.toBeInTheDocument();
     await user.type(within(dialog).getByLabelText(/Nom/i), "Équipe Quart A");
     await user.selectOptions(within(dialog).getByLabelText(/^Département/i), "10");
     await user.selectOptions(within(dialog).getByLabelText(/^Manager$/i), "5");
@@ -175,8 +176,12 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
     await user.click(within(dialog).getByRole("button", { name: "Créer" }));
 
     expect(await screen.findByText("Équipe Quart A")).toBeInTheDocument();
+    expect(screen.queryByRole("columnheader", { name: "Code" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("columnheader", { name: "Date clôture" })).not.toBeInTheDocument();
     expect(screen.queryByRole("columnheader", { name: "Postes / Agents" })).not.toBeInTheDocument();
     expect(screen.getByText("Jean Dupont")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Modifier" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Supprimer" })).toBeInTheDocument();
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
@@ -185,13 +190,11 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
           method: "POST",
           credentials: "include",
           body: JSON.stringify({
-            code: "EQ-A",
             nom: "Équipe Quart A",
             description: null,
             departement_id: 10,
             ordre: 10,
             couleur: "#0EA5E9",
-            date_cloture: null,
             manager_id: 5,
             effectif_cible: 6,
           }),
@@ -204,14 +207,12 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
   it("ouvre le dropdown d'équipe, la modale Composition et permet Modifier inline des affectations actives et historiques", async () => {
     const team: Team = {
       id: 21,
-      code: "EQ-A",
       nom: "Équipe Quart A",
       description: null,
       departement_id: 10,
       departement_nom: "Production",
       ordre: 10,
       couleur: "#0EA5E9",
-      date_cloture: null,
       manager_id: null,
       manager_nom: null,
       effectif_cible: 6,
@@ -227,7 +228,6 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
         {
           id: 100,
           poste_id: 30,
-          code: "CDE",
           nom: "Chef de quart",
           ordre: 10,
           agents: [
@@ -298,19 +298,15 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
     const postes: Poste[] = [
       {
         id: 30,
-        code: "CDE",
         nom: "Chef de quart",
         description: null,
-        date_cloture: null,
         created_at: "2026-01-01T00:00:00Z",
         updated_at: "2026-01-01T00:00:00Z",
       },
       {
         id: 31,
-        code: "OPR",
         nom: "Opérateur",
         description: null,
-        date_cloture: null,
         created_at: "2026-01-01T00:00:00Z",
         updated_at: "2026-01-01T00:00:00Z",
       },
@@ -428,7 +424,7 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
     await user.click(
       screen.getByRole("button", { name: /Afficher le détail de l'équipe Équipe Quart A/i }),
     );
-    expect(await screen.findByText(/CDE — Chef de quart/i)).toBeInTheDocument();
+    expect(await screen.findByText("Chef de quart")).toBeInTheDocument();
     expect(screen.getByText("Jean Dupont")).toBeInTheDocument();
     expect(screen.getByText("Cycle Quart 3x8")).toBeInTheDocument();
 
@@ -437,22 +433,39 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
     const dialog = await screen.findByRole("dialog", {
       name: /Composition de l'équipe — Équipe Quart A/i,
     });
-    expect(await within(dialog).findByText(/Chef de quart/i)).toBeInTheDocument();
-    expect(within(dialog).getByText("Ordre 10")).toBeInTheDocument();
-    expect(within(dialog).getByText("Jean Dupont")).toBeInTheDocument();
-    expect(within(dialog).getByText(/Historique \(1\)/i)).toBeInTheDocument();
+    expect(await within(dialog).findByText("Poste(s) de l'équipe")).toBeInTheDocument();
+    expect(within(dialog).getByText("Chef de quart")).toBeInTheDocument();
+    expect(within(dialog).getByText("#10")).toBeInTheDocument();
+    // Absence de compteurs (1) et de la section "sans poste affecté"
+    expect(within(dialog).queryByText(/sans poste affecté/i)).not.toBeInTheDocument();
+    expect(within(dialog).queryByText(/Postes associés \(1\)/i)).not.toBeInTheDocument();
+    expect(within(dialog).queryByText(/Historique \(1\)/i)).not.toBeInTheDocument();
+
+    // Accordéon replié par défaut
+    expect(within(dialog).queryByText("Agent(s)")).not.toBeInTheDocument();
+
+    // Déplier le poste
+    await user.click(
+      within(dialog).getByRole("button", { name: /Afficher le détail du poste Chef de quart/i }),
+    );
+    expect(await within(dialog).findByText("Agent(s)")).toBeInTheDocument();
+    expect(within(dialog).getByText("Plan(s) de roulement")).toBeInTheDocument();
+    expect(within(dialog).getByText("Jour(s) férié(s)")).toBeInTheDocument();
+    expect(within(dialog).getByText("Historique")).toBeInTheDocument();
+    expect(within(dialog).getAllByText("Jean Dupont").length).toBeGreaterThanOrEqual(2);
     expect(within(dialog).getByText(/Claire Moreau/i)).toBeInTheDocument();
-    expect(within(dialog).getByText("Cycle Quart 3x8")).toBeInTheDocument();
+    expect(within(dialog).getAllByText("Cycle Quart 3x8").length).toBeGreaterThanOrEqual(2);
     expect(within(dialog).getByText("Jour de l'An")).toBeInTheDocument();
     expect(within(dialog).getByText("1er janvier")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Détacher" })).not.toBeInTheDocument();
     expect(within(dialog).queryByRole("button", { name: "Clôturer" })).not.toBeInTheDocument();
-    expect(
-      within(dialog).getByText(/Agents rattachés à l'équipe sans poste affecté/i),
-    ).toBeInTheDocument();
-    expect(within(dialog).getByText(/Paul Leroy/i)).toBeInTheDocument();
 
     // Bouton Modifier inline sur affectation active
-    const activeRow = within(dialog).getByText("Jean Dupont").closest("li") as HTMLElement;
+    const activeRow = within(dialog)
+      .getAllByText("Jean Dupont")
+      .map((el) => el.closest("li"))
+      .find((li): li is HTMLLIElement => li !== null) as HTMLElement;
+    expect(within(activeRow).getByRole("button", { name: "Supprimer" })).toBeInTheDocument();
     await user.click(within(activeRow).getByRole("button", { name: "Modifier" }));
     await user.click(within(activeRow).getByRole("button", { name: "Enregistrer" }));
 
@@ -488,17 +501,15 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
     });
   });
 
-  it("affiche la fenêtre d'avertissement 409 CONFLICT_IN_USE avec les liaisons et boutons Clôturer / Détacher", async () => {
+  it("affiche la fenêtre d'avertissement 409 CONFLICT_IN_USE avec les liaisons et le bouton Détacher", async () => {
     const team: Team = {
       id: 21,
-      code: "EQ-A",
       nom: "Équipe Quart A",
       description: null,
       departement_id: 10,
       departement_nom: "Production",
       ordre: 10,
       couleur: "#0EA5E9",
-      date_cloture: null,
       manager_id: null,
       manager_nom: null,
       effectif_cible: 6,
@@ -556,7 +567,7 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
             context: {
               entity: "equipe",
               entity_id: 21,
-              can_close: true,
+              can_close: false,
               links: [
                 {
                   type: "agents",
@@ -588,20 +599,18 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
     expect(within(dialog).getByText(/Agents rattachés \(1\)/i)).toBeInTheDocument();
     expect(within(dialog).getByText(/AG001 — Jean Dupont/i)).toBeInTheDocument();
     expect(
-      within(dialog).getByRole("button", { name: /Clôturer aujourd'hui/i }),
-    ).toBeInTheDocument();
+      within(dialog).queryByRole("button", { name: /Clôturer aujourd'hui/i }),
+    ).not.toBeInTheDocument();
     expect(
       within(dialog).getByRole("button", { name: /Détacher tout et supprimer/i }),
     ).toBeInTheDocument();
   });
 
-  it("affiche la mention « indépendant » / « réutilisable » et crée un poste sans champ couleur", async () => {
+  it("affiche la mention « indépendant » / « réutilisable » et crée un poste sans code, date clôture ni couleur", async () => {
     const createdPoste: Poste = {
       id: 30,
-      code: "CDE",
       nom: "Chef de quart",
       description: "Pilotage de la tranche",
-      date_cloture: null,
       created_at: "2026-01-02T00:00:00Z",
       updated_at: "2026-01-02T00:00:00Z",
     };
@@ -648,13 +657,18 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
 
     const dialog = await screen.findByRole("dialog", { name: /Nouveau poste/i });
     expect(within(dialog).queryByLabelText(/^Couleur$/i)).not.toBeInTheDocument();
-    await user.type(within(dialog).getByLabelText(/Code/i), "CDE");
+    expect(within(dialog).queryByLabelText(/^Code/i)).not.toBeInTheDocument();
+    expect(within(dialog).queryByLabelText(/Date de clôture/i)).not.toBeInTheDocument();
     await user.type(within(dialog).getByLabelText(/Nom/i), "Chef de quart");
     await user.type(within(dialog).getByLabelText(/Description/i), "Pilotage de la tranche");
     await user.click(within(dialog).getByRole("button", { name: "Créer" }));
 
     expect(await screen.findByText("Chef de quart")).toBeInTheDocument();
+    expect(screen.queryByRole("columnheader", { name: "Code" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("columnheader", { name: "Date clôture" })).not.toBeInTheDocument();
     expect(screen.queryByRole("columnheader", { name: "Couleur" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Modifier" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Supprimer" })).toBeInTheDocument();
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
@@ -663,10 +677,8 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
           method: "POST",
           credentials: "include",
           body: JSON.stringify({
-            code: "CDE",
             nom: "Chef de quart",
             description: "Pilotage de la tranche",
-            date_cloture: null,
           }),
         }),
       );

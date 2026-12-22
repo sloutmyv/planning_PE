@@ -102,6 +102,7 @@ class PlanJournalierOut(BaseModel):
     heure_debut: time
     heure_fin: time
     service_id: int
+    service_code: str
     service_nom: str
     created_at: datetime
     updated_at: datetime

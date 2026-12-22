@@ -298,10 +298,10 @@ async def delete_agent(
         ).scalar_one()
     )
     mgr_rows = [
-        (row.id, f"{row.code} — {row.nom}")
+        (row.id, row.nom)
         for row in (
             await db.execute(
-                select(Team.id, Team.code, Team.nom)
+                select(Team.id, Team.nom)
                 .where(Team.manager_id == agent_id)
                 .order_by(Team.nom, Team.id)
                 .limit(10)
@@ -319,13 +319,13 @@ async def delete_agent(
         ).scalar_one()
     )
     aff_rows = [
-        (row.id, f"{row.team_code} / {row.poste_code}")
+        (row.id, f"{row.team_nom} / {row.poste_nom}")
         for row in (
             await db.execute(
                 select(
                     AffectationAgentPoste.id,
-                    Team.code.label("team_code"),
-                    Poste.code.label("poste_code"),
+                    Team.nom.label("team_nom"),
+                    Poste.nom.label("poste_nom"),
                 )
                 .join(Team, AffectationAgentPoste.equipe_id == Team.id)
                 .join(Poste, AffectationAgentPoste.poste_id == Poste.id)

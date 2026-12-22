@@ -25,20 +25,13 @@ class ManagerOptionOut(BaseModel):
 
 
 class TeamBase(BaseModel):
-    code: str = Field(..., max_length=20)
     nom: str = Field(..., max_length=100)
     description: str | None = None
     departement_id: int
     couleur: str | None = None
     ordre: int = Field(default=10, ge=0)
-    date_cloture: datetime.date | None = None
     manager_id: int | None = None
     effectif_cible: int | None = Field(default=None, ge=0)
-
-    @field_validator("code", mode="before")
-    @classmethod
-    def validate_code(cls, value: str) -> str:
-        return _validate_non_empty_str(value, "code")
 
     @field_validator("nom", mode="before")
     @classmethod
@@ -61,22 +54,13 @@ class TeamCreate(TeamBase):
 
 
 class TeamUpdate(BaseModel):
-    code: str | None = Field(default=None, max_length=20)
     nom: str | None = Field(default=None, max_length=100)
     description: str | None = None
     departement_id: int | None = None
     couleur: str | None = None
     ordre: int | None = Field(default=None, ge=0)
-    date_cloture: datetime.date | None = None
     manager_id: int | None = None
     effectif_cible: int | None = Field(default=None, ge=0)
-
-    @field_validator("code", mode="before")
-    @classmethod
-    def validate_code(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        return _validate_non_empty_str(value, "code")
 
     @field_validator("nom", mode="before")
     @classmethod
@@ -97,7 +81,7 @@ class TeamUpdate(BaseModel):
 
     @model_validator(mode="after")
     def reject_null_required_fields(self) -> "TeamUpdate":
-        for field_name in ("code", "nom", "departement_id", "ordre"):
+        for field_name in ("nom", "departement_id", "ordre"):
             if field_name in self.model_fields_set and getattr(self, field_name) is None:
                 raise ValueError(f"Le champ '{field_name}' ne peut pas être nul")
         return self
@@ -107,14 +91,12 @@ class TeamOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    code: str
     nom: str
     description: str | None = None
     departement_id: int
     departement_nom: str | None = None
     couleur: str | None = None
     ordre: int
-    date_cloture: datetime.date | None = None
     manager_id: int | None = None
     manager_nom: str | None = None
     effectif_cible: int | None = None
@@ -148,7 +130,6 @@ class TeamPosteLinkOut(BaseModel):
     id: int
     equipe_id: int
     poste_id: int
-    code: str
     nom: str
     ordre: int
 
@@ -258,7 +239,6 @@ class CompositionJourFerieOut(BaseModel):
 class CompositionPosteOut(BaseModel):
     id: int
     poste_id: int
-    code: str
     nom: str
     ordre: int
     agents: list[CompositionAgentOut]

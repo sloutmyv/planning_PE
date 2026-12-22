@@ -243,7 +243,7 @@ async def test_departements_crud_filters_and_constraints(
     assert d2["service_nom"] == "Service Deux"
     assert d2["ordre"] == 10
 
-    # Tri par ordre ASC puis nom ASC
+    # Tri par Service.nom ASC, Departement.ordre ASC, Departement.nom ASC
     list_ordered = await api_client.get(
         "/api/v1/admin/departements",
         headers=admin_auth_headers,
@@ -323,6 +323,67 @@ async def test_departements_crud_filters_and_constraints(
         headers=admin_auth_headers,
     )
     assert del_d1.status_code == 204
+
+
+async def test_departements_sorting_by_service_nom_ordre_nom(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+) -> None:
+    s_b = (
+        await api_client.post(
+            "/api/v1/admin/services",
+            headers=admin_auth_headers,
+            json={"code": "SB", "nom": "Bravo Service"},
+        )
+    ).json()
+    s_a = (
+        await api_client.post(
+            "/api/v1/admin/services",
+            headers=admin_auth_headers,
+            json={"code": "SA", "nom": "Alpha Service"},
+        )
+    ).json()
+
+    d_b1 = (
+        await api_client.post(
+            "/api/v1/admin/departements",
+            headers=admin_auth_headers,
+            json={"code": "DB1", "nom": "Dept B1", "service_id": s_b["id"], "ordre": 1},
+        )
+    ).json()
+    d_a2 = (
+        await api_client.post(
+            "/api/v1/admin/departements",
+            headers=admin_auth_headers,
+            json={"code": "DA2", "nom": "Zeta", "service_id": s_a["id"], "ordre": 10},
+        )
+    ).json()
+    d_a1 = (
+        await api_client.post(
+            "/api/v1/admin/departements",
+            headers=admin_auth_headers,
+            json={"code": "DA1", "nom": "Alpha", "service_id": s_a["id"], "ordre": 10},
+        )
+    ).json()
+    d_a0 = (
+        await api_client.post(
+            "/api/v1/admin/departements",
+            headers=admin_auth_headers,
+            json={"code": "DA0", "nom": "Omega", "service_id": s_a["id"], "ordre": 5},
+        )
+    ).json()
+
+    resp = await api_client.get(
+        "/api/v1/admin/departements",
+        headers=admin_auth_headers,
+    )
+    assert resp.status_code == 200
+    assert [item["id"] for item in resp.json()["items"]] == [
+        d_a0["id"],
+        d_a1["id"],
+        d_a2["id"],
+        d_b1["id"],
+    ]
 
 
 async def test_services_and_departements_rbac_non_admin_403(

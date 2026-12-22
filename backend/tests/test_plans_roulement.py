@@ -55,7 +55,7 @@ async def _seed_refs(
                 "code": "CP",
                 "nom": "Congés payés",
                 "couleur": "#10B981",
-                "utilisable_dans_roulement": False,
+                "utilisable_dans_roulement": True,
             },
         )
     ).json()
@@ -96,6 +96,14 @@ async def _seed_refs(
             },
         )
     ).json()
+    # Basculer le type horaire à utilisable_dans_roulement=False pour tester la garde sur PlanRoulement
+    assert (
+        await api_client.put(
+            f"/api/v1/admin/types-horaire/{t_cp['id']}",
+            headers=admin_auth_headers,
+            json={"utilisable_dans_roulement": False},
+        )
+    ).status_code == 200
     pj_s2_jour = (
         await api_client.post(
             "/api/v1/admin/plans-journalier",
@@ -608,14 +616,14 @@ async def test_affectation_plan_poste_lifecycle_validation_and_protection(
         await api_client.post(
             "/api/v1/admin/equipes",
             headers=admin_auth_headers,
-            json={"code": "Q1", "nom": "Quart 1", "departement_id": dept1["id"]},
+            json={"nom": "Quart 1", "departement_id": dept1["id"]},
         )
     ).json()
     poste = (
         await api_client.post(
             "/api/v1/admin/postes",
             headers=admin_auth_headers,
-            json={"code": "CB", "nom": "Chef de bloc"},
+            json={"nom": "Chef de bloc"},
         )
     ).json()
     await api_client.post(

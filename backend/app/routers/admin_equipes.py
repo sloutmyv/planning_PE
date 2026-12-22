@@ -67,14 +67,12 @@ def _to_out(
 ) -> TeamOut:
     return TeamOut(
         id=team.id,
-        code=team.code,
         nom=team.nom,
         description=team.description,
         departement_id=team.departement_id,
         departement_nom=departement_nom,
         couleur=team.couleur,
         ordre=team.ordre,
-        date_cloture=team.date_cloture,
         manager_id=team.manager_id,
         manager_nom=_format_manager_nom(manager),
         effectif_cible=team.effectif_cible,
@@ -193,18 +191,15 @@ async def list_equipes(
     page_size: int = Query(20, ge=1, le=200),
     search: str | None = Query(None),
     departement_id: int | None = Query(None),
-    include_closed: bool = Query(True),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[TeamOut]:
     """Liste paginée des équipes avec filtres, département, responsable et compteurs."""
     filters = []
     if search is not None and search.strip():
         pattern = f"%{search.strip()}%"
-        filters.append(or_(Team.code.ilike(pattern), Team.nom.ilike(pattern)))
+        filters.append(Team.nom.ilike(pattern))
     if departement_id is not None:
         filters.append(Team.departement_id == departement_id)
-    if not include_closed:
-        filters.append(Team.date_cloture.is_(None))
 
     count_stmt = select(func.count(Team.id))
     items_stmt = (
@@ -288,9 +283,9 @@ async def create_equipe(
         await db.rollback()
         raise AppError(
             409,
-            "Une équipe avec ce code existe déjà dans ce département",
+            "Une équipe avec ce nom existe déjà dans ce département",
             "CONFLICT_DUPLICATE",
-            field="code",
+            field="nom",
         ) from exc
     await db.refresh(team)
     return _to_out(team, departement.nom, manager)
@@ -322,9 +317,9 @@ async def update_equipe(
         await db.rollback()
         raise AppError(
             409,
-            "Une équipe avec ce code existe déjà dans ce département",
+            "Une équipe avec ce nom existe déjà dans ce département",
             "CONFLICT_DUPLICATE",
-            field="code",
+            field="nom",
         ) from exc
     await db.refresh(team)
     postes_counts, agents_counts = await _get_team_counts(db, [team.id])
@@ -355,10 +350,10 @@ async def delete_equipe(
         ).scalar_one()
     )
     ep_rows = [
-        (row.id, f"{row.code} — {row.nom}")
+        (row.id, row.nom)
         for row in (
             await db.execute(
-                select(Poste.id, Poste.code, Poste.nom)
+                select(Poste.id, Poste.nom)
                 .join(EquipePoste, EquipePoste.poste_id == Poste.id)
                 .where(EquipePoste.equipe_id == team_id)
                 .order_by(Poste.nom, Poste.id)
@@ -379,7 +374,7 @@ async def delete_equipe(
     aff_rows = [
         (
             row.id,
-            f"{row.matricule} — {row.prenom} {row.nom} ({row.poste_code})",
+            f"{row.matricule} — {row.prenom} {row.nom} ({row.poste_nom})",
         )
         for row in (
             await db.execute(
@@ -388,7 +383,7 @@ async def delete_equipe(
                     User.matricule,
                     User.prenom,
                     User.nom,
-                    Poste.code.label("poste_code"),
+                    Poste.nom.label("poste_nom"),
                 )
                 .join(User, AffectationAgentPoste.user_id == User.id)
                 .join(Poste, AffectationAgentPoste.poste_id == Poste.id)
@@ -409,12 +404,12 @@ async def delete_equipe(
         ).scalar_one()
     )
     aff_plan_rows = [
-        (row.id, f"{row.poste_code} — {row.plan_nom}")
+        (row.id, f"{row.poste_nom} — {row.plan_nom}")
         for row in (
             await db.execute(
                 select(
                     AffectationPlanPoste.id,
-                    Poste.code.label("poste_code"),
+                    Poste.nom.label("poste_nom"),
                     PlanRoulement.nom.label("plan_nom"),
                 )
                 .join(Poste, AffectationPlanPoste.poste_id == Poste.id)
@@ -442,12 +437,12 @@ async def delete_equipe(
         ).scalar_one()
     )
     epjf_rows = [
-        (row.id, f"{row.poste_code} — {row.jf_nom}")
+        (row.id, f"{row.poste_nom} — {row.jf_nom}")
         for row in (
             await db.execute(
                 select(
                     EquipePosteJourFerie.id,
-                    Poste.code.label("poste_code"),
+                    Poste.nom.label("poste_nom"),
                     JourFerie.nom.label("jf_nom"),
                 )
                 .join(
@@ -489,7 +484,7 @@ async def delete_equipe(
         entity="equipe",
         entity_id=team_id,
         field="team_id",
-        can_close=True,
+        can_close=False,
         links=[
             build_link_group("equipe_postes", "Postes rattachés", ep_rows, ep_count),
             build_link_group(
@@ -688,7 +683,8 @@ async def detach_equipe_links(
             aff_end = aff.date_fin or date.max
             overlap = (
                 await db.execute(
-                    select(AffectationAgentPoste.id).where(
+                    select(AffectationAgentPoste.id)
+                    .where(
                         AffectationAgentPoste.equipe_id == target_team.id,
                         AffectationAgentPoste.user_id == aff.user_id,
                         AffectationAgentPoste.date_debut <= aff_end,
@@ -697,6 +693,7 @@ async def detach_equipe_links(
                             AffectationAgentPoste.date_fin >= aff.date_debut,
                         ),
                     )
+                    .limit(1)
                 )
             ).scalar_one_or_none()
             if overlap is not None:
@@ -707,7 +704,31 @@ async def detach_equipe_links(
                     "CONFLICT_OVERLAP",
                     field="target_equipe_id",
                 )
+            poste_overlap = (
+                await db.execute(
+                    select(AffectationAgentPoste.id)
+                    .where(
+                        AffectationAgentPoste.equipe_id == target_team.id,
+                        AffectationAgentPoste.poste_id == aff.poste_id,
+                        AffectationAgentPoste.date_debut <= aff_end,
+                        or_(
+                            AffectationAgentPoste.date_fin.is_(None),
+                            AffectationAgentPoste.date_fin >= aff.date_debut,
+                        ),
+                    )
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if poste_overlap is not None:
+                await db.rollback()
+                raise AppError(
+                    409,
+                    "Chevauchement d'affectation sur un poste détecté dans l'équipe cible",
+                    "CONFLICT_OVERLAP",
+                    field="target_equipe_id",
+                )
             aff.equipe_id = target_team.id
+            await db.flush()
             moved_aff += 1
 
         user_res = await db.execute(
@@ -940,7 +961,6 @@ async def get_equipe_composition(
         CompositionPosteOut(
             id=ep.id,
             poste_id=poste.id,
-            code=poste.code,
             nom=poste.nom,
             ordre=ep.ordre,
             agents=agents_by_poste.get(poste.id, []),
@@ -1012,7 +1032,6 @@ async def attach_poste_to_equipe(
         id=ep.id,
         equipe_id=ep.equipe_id,
         poste_id=poste.id,
-        code=poste.code,
         nom=poste.nom,
         ordre=ep.ordre,
     )
@@ -1224,6 +1243,30 @@ async def assign_agent_to_equipe_poste(
             field="date_debut",
         )
 
+    poste_occ = (
+        await db.execute(
+            select(User)
+            .join(AffectationAgentPoste, AffectationAgentPoste.user_id == User.id)
+            .where(
+                AffectationAgentPoste.equipe_id == team_id,
+                AffectationAgentPoste.poste_id == poste_id,
+                AffectationAgentPoste.date_debut <= new_end,
+                or_(
+                    AffectationAgentPoste.date_fin.is_(None),
+                    AffectationAgentPoste.date_fin >= payload.date_debut,
+                ),
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if poste_occ is not None:
+        raise AppError(
+            409,
+            f"Ce poste est déjà occupé par {poste_occ.prenom} {poste_occ.nom} dans cette équipe sur cette période",
+            "CONFLICT_OVERLAP",
+            field="date_debut",
+        )
+
     aff = AffectationAgentPoste(
         user_id=payload.user_id,
         poste_id=poste_id,
@@ -1313,6 +1356,31 @@ async def update_equipe_affectation(
         raise AppError(
             409,
             "Cet agent est déjà affecté à un poste sur cette période",
+            "CONFLICT_OVERLAP",
+            field="date_debut",
+        )
+
+    poste_occ = (
+        await db.execute(
+            select(User)
+            .join(AffectationAgentPoste, AffectationAgentPoste.user_id == User.id)
+            .where(
+                AffectationAgentPoste.equipe_id == team_id,
+                AffectationAgentPoste.poste_id == aff.poste_id,
+                AffectationAgentPoste.id != affectation_id,
+                AffectationAgentPoste.date_debut <= new_end,
+                or_(
+                    AffectationAgentPoste.date_fin.is_(None),
+                    AffectationAgentPoste.date_fin >= new_debut,
+                ),
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if poste_occ is not None:
+        raise AppError(
+            409,
+            f"Ce poste est déjà occupé par {poste_occ.prenom} {poste_occ.nom} dans cette équipe sur cette période",
             "CONFLICT_OVERLAP",
             field="date_debut",
         )

@@ -216,8 +216,8 @@ async def test_admin_dashboard_returns_exact_counts_and_admin_profile(
     db_session.add(dept)
     await db_session.flush()
 
-    team = Team(code="EQ1", nom="Équipe 1", departement_id=dept.id)
-    poste = Poste(code="QT1", nom="Quart 1")
+    team = Team(nom="Équipe 1", departement_id=dept.id)
+    poste = Poste(nom="Quart 1")
     shift_type = ShiftType(
         code="J", nom="Jour", couleur="#2563EB", utilisable_dans_roulement=True
     )

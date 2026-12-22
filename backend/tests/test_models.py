@@ -47,7 +47,6 @@ async def test_create_and_read_all_base_models(db_session: AsyncSession) -> None
     await db_session.flush()
 
     team = Team(
-        code="Q1",
         nom="Quart 1",
         description="Équipe de quart 1",
         departement_id=dept.id,
@@ -59,7 +58,6 @@ async def test_create_and_read_all_base_models(db_session: AsyncSession) -> None
     await db_session.flush()
 
     poste = Poste(
-        code="CR",
         nom="Chef de Bloc",
         description="Responsable salle de commande",
     )
@@ -109,7 +107,7 @@ async def test_create_and_read_all_base_models(db_session: AsyncSession) -> None
     assert loaded_team is not None
     assert loaded_team.effectif_cible == 6
     assert loaded_team.ordre == 1
-    assert (await db_session.get(Poste, poste.id)).code == "CR"
+    assert (await db_session.get(Poste, poste.id)).nom == "Chef de Bloc"
     loaded_ep = await db_session.get(EquipePoste, ep.id)
     assert loaded_ep is not None
     assert loaded_ep.ordre == 10
@@ -155,7 +153,7 @@ async def test_unique_departement_service_code_and_cross_service_allowed(
     await db_session.rollback()
 
 
-async def test_unique_team_departement_code_and_cross_dept_allowed(
+async def test_unique_team_departement_nom_and_cross_dept_allowed(
     db_session: AsyncSession,
 ) -> None:
     s = Service(code="S1", nom="Service 1")
@@ -167,24 +165,24 @@ async def test_unique_team_departement_code_and_cross_dept_allowed(
     db_session.add_all([d1, d2])
     await db_session.flush()
 
-    # Même code autorisé sur deux départements différents
-    t1 = Team(code="Q1", nom="Quart 1 D1", departement_id=d1.id)
-    t2 = Team(code="Q1", nom="Quart 1 D2", departement_id=d2.id)
+    # Même nom autorisé sur deux départements différents
+    t1 = Team(nom="Quart 1", departement_id=d1.id)
+    t2 = Team(nom="Quart 1", departement_id=d2.id)
     db_session.add_all([t1, t2])
     await db_session.flush()
 
-    # Doublon dans le même département refusé
-    db_session.add(Team(code="Q1", nom="Quart 1 D1 dup", departement_id=d1.id))
+    # Doublon (departement_id, nom) dans le même département refusé
+    db_session.add(Team(nom="Quart 1", departement_id=d1.id))
     with pytest.raises(IntegrityError):
         await db_session.flush()
     await db_session.rollback()
 
 
-async def test_unique_poste_code(db_session: AsyncSession) -> None:
-    db_session.add(Poste(code="P1", nom="Poste 1"))
+async def test_unique_poste_nom(db_session: AsyncSession) -> None:
+    db_session.add(Poste(nom="Poste 1"))
     await db_session.flush()
 
-    db_session.add(Poste(code="P1", nom="Poste 1 dup"))
+    db_session.add(Poste(nom="Poste 1"))
     with pytest.raises(IntegrityError):
         await db_session.flush()
     await db_session.rollback()
@@ -242,8 +240,8 @@ async def test_affectation_agent_poste_date_range_check(
     d = Departement(code="DAFF", nom="Dept Aff", service_id=s.id)
     db_session.add(d)
     await db_session.flush()
-    t = Team(code="TAFF", nom="Team Aff", departement_id=d.id)
-    p = Poste(code="PAFF", nom="Poste Aff")
+    t = Team(nom="Team Aff", departement_id=d.id)
+    p = Poste(nom="Poste Aff")
     u = User(matricule="UAFF", nom="Aff", prenom="Test")
     db_session.add_all([t, p, u])
     await db_session.flush()
@@ -288,6 +286,10 @@ def test_role_to_acces_planning_and_removed_legacy_attributes() -> None:
         "site_id",
     ):
         assert not hasattr(User, legacy_attr), f"Unexpected legacy attribute: {legacy_attr}"
+    assert not hasattr(Team, "code")
+    assert not hasattr(Team, "date_cloture")
+    assert not hasattr(Poste, "code")
+    assert not hasattr(Poste, "date_cloture")
     assert not hasattr(Poste, "equipe_id")
     assert not hasattr(Poste, "couleur")
     assert not hasattr(Departement, "couleur")
@@ -314,8 +316,8 @@ async def test_ordre_non_negative_and_new_bloc27_models(
     await db_session.flush()
     assert d.ordre == 10
 
-    t = Team(code="T27", nom="Team 27", departement_id=d.id)
-    p = Poste(code="P27", nom="Poste 27")
+    t = Team(nom="Team 27", departement_id=d.id)
+    p = Poste(nom="Poste 27")
     assert not hasattr(PlanRoulement, "type")
     pr = PlanRoulement(nom="PR 27", service_id=s.id, duree_semaines=1, sequence=[])
     jf = JourFerie(
@@ -423,7 +425,7 @@ async def test_circular_team_manager_and_user_equipe(db_session: AsyncSession) -
     db_session.add(dept)
     await db_session.flush()
 
-    team = Team(code="Q1", nom="Quart 1", departement_id=dept.id)
+    team = Team(nom="Quart 1", departement_id=dept.id)
     db_session.add(team)
     await db_session.flush()
 

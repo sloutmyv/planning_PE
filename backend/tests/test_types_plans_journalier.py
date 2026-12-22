@@ -222,6 +222,7 @@ async def test_plans_journalier_crud_night_shift_and_constraints(
     p_jour = c_default.json()
     assert p_jour["heure_debut"] == "07:00:00"
     assert p_jour["heure_fin"] == "19:00:00"
+    assert p_jour["service_code"] == "DON"
     assert p_jour["service_nom"] == "Doniambo"
     assert p_jour["type_horaire_code"] == "JTC"
     assert p_jour["type_horaire_utilisable_dans_roulement"] is True
@@ -243,7 +244,7 @@ async def test_plans_journalier_crud_night_shift_and_constraints(
     assert p_nuit["heure_debut"] == "19:00:00"
     assert p_nuit["heure_fin"] == "07:00:00"
 
-    # Plan avec type non utilisable dans roulement
+    # Plan avec type non utilisable dans roulement -> 422 SHIFT_TYPE_NOT_ROTATION_ELIGIBLE
     c_abs = await api_client.post(
         "/api/v1/admin/plans-journalier",
         headers=admin_auth_headers,
@@ -253,7 +254,19 @@ async def test_plans_journalier_crud_night_shift_and_constraints(
             "service_id": service["id"],
         },
     )
-    assert c_abs.status_code == 201
+    assert c_abs.status_code == 422
+    assert c_abs.json()["code"] == "SHIFT_TYPE_NOT_ROTATION_ELIGIBLE"
+    assert c_abs.json()["field"] == "type_horaire_id"
+
+    # PUT vers type non utilisable dans roulement -> 422 SHIFT_TYPE_NOT_ROTATION_ELIGIBLE
+    upd_abs = await api_client.put(
+        f"/api/v1/admin/plans-journalier/{p_jour['id']}",
+        headers=admin_auth_headers,
+        json={"type_horaire_id": t_abs["id"]},
+    )
+    assert upd_abs.status_code == 422
+    assert upd_abs.json()["code"] == "SHIFT_TYPE_NOT_ROTATION_ELIGIBLE"
+    assert upd_abs.json()["field"] == "type_horaire_id"
 
     # Doublon (service_id, nom) -> 409 CONFLICT_DUPLICATE
     dup = await api_client.post(

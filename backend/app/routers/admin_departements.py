@@ -93,7 +93,10 @@ async def list_departements(
     total = int((await db.execute(count_stmt)).scalar_one())
     items_stmt = (
         items_stmt.order_by(
-            Departement.ordre.asc(), Departement.nom.asc(), Departement.id.asc()
+            Service.nom.asc(),
+            Departement.ordre.asc(),
+            Departement.nom.asc(),
+            Departement.id.asc(),
         )
         .offset((page - 1) * page_size)
         .limit(page_size)
@@ -197,10 +200,10 @@ async def delete_departement(
         ).scalar_one()
     )
     team_rows = [
-        (row.id, f"{row.code} — {row.nom}")
+        (row.id, row.nom)
         for row in (
             await db.execute(
-                select(Team.id, Team.code, Team.nom)
+                select(Team.id, Team.nom)
                 .where(Team.departement_id == departement_id)
                 .order_by(Team.nom, Team.id)
                 .limit(10)
@@ -291,7 +294,7 @@ async def detach_departement_links(
         await db.rollback()
         raise AppError(
             409,
-            "Une équipe avec ce code existe déjà dans le département cible",
+            "Une équipe avec ce nom existe déjà dans le département cible",
             "CONFLICT_DUPLICATE",
             field="target_departement_id",
         ) from exc

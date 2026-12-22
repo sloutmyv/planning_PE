@@ -280,24 +280,31 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Objectif** : Retirer `code` et `date_cloture` des équipes et postes, renforcer les règles d'unicité et d'anti-chevauchement sur la composition d'équipe, restreindre les roulements journaliers aux types d'horaire éligibles et polir l'ergonomie globale des modales et tableaux admin.
 
 **Livrables** :
-- [ ] **Équipes (`Team`) et Postes (`Poste`) sans `code` ni `date_cloture`** :
+- [x] **Équipes (`Team`) et Postes (`Poste`) sans `code` ni `date_cloture`** :
   - Retrait de `code`, `date_cloture` et des filtres `include_closed` sur modèles, schémas, endpoints et UI `Team`/`Poste`
   - Unicité : `(departement_id, nom)` sur `teams`, `nom` unique sur `postes`
   - `can_close=False` lors d'un `409 CONFLICT_IN_USE` sur équipe et poste (libellés de liens utilisant `nom` au lieu de `code`)
   - Mise à jour CLI `import-postes` : déduplication par `nom` uniquement (sans `code` ni `date_cloture`)
-- [ ] **Départements & saisie d'ordre libre** :
+- [x] **Départements & saisie d'ordre libre** :
   - Sous-titre : « Gestion des départements rattachés aux services »
   - Tri par défaut : `(service_nom ASC, ordre ASC, nom ASC, id ASC)`
   - Saisie d'ordre libre (tout entier `>= 0`, `step=1`, défaut `10`) sur Départements, Équipes et Postes d'équipe
-- [ ] **Composition d'équipe & anti-chevauchement poste** :
+- [x] **Composition d'équipe & anti-chevauchement poste** :
   - Règle métier renforcée sur `AffectationAgentPoste` : un seul agent à la fois par `(equipe_id, poste_id)` sur une période donnée (en plus d'un seul poste à la fois par agent) → `409 CONFLICT_OVERLAP`
   - Modale `Composition` allégée : suppression de la section « Agents rattachés à l'équipe sans poste affecté », suppression des compteurs `(N)` au profit de `(s)` (`Poste(s) de l'équipe`, `Agent(s)`, `Plan(s) de roulement`, `Jour(s) férié(s)`, `Historique`), accordéons dépliables par poste (repliés par défaut avec résumé ordre + nom + agent actif + plan actif + bouton `Tout déplier` / `Tout replier`), action `Supprimer` à la place de `Détacher` sur les affectations agent-poste
-- [ ] **Roulements journaliers** :
+- [x] **Roulements journaliers** :
   - `PlanJournalierOut` expose `service_code` ; la colonne `Service` affiche uniquement le code du service
   - Utilisation exclusive des types d'horaire avec `utilisable_dans_roulement = true` (retrait de la case « Uniquement utilisables en roulement » + validation backend `422 SHIFT_TYPE_NOT_ROTATION_ELIGIBLE`)
-- [ ] **UX globale** :
+- [x] **UX globale** :
   - Modales : un cliqué-glissé démarrant à l'intérieur et se terminant sur le fond ne ferme plus la modale
   - Boutons `Modifier` et `Supprimer` discrets en icônes uniquement (`h-7 w-7`, `title` + `aria-label`) dans les tableaux et listes d'administration
+
+**Validation (2026-12-22)** :
+- Build Docker `planning-pe:dev` : OK
+- Vitest (`frontend-test`) : 7 fichiers / 19 tests passés
+- Alembic `0007_simplify_teams_postes` : roundtrip `0001→…→0007→0006→0007` OK sur `planning_pe_test`, migration appliquée sur `planning_pe`
+- Pytest (`planning_pe_test`, Redis `/1`) : 64/64 passés (5 warnings préexistants)
+- Smoke checks live (`:8080`) : health OK, données live intactes (2 services, 3 départements, 1 équipe, 30 postes, 62 agents, 28 shift types, 1 roulement journalier), `equipes`/`postes` sans `code` ni `date_cloture`, `plans-journalier` expose `service_code`
 
 **Critères d'acceptation** :
 - `Team` et `Poste` n'exposent plus `code`, `date_cloture` ni `include_closed`, avec unicité `(departement_id, nom)` / `nom` et `can_close=false` sur `409 CONFLICT_IN_USE`
@@ -604,7 +611,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 2 | 2.6 Raffinements ref | Validé | 2026-12-21 | 2026-12-21 | 99c5830 |
 | 2 | 2.7 Multi-services, ordre & composition | Validé | 2026-12-21 | 2026-12-21 | 97df345 |
 | 2 | 2.8 Roulements 24h/24, JF 2 cat & UX admin | Validé | 2026-12-21 | 2026-12-21 | 14fea15 |
-| 2 | 2.9 Simplification Équipes/Postes, anti-chevauchement & UX | En cours | 2026-12-22 | — | — |
+| 2 | 2.9 Simplification Équipes/Postes, anti-chevauchement & UX | Validé | 2026-12-22 | 2026-12-22 | — |
 | 3 | 3.1 Affectations | À faire | — | — | — |
 | 3 | 3.2 Génération | À faire | — | — | — |
 | 3 | 3.3 Régénération | À faire | — | — | — |

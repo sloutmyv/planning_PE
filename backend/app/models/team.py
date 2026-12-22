@@ -1,8 +1,7 @@
 """Modèle Team (équipe rattachée à un département)."""
-from datetime import date
 from typing import TYPE_CHECKING
 
-from sqlalchemy import CheckConstraint, Date, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import CheckConstraint, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base, TimestampMixin
@@ -15,12 +14,11 @@ if TYPE_CHECKING:
 class Team(TimestampMixin, Base):
     __tablename__ = "teams"
     __table_args__ = (
-        UniqueConstraint("departement_id", "code", name="uq_teams_departement_code"),
+        UniqueConstraint("departement_id", "nom", name="uq_teams_departement_nom"),
         CheckConstraint("ordre >= 0", name="ordre_non_negative"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    code: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
     nom: Mapped[str] = mapped_column(String(100), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     departement_id: Mapped[int] = mapped_column(
@@ -30,7 +28,6 @@ class Team(TimestampMixin, Base):
     ordre: Mapped[int] = mapped_column(
         Integer, default=10, server_default="10", nullable=False
     )
-    date_cloture: Mapped[date | None] = mapped_column(Date, nullable=True)
     manager_id: Mapped[int | None] = mapped_column(
         ForeignKey(
             "users.id",

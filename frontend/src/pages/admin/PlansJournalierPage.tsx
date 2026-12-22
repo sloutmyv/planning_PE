@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
-import { AlertCircle, AlertTriangle, Loader2, Pencil, Plus, Search, Trash2 } from "lucide-react";
+import { AlertCircle, AlertTriangle, Loader2, Plus, Search } from "lucide-react";
+import { DeleteIconButton, EditIconButton } from "../../components/admin/ActionIconButtons";
 import ConfirmDialog from "../../components/admin/ConfirmDialog";
 import Modal from "../../components/admin/Modal";
 import Pagination from "../../components/admin/Pagination";
@@ -77,7 +78,6 @@ export default function PlansJournalierPage() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingPlan, setEditingPlan] = useState<PlanJournalier | null>(null);
   const [form, setForm] = useState<PlanJournalierFormState>(INITIAL_FORM_STATE);
-  const [onlyRoulement, setOnlyRoulement] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -140,15 +140,23 @@ export default function PlansJournalierPage() {
   }, [fetchPlans]);
 
   const missingServices = refsLoaded && services.length === 0;
-  const missingShiftTypes = refsLoaded && shiftTypes.length === 0;
+  const missingShiftTypes =
+    refsLoaded && !shiftTypes.some((st) => st.utilisable_dans_roulement);
   const missingPrerequisite = missingServices || missingShiftTypes;
 
   const availableShiftTypes = useMemo(() => {
-    if (!onlyRoulement) {
-      return shiftTypes;
+    const eligible = shiftTypes.filter((st) => st.utilisable_dans_roulement);
+    if (
+      editingPlan &&
+      !eligible.some((st) => st.id === editingPlan.type_horaire_id)
+    ) {
+      const current = shiftTypes.find((st) => st.id === editingPlan.type_horaire_id);
+      if (current) {
+        return [current, ...eligible];
+      }
     }
-    return shiftTypes.filter((st) => st.utilisable_dans_roulement);
-  }, [onlyRoulement, shiftTypes]);
+    return eligible;
+  }, [editingPlan, shiftTypes]);
 
   const handleSearchChange = (value: string) => {
     setSearch(value);
@@ -160,22 +168,11 @@ export default function PlansJournalierPage() {
     setPage(1);
   };
 
-  const handleOnlyRoulementChange = (checked: boolean) => {
-    setOnlyRoulement(checked);
-    if (checked && form.type_horaire_id) {
-      const selected = shiftTypes.find((st) => String(st.id) === form.type_horaire_id);
-      if (selected && !selected.utilisable_dans_roulement) {
-        setForm((prev) => ({ ...prev, type_horaire_id: "" }));
-      }
-    }
-  };
-
   const openCreateModal = () => {
     if (missingPrerequisite) {
       return;
     }
     setEditingPlan(null);
-    setOnlyRoulement(false);
     setForm({
       ...INITIAL_FORM_STATE,
       service_id: serviceFilter || "",
@@ -186,7 +183,6 @@ export default function PlansJournalierPage() {
 
   const openEditModal = (plan: PlanJournalier) => {
     setEditingPlan(plan);
-    setOnlyRoulement(false);
     setForm({
       nom: plan.nom,
       service_id: String(plan.service_id),
@@ -340,10 +336,10 @@ export default function PlansJournalierPage() {
             />
             <span>
               {missingServices && missingShiftTypes
-                ? "Aucun service ni type d'horaire n'est configuré. Créez-les avant d'ajouter un roulement journalier."
+                ? "Aucun service ni type d'horaire utilisable en roulement n'est configuré. Créez-les avant d'ajouter un roulement journalier."
                 : missingServices
                   ? "Aucun service n'est encore configuré. Créez d'abord un service."
-                  : "Aucun type d'horaire n'est encore configuré. Créez d'abord un type d'horaire."}
+                  : "Aucun type d'horaire utilisable en roulement n'est encore configuré. Créez-en un d'abord."}
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-3 shrink-0">
@@ -481,8 +477,11 @@ export default function PlansJournalierPage() {
                       <td className="px-4 py-3 font-medium text-slate-900 whitespace-nowrap">
                         {plan.nom}
                       </td>
-                      <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
-                        {plan.service_nom ?? `Service #${plan.service_id}`}
+                      <td
+                        className="px-4 py-3 font-mono text-xs text-slate-700 whitespace-nowrap"
+                        title={plan.service_nom ?? undefined}
+                      >
+                        {plan.service_code ?? plan.service_nom ?? `Service #${plan.service_id}`}
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
                         <span className="inline-flex items-center gap-2 text-slate-700">
@@ -517,22 +516,8 @@ export default function PlansJournalierPage() {
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => openEditModal(plan)}
-                            className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                          >
-                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>Modifier</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openDeleteDialog(plan)}
-                            className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-red-600"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>Supprimer</span>
-                          </button>
+                          <EditIconButton onClick={() => openEditModal(plan)} />
+                          <DeleteIconButton onClick={() => openDeleteDialog(plan)} />
                         </div>
                       </td>
                     </tr>
@@ -606,38 +591,26 @@ export default function PlansJournalierPage() {
             </select>
           </div>
 
-          <div className="space-y-2">
-            <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={onlyRoulement}
-                onChange={(event) => handleOnlyRoulementChange(event.target.checked)}
-                className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
-              />
-              <span>Uniquement utilisables en roulement</span>
+          <div className="space-y-1.5">
+            <label htmlFor="plan-type-horaire" className="block text-sm font-medium text-slate-700">
+              Type horaire <span className="text-red-600">*</span>
             </label>
-
-            <div className="space-y-1.5">
-              <label htmlFor="plan-type-horaire" className="block text-sm font-medium text-slate-700">
-                Type horaire <span className="text-red-600">*</span>
-              </label>
-              <select
-                id="plan-type-horaire"
-                required
-                value={form.type_horaire_id}
-                onChange={(event) =>
-                  setForm((prev) => ({ ...prev, type_horaire_id: event.target.value }))
-                }
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-              >
-                <option value="">Sélectionner un type horaire...</option>
-                {availableShiftTypes.map((st) => (
-                  <option key={st.id} value={st.id}>
-                    {st.code} — {st.nom}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <select
+              id="plan-type-horaire"
+              required
+              value={form.type_horaire_id}
+              onChange={(event) =>
+                setForm((prev) => ({ ...prev, type_horaire_id: event.target.value }))
+              }
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+            >
+              <option value="">Sélectionner un type horaire...</option>
+              {availableShiftTypes.map((st) => (
+                <option key={st.id} value={st.id}>
+                  {st.code} — {st.nom}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

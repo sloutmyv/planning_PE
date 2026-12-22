@@ -1,6 +1,6 @@
 """Endpoints CRUD d'administration pour les Postes (indépendants des équipes)."""
 from fastapi import APIRouter, Depends, Query, Response, status
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -40,16 +40,13 @@ async def list_postes(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=200),
     search: str | None = Query(None),
-    include_closed: bool = Query(True),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[PosteOut]:
-    """Liste paginée des postes avec recherche et filtre de clôture."""
+    """Liste paginée des postes avec recherche par nom."""
     filters = []
     if search is not None and search.strip():
         pattern = f"%{search.strip()}%"
-        filters.append(or_(Poste.code.ilike(pattern), Poste.nom.ilike(pattern)))
-    if not include_closed:
-        filters.append(Poste.date_cloture.is_(None))
+        filters.append(Poste.nom.ilike(pattern))
 
     count_stmt = select(func.count(Poste.id))
     items_stmt = select(Poste)
@@ -96,9 +93,9 @@ async def create_poste(
         await db.rollback()
         raise AppError(
             409,
-            "Un poste avec ce code existe déjà",
+            "Un poste avec ce nom existe déjà",
             "CONFLICT_DUPLICATE",
-            field="code",
+            field="nom",
         ) from exc
     await db.refresh(poste)
     return PosteOut.model_validate(poste)
@@ -120,9 +117,9 @@ async def update_poste(
         await db.rollback()
         raise AppError(
             409,
-            "Un poste avec ce code existe déjà",
+            "Un poste avec ce nom existe déjà",
             "CONFLICT_DUPLICATE",
-            field="code",
+            field="nom",
         ) from exc
     await db.refresh(poste)
     return PosteOut.model_validate(poste)
@@ -146,10 +143,10 @@ async def delete_poste(
         ).scalar_one()
     )
     ep_rows = [
-        (row.id, f"{row.code} — {row.nom}")
+        (row.id, row.nom)
         for row in (
             await db.execute(
-                select(Team.id, Team.code, Team.nom)
+                select(Team.id, Team.nom)
                 .join(EquipePoste, EquipePoste.equipe_id == Team.id)
                 .where(EquipePoste.poste_id == poste_id)
                 .order_by(Team.nom, Team.id)
@@ -195,12 +192,12 @@ async def delete_poste(
         ).scalar_one()
     )
     aff_plan_rows = [
-        (row.id, f"{row.equipe_code} — {row.plan_nom}")
+        (row.id, f"{row.equipe_nom} — {row.plan_nom}")
         for row in (
             await db.execute(
                 select(
                     AffectationPlanPoste.id,
-                    Team.code.label("equipe_code"),
+                    Team.nom.label("equipe_nom"),
                     PlanRoulement.nom.label("plan_nom"),
                 )
                 .join(Team, AffectationPlanPoste.equipe_id == Team.id)
@@ -228,12 +225,12 @@ async def delete_poste(
         ).scalar_one()
     )
     epjf_rows = [
-        (row.id, f"{row.equipe_code} — {row.jf_nom}")
+        (row.id, f"{row.equipe_nom} — {row.jf_nom}")
         for row in (
             await db.execute(
                 select(
                     EquipePosteJourFerie.id,
-                    Team.code.label("equipe_code"),
+                    Team.nom.label("equipe_nom"),
                     JourFerie.nom.label("jf_nom"),
                 )
                 .join(
@@ -256,7 +253,7 @@ async def delete_poste(
         entity="poste",
         entity_id=poste_id,
         field="poste_id",
-        can_close=True,
+        can_close=False,
         links=[
             build_link_group("equipe_postes", "Équipes associées", ep_rows, ep_count),
             build_link_group(

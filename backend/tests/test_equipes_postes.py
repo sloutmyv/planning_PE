@@ -1,4 +1,4 @@
-"""Tests CRUD et validations pour Équipes et Postes (Bloc 2.2)."""
+"""Tests CRUD et validations pour Équipes et Postes (Bloc 2.2 & 2.9)."""
 from datetime import date
 
 import httpx
@@ -96,7 +96,6 @@ async def test_equipes_crud_lifecycle_and_managers(
         "/api/v1/admin/equipes",
         headers=admin_auth_headers,
         json={
-            "code": " EQ1 ",
             "nom": " Équipe Quart A ",
             "description": "   ",
             "departement_id": d1["id"],
@@ -107,7 +106,8 @@ async def test_equipes_crud_lifecycle_and_managers(
     )
     assert create_resp.status_code == 201
     created = create_resp.json()
-    assert created["code"] == "EQ1"
+    assert "code" not in created
+    assert "date_cloture" not in created
     assert created["nom"] == "Équipe Quart A"
     assert created["description"] is None
     assert created["departement_id"] == d1["id"]
@@ -152,8 +152,8 @@ async def test_equipes_crud_lifecycle_and_managers(
     assert updated["manager_nom"] is None
     assert updated["effectif_cible"] == 15
 
-    # Explicit null on required field (dont ordre) -> 422
-    for field_name in ("departement_id", "ordre"):
+    # Explicit null on required field (nom, departement_id, ordre) -> 422
+    for field_name in ("nom", "departement_id", "ordre"):
         null_resp = await api_client.put(
             f"/api/v1/admin/equipes/{team_id}",
             headers=admin_auth_headers,
@@ -186,7 +186,7 @@ async def test_equipes_constraints_filters_and_pagination(
     bad_dept = await api_client.post(
         "/api/v1/admin/equipes",
         headers=admin_auth_headers,
-        json={"code": "E0", "nom": "NoDept", "departement_id": 99999},
+        json={"nom": "NoDept", "departement_id": 99999},
     )
     assert bad_dept.status_code == 404
     assert bad_dept.json()["code"] == "NOT_FOUND"
@@ -196,7 +196,6 @@ async def test_equipes_constraints_filters_and_pagination(
         "/api/v1/admin/equipes",
         headers=admin_auth_headers,
         json={
-            "code": "E0",
             "nom": "NoMgr",
             "departement_id": d1["id"],
             "manager_id": 99999,
@@ -210,7 +209,6 @@ async def test_equipes_constraints_filters_and_pagination(
         "/api/v1/admin/equipes",
         headers=admin_auth_headers,
         json={
-            "code": "E0",
             "nom": "NegEff",
             "departement_id": d1["id"],
             "effectif_cible": -1,
@@ -223,7 +221,6 @@ async def test_equipes_constraints_filters_and_pagination(
         "/api/v1/admin/equipes",
         headers=admin_auth_headers,
         json={
-            "code": "E0",
             "nom": "BadColor",
             "departement_id": d1["id"],
             "couleur": "blue",
@@ -231,40 +228,39 @@ async def test_equipes_constraints_filters_and_pagination(
     )
     assert bad_color.status_code == 422
 
-    # Création EQ1 (ordre=20) sur d1, EQ1 (ordre=5) sur d2, EQ2 (ordre=10) sur d1
+    # Création Alpha (ordre=20) sur d1, Alpha (ordre=5) sur d2, Gamma (ordre=10) sur d1
     r1 = await api_client.post(
         "/api/v1/admin/equipes",
         headers=admin_auth_headers,
-        json={"code": "EQ1", "nom": "Alpha", "departement_id": d1["id"], "ordre": 20},
+        json={"nom": "Alpha", "departement_id": d1["id"], "ordre": 20},
     )
     assert r1.status_code == 201
     r2 = await api_client.post(
         "/api/v1/admin/equipes",
         headers=admin_auth_headers,
         json={
-            "code": "EQ1",
-            "nom": "Beta",
+            "nom": "Alpha",
             "departement_id": d2["id"],
             "ordre": 5,
-            "date_cloture": "2026-01-10",
         },
     )
     assert r2.status_code == 201
     r3 = await api_client.post(
         "/api/v1/admin/equipes",
         headers=admin_auth_headers,
-        json={"code": "EQ2", "nom": "Gamma", "departement_id": d1["id"]},
+        json={"nom": "Gamma", "departement_id": d1["id"]},
     )
     assert r3.status_code == 201
 
-    # Doublon (departement_id, code) -> 409 CONFLICT_DUPLICATE
+    # Doublon (departement_id, nom) -> 409 CONFLICT_DUPLICATE
     dup = await api_client.post(
         "/api/v1/admin/equipes",
         headers=admin_auth_headers,
-        json={"code": "EQ1", "nom": "Doublon", "departement_id": d1["id"]},
+        json={"nom": "Alpha", "departement_id": d1["id"]},
     )
     assert dup.status_code == 409
     assert dup.json()["code"] == "CONFLICT_DUPLICATE"
+    assert dup.json()["field"] == "nom"
 
     # Filtre departement_id
     by_dept = await api_client.get(
@@ -274,7 +270,7 @@ async def test_equipes_constraints_filters_and_pagination(
     assert by_dept.status_code == 200
     assert by_dept.json()["total"] == 2
 
-    # Filtre search
+    # Filtre search sur nom
     by_search = await api_client.get(
         "/api/v1/admin/equipes?search=gam",
         headers=admin_auth_headers,
@@ -283,16 +279,7 @@ async def test_equipes_constraints_filters_and_pagination(
     assert by_search.json()["total"] == 1
     assert by_search.json()["items"][0]["nom"] == "Gamma"
 
-    # Filtre include_closed=false
-    open_only = await api_client.get(
-        "/api/v1/admin/equipes?include_closed=false",
-        headers=admin_auth_headers,
-    )
-    assert open_only.status_code == 200
-    assert open_only.json()["total"] == 2
-    assert all(item["date_cloture"] is None for item in open_only.json()["items"])
-
-    # Pagination + tri par ordre ASC (Beta ordre=5, Gamma ordre=10)
+    # Pagination + tri par ordre ASC (Alpha d2 ordre=5, Gamma ordre=10)
     page_resp = await api_client.get(
         "/api/v1/admin/equipes?page=1&page_size=2",
         headers=admin_auth_headers,
@@ -303,19 +290,21 @@ async def test_equipes_constraints_filters_and_pagination(
     assert body["page"] == 1
     assert body["page_size"] == 2
     assert body["pages"] == 2
-    assert [item["nom"] for item in body["items"]] == ["Beta", "Gamma"]
+    assert [item["id"] for item in body["items"]] == [
+        r2.json()["id"],
+        r3.json()["id"],
+    ]
 
 
 async def test_postes_crud_filters_and_constraints(
     api_client: httpx.AsyncClient,
     admin_auth_headers: dict[str, str],
 ) -> None:
-    # Create (sans couleur)
+    # Create (sans code, couleur, date_cloture)
     create_resp = await api_client.post(
         "/api/v1/admin/postes",
         headers=admin_auth_headers,
         json={
-            "code": " CDM ",
             "nom": " Chef de quart ",
             "description": "   ",
         },
@@ -324,49 +313,38 @@ async def test_postes_crud_filters_and_constraints(
     created = create_resp.json()
     assert "equipe_id" not in created
     assert "couleur" not in created
-    assert created["code"] == "CDM"
+    assert "code" not in created
+    assert "date_cloture" not in created
     assert created["nom"] == "Chef de quart"
     assert created["description"] is None
     poste_id = created["id"]
 
-    # Second poste clôturé
+    # Second poste
     p2_resp = await api_client.post(
         "/api/v1/admin/postes",
         headers=admin_auth_headers,
-        json={
-            "code": "OPE",
-            "nom": "Opérateur tableau",
-            "date_cloture": "2026-02-01",
-        },
+        json={"nom": "Opérateur tableau"},
     )
     assert p2_resp.status_code == 201
 
-    # Doublon code -> 409 CONFLICT_DUPLICATE
+    # Doublon nom -> 409 CONFLICT_DUPLICATE
     dup_resp = await api_client.post(
         "/api/v1/admin/postes",
         headers=admin_auth_headers,
-        json={"code": "CDM", "nom": "Doublon"},
+        json={"nom": "Chef de quart"},
     )
     assert dup_resp.status_code == 409
     assert dup_resp.json()["code"] == "CONFLICT_DUPLICATE"
+    assert dup_resp.json()["field"] == "nom"
 
-    # Filtre search
+    # Filtre search sur nom
     search_resp = await api_client.get(
-        "/api/v1/admin/postes?search=ope",
+        "/api/v1/admin/postes?search=op%C3%A9r",
         headers=admin_auth_headers,
     )
     assert search_resp.status_code == 200
     assert search_resp.json()["total"] == 1
-    assert search_resp.json()["items"][0]["code"] == "OPE"
-
-    # Filtre include_closed=false
-    open_resp = await api_client.get(
-        "/api/v1/admin/postes?include_closed=false",
-        headers=admin_auth_headers,
-    )
-    assert open_resp.status_code == 200
-    assert open_resp.json()["total"] == 1
-    assert open_resp.json()["items"][0]["id"] == poste_id
+    assert search_resp.json()["items"][0]["nom"] == "Opérateur tableau"
 
     # Update
     upd_resp = await api_client.put(
@@ -382,7 +360,7 @@ async def test_postes_crud_filters_and_constraints(
     null_resp = await api_client.put(
         f"/api/v1/admin/postes/{poste_id}",
         headers=admin_auth_headers,
-        json={"code": None},
+        json={"nom": None},
     )
     assert null_resp.status_code == 422
 

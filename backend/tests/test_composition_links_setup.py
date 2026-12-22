@@ -52,14 +52,14 @@ async def test_setup_status_counts(
         await api_client.post(
             "/api/v1/admin/equipes",
             headers=admin_auth_headers,
-            json={"code": "Q1", "nom": "Quart 1", "departement_id": dept["id"]},
+            json={"nom": "Quart 1", "departement_id": dept["id"]},
         )
     ).json()
     poste = (
         await api_client.post(
             "/api/v1/admin/postes",
             headers=admin_auth_headers,
-            json={"code": "CDM", "nom": "Chef de quart"},
+            json={"nom": "Chef de quart"},
         )
     ).json()
     await api_client.post(
@@ -121,8 +121,8 @@ async def test_setup_status_counts(
         "/api/v1/admin/plans-journalier",
         headers=admin_auth_headers,
         json={
-            "nom": "Plan CP",
-            "type_horaire_id": t_nr["id"],
+            "nom": "Plan Jour 2",
+            "type_horaire_id": t_r["id"],
             "service_id": service["id"],
         },
     )
@@ -155,7 +155,7 @@ async def test_setup_status_counts(
         "types_horaire": 2,
         "types_horaire_roulement": 1,
         "plans_journalier": 2,
-        "plans_journalier_roulement": 1,
+        "plans_journalier_roulement": 2,
         "plans_roulement": 1,
     }
 
@@ -182,21 +182,21 @@ async def test_team_composition_overlap_and_unassigned_agents(
         await api_client.post(
             "/api/v1/admin/equipes",
             headers=admin_auth_headers,
-            json={"code": "EQ_C", "nom": "Équipe Comp", "departement_id": dept["id"]},
+            json={"nom": "Équipe Comp", "departement_id": dept["id"]},
         )
     ).json()
     p1 = (
         await api_client.post(
             "/api/v1/admin/postes",
             headers=admin_auth_headers,
-            json={"code": "P1", "nom": "Poste 1"},
+            json={"nom": "Poste 1"},
         )
     ).json()
     p2 = (
         await api_client.post(
             "/api/v1/admin/postes",
             headers=admin_auth_headers,
-            json={"code": "P2", "nom": "Poste 2"},
+            json={"nom": "Poste 2"},
         )
     ).json()
 
@@ -321,6 +321,7 @@ async def test_team_composition_overlap_and_unassigned_agents(
     assert comp["team"]["agents_count"] == 2
     assert len(comp["postes"]) == 2
     assert "couleur" not in comp["postes"][0]
+    assert "code" not in comp["postes"][0]
     assert comp["postes"][0]["ordre"] == 10
     assert comp["postes"][0]["agents_historique"] == []
     assert comp["postes"][0]["plans_roulement"] == []
@@ -398,21 +399,21 @@ async def test_deletion_guard_and_detach_links_across_all_entities(
         await api_client.post(
             "/api/v1/admin/equipes",
             headers=admin_auth_headers,
-            json={"code": "T1", "nom": "Team 1", "departement_id": d1["id"]},
+            json={"nom": "Team 1", "departement_id": d1["id"]},
         )
     ).json()
     t2 = (
         await api_client.post(
             "/api/v1/admin/equipes",
             headers=admin_auth_headers,
-            json={"code": "T2", "nom": "Team 2", "departement_id": d2["id"]},
+            json={"nom": "Team 2", "departement_id": d2["id"]},
         )
     ).json()
     poste = (
         await api_client.post(
             "/api/v1/admin/postes",
             headers=admin_auth_headers,
-            json={"code": "PST", "nom": "Poste Test"},
+            json={"nom": "Poste Test"},
         )
     ).json()
     await api_client.post(
@@ -491,8 +492,8 @@ async def test_deletion_guard_and_detach_links_across_all_entities(
         (f"/api/v1/admin/plans-journalier/{pj['id']}", "plan_journalier", False),
         (f"/api/v1/admin/services/{s1['id']}", "service", False),
         (f"/api/v1/admin/departements/{d1['id']}", "departement", True),
-        (f"/api/v1/admin/equipes/{t1['id']}", "equipe", True),
-        (f"/api/v1/admin/postes/{poste['id']}", "poste", True),
+        (f"/api/v1/admin/equipes/{t1['id']}", "equipe", False),
+        (f"/api/v1/admin/postes/{poste['id']}", "poste", False),
         (f"/api/v1/admin/agents/{mgr['id']}", "agent", True),
     ):
         del_resp = await api_client.delete(url, headers=admin_auth_headers)
@@ -587,7 +588,6 @@ async def test_deletion_guard_and_detach_links_across_all_entities(
             "/api/v1/admin/equipes",
             headers=admin_auth_headers,
             json={
-                "code": "T3",
                 "nom": "Team 3",
                 "departement_id": d2["id"],
                 "manager_id": mgr["id"],
@@ -714,21 +714,21 @@ async def test_equipe_poste_ordre_and_agent_affectation_update_history(
         await api_client.post(
             "/api/v1/admin/equipes",
             headers=admin_auth_headers,
-            json={"code": "EQ_ORD", "nom": "Équipe Ordre", "departement_id": dept["id"]},
+            json={"nom": "Équipe Ordre", "departement_id": dept["id"]},
         )
     ).json()
     p1 = (
         await api_client.post(
             "/api/v1/admin/postes",
             headers=admin_auth_headers,
-            json={"code": "PA", "nom": "Alpha"},
+            json={"nom": "Alpha"},
         )
     ).json()
     p2 = (
         await api_client.post(
             "/api/v1/admin/postes",
             headers=admin_auth_headers,
-            json={"code": "PB", "nom": "Beta"},
+            json={"nom": "Beta"},
         )
     ).json()
 
@@ -749,7 +749,7 @@ async def test_equipe_poste_ordre_and_agent_affectation_update_history(
             headers=admin_auth_headers,
         )
     ).json()
-    assert [p["code"] for p in comp1["postes"]] == ["PB", "PA"]
+    assert [p["nom"] for p in comp1["postes"]] == ["Beta", "Alpha"]
 
     # PUT /{team_id}/postes/{poste_id} pour réordonner p1 avant p2
     upd_ordre = await api_client.put(
@@ -766,7 +766,7 @@ async def test_equipe_poste_ordre_and_agent_affectation_update_history(
             headers=admin_auth_headers,
         )
     ).json()
-    assert [p["code"] for p in comp2["postes"]] == ["PA", "PB"]
+    assert [p["nom"] for p in comp2["postes"]] == ["Alpha", "Beta"]
 
     # Agent avec une affectation active + une autre passée (historique) via PUT clôture
     ag = (
@@ -837,10 +837,164 @@ async def test_equipe_poste_ordre_and_agent_affectation_update_history(
             headers=admin_auth_headers,
         )
     ).json()
-    poste_a = next(p for p in comp3["postes"] if p["code"] == "PA")
-    poste_b = next(p for p in comp3["postes"] if p["code"] == "PB")
+    poste_a = next(p for p in comp3["postes"] if p["nom"] == "Alpha")
+    poste_b = next(p for p in comp3["postes"] if p["nom"] == "Beta")
     assert poste_a["agents"] == []
     assert len(poste_a["agents_historique"]) == 1
     assert poste_a["agents_historique"][0]["affectation_id"] == aff1["affectation_id"]
     assert len(poste_b["agents"]) == 1
     assert poste_b["agents"][0]["affectation_id"] == aff2["affectation_id"]
+
+
+async def test_double_anti_overlap_on_equipe_poste(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+) -> None:
+    service = (
+        await api_client.post(
+            "/api/v1/admin/services",
+            headers=admin_auth_headers,
+            json={"code": "S_OVL", "nom": "Service Overlap"},
+        )
+    ).json()
+    dept = (
+        await api_client.post(
+            "/api/v1/admin/departements",
+            headers=admin_auth_headers,
+            json={"code": "D_OVL", "nom": "Dept Overlap", "service_id": service["id"]},
+        )
+    ).json()
+    t1 = (
+        await api_client.post(
+            "/api/v1/admin/equipes",
+            headers=admin_auth_headers,
+            json={"nom": "Équipe 1", "departement_id": dept["id"]},
+        )
+    ).json()
+    t2 = (
+        await api_client.post(
+            "/api/v1/admin/equipes",
+            headers=admin_auth_headers,
+            json={"nom": "Équipe 2", "departement_id": dept["id"]},
+        )
+    ).json()
+    poste = (
+        await api_client.post(
+            "/api/v1/admin/postes",
+            headers=admin_auth_headers,
+            json={"nom": "Chef de bloc"},
+        )
+    ).json()
+    await api_client.post(
+        f"/api/v1/admin/equipes/{t1['id']}/postes",
+        headers=admin_auth_headers,
+        json={"poste_id": poste["id"]},
+    )
+    await api_client.post(
+        f"/api/v1/admin/equipes/{t2['id']}/postes",
+        headers=admin_auth_headers,
+        json={"poste_id": poste["id"]},
+    )
+
+    ag1 = (
+        await api_client.post(
+            "/api/v1/admin/agents",
+            headers=admin_auth_headers,
+            json={"matricule": "OVL1", "nom": "Dupont", "prenom": "Jean"},
+        )
+    ).json()
+    ag2 = (
+        await api_client.post(
+            "/api/v1/admin/agents",
+            headers=admin_auth_headers,
+            json={"matricule": "OVL2", "nom": "Martin", "prenom": "Claire"},
+        )
+    ).json()
+    ag3 = (
+        await api_client.post(
+            "/api/v1/admin/agents",
+            headers=admin_auth_headers,
+            json={"matricule": "OVL3", "nom": "Durand", "prenom": "Paul"},
+        )
+    ).json()
+
+    # 1. ag1 occupe (t1, poste) du 2026-01-01 au 2026-03-31
+    aff_ag1 = await api_client.post(
+        f"/api/v1/admin/equipes/{t1['id']}/postes/{poste['id']}/agents",
+        headers=admin_auth_headers,
+        json={
+            "user_id": ag1["id"],
+            "date_debut": "2026-01-01",
+            "date_fin": "2026-03-31",
+        },
+    )
+    assert aff_ag1.status_code == 201
+
+    # 2. ag2 sur (t1, poste) en période chevauchante -> 409 CONFLICT_OVERLAP avec nom de ag1
+    post_overlap = await api_client.post(
+        f"/api/v1/admin/equipes/{t1['id']}/postes/{poste['id']}/agents",
+        headers=admin_auth_headers,
+        json={
+            "user_id": ag2["id"],
+            "date_debut": "2026-03-15",
+            "date_fin": "2026-06-30",
+        },
+    )
+    assert post_overlap.status_code == 409
+    assert post_overlap.json()["code"] == "CONFLICT_OVERLAP"
+    assert "Jean Dupont" in post_overlap.json()["detail"]
+
+    # 3. ag2 sur (t1, poste) en période consécutive non chevauchante (début 2026-04-01) -> 201
+    post_consecutive = await api_client.post(
+        f"/api/v1/admin/equipes/{t1['id']}/postes/{poste['id']}/agents",
+        headers=admin_auth_headers,
+        json={
+            "user_id": ag2["id"],
+            "date_debut": "2026-04-01",
+            "date_fin": None,
+        },
+    )
+    assert post_consecutive.status_code == 201
+    aff_ag2_id = post_consecutive.json()["affectation_id"]
+
+    # 4. PUT sur aff_ag2 élargissant date_debut pour chevaucher ag1 -> 409 CONFLICT_OVERLAP
+    put_overlap = await api_client.put(
+        f"/api/v1/admin/equipes/{t1['id']}/affectations/{aff_ag2_id}",
+        headers=admin_auth_headers,
+        json={"date_debut": "2026-03-31"},
+    )
+    assert put_overlap.status_code == 409
+    assert put_overlap.json()["code"] == "CONFLICT_OVERLAP"
+    assert "Jean Dupont" in put_overlap.json()["detail"]
+
+    # 5. Même poste dans une AUTRE équipe (t2) sur la même période -> 201 autorisé
+    other_team_ok = await api_client.post(
+        f"/api/v1/admin/equipes/{t2['id']}/postes/{poste['id']}/agents",
+        headers=admin_auth_headers,
+        json={
+            "user_id": ag3["id"],
+            "date_debut": "2026-02-01",
+            "date_fin": "2026-05-01",
+        },
+    )
+    assert other_team_ok.status_code == 201
+
+    # 6. detach-links t2 -> t1 échoue en 409 CONFLICT_OVERLAP car (t1, poste) est déjà occupé sur la période
+    detach_overlap = await api_client.post(
+        f"/api/v1/admin/equipes/{t2['id']}/detach-links",
+        headers=admin_auth_headers,
+        json={"target_equipe_id": t1["id"]},
+    )
+    assert detach_overlap.status_code == 409
+    assert detach_overlap.json()["code"] == "CONFLICT_OVERLAP"
+
+    # Vérifier que le rollback a préservé l'affectation d'ag3 dans t2
+    comp_t2 = (
+        await api_client.get(
+            f"/api/v1/admin/equipes/{t2['id']}/composition",
+            headers=admin_auth_headers,
+        )
+    ).json()
+    assert len(comp_t2["postes"][0]["agents_historique"]) + len(
+        comp_t2["postes"][0]["agents"]
+    ) == 1

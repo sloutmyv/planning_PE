@@ -29,6 +29,7 @@ router = APIRouter(
 def _to_out(
     plan: PlanRoulementJournalier,
     shift_type: ShiftType,
+    service_code: str,
     service_nom: str,
 ) -> PlanJournalierOut:
     return PlanJournalierOut(
@@ -43,6 +44,7 @@ def _to_out(
         heure_debut=plan.heure_debut,
         heure_fin=plan.heure_fin,
         service_id=plan.service_id,
+        service_code=service_code,
         service_nom=service_nom,
         created_at=plan.created_at,
         updated_at=plan.updated_at,
@@ -122,7 +124,7 @@ async def list_plans_journalier(
         .join(ShiftType, PlanRoulementJournalier.type_horaire_id == ShiftType.id)
     )
     items_stmt = (
-        select(PlanRoulementJournalier, ShiftType, Service.nom)
+        select(PlanRoulementJournalier, ShiftType, Service.code, Service.nom)
         .join(ShiftType, PlanRoulementJournalier.type_horaire_id == ShiftType.id)
         .join(Service, PlanRoulementJournalier.service_id == Service.id)
     )
@@ -139,8 +141,8 @@ async def list_plans_journalier(
     rows = (await db.execute(items_stmt)).all()
     return build_paginated(
         items=[
-            _to_out(plan, shift_type, service_nom)
-            for plan, shift_type, service_nom in rows
+            _to_out(plan, shift_type, service_code, service_nom)
+            for plan, shift_type, service_code, service_nom in rows
         ],
         total=total,
         page=page,
@@ -155,7 +157,7 @@ async def get_plan_journalier(
 ) -> PlanJournalierOut:
     """Retourne le détail d'un roulement journalier par son identifiant."""
     result = await db.execute(
-        select(PlanRoulementJournalier, ShiftType, Service.nom)
+        select(PlanRoulementJournalier, ShiftType, Service.code, Service.nom)
         .join(ShiftType, PlanRoulementJournalier.type_horaire_id == ShiftType.id)
         .join(Service, PlanRoulementJournalier.service_id == Service.id)
         .where(PlanRoulementJournalier.id == plan_id)
@@ -165,8 +167,8 @@ async def get_plan_journalier(
         raise AppError(
             404, "Roulement journalier introuvable", "NOT_FOUND", field="plan_id"
         )
-    plan, shift_type, service_nom = row
-    return _to_out(plan, shift_type, service_nom)
+    plan, shift_type, service_code, service_nom = row
+    return _to_out(plan, shift_type, service_code, service_nom)
 
 
 @router.post("", response_model=PlanJournalierOut, status_code=status.HTTP_201_CREATED)
@@ -177,6 +179,13 @@ async def create_plan_journalier(
     """Crée un nouveau roulement journalier rattaché à un service et un type d'horaire."""
     service = await _get_service_or_404(db, payload.service_id)
     shift_type = await _get_shift_type_or_404(db, payload.type_horaire_id)
+    if not shift_type.utilisable_dans_roulement:
+        raise AppError(
+            422,
+            f"Le type d'horaire '{shift_type.code}' n'est pas utilisable dans un roulement",
+            "SHIFT_TYPE_NOT_ROTATION_ELIGIBLE",
+            field="type_horaire_id",
+        )
 
     plan = PlanRoulementJournalier(**payload.model_dump())
     db.add(plan)
@@ -191,7 +200,7 @@ async def create_plan_journalier(
             field="nom",
         ) from exc
     await db.refresh(plan)
-    return _to_out(plan, shift_type, service.nom)
+    return _to_out(plan, shift_type, service.code, service.nom)
 
 
 @router.put("/{plan_id}", response_model=PlanJournalierOut)
@@ -209,6 +218,13 @@ async def update_plan_journalier(
 
     target_type_id = updates.get("type_horaire_id", plan.type_horaire_id)
     shift_type = await _get_shift_type_or_404(db, target_type_id)
+    if not shift_type.utilisable_dans_roulement:
+        raise AppError(
+            422,
+            f"Le type d'horaire '{shift_type.code}' n'est pas utilisable dans un roulement",
+            "SHIFT_TYPE_NOT_ROTATION_ELIGIBLE",
+            field="type_horaire_id",
+        )
 
     new_heure_debut = updates.get("heure_debut", plan.heure_debut)
     new_heure_fin = updates.get("heure_fin", plan.heure_fin)
@@ -233,7 +249,7 @@ async def update_plan_journalier(
             field="nom",
         ) from exc
     await db.refresh(plan)
-    return _to_out(plan, shift_type, service.nom)
+    return _to_out(plan, shift_type, service.code, service.nom)
 
 
 @router.delete("/{plan_id}", status_code=status.HTTP_204_NO_CONTENT)

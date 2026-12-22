@@ -283,14 +283,14 @@ async def test_jours_feries_equipe_poste_links_and_deletion_guard(
         await api_client.post(
             "/api/v1/admin/equipes",
             headers=admin_auth_headers,
-            json={"code": "E1", "nom": "Équipe 1", "departement_id": d1["id"]},
+            json={"nom": "Équipe 1", "departement_id": d1["id"]},
         )
     ).json()
     poste = (
         await api_client.post(
             "/api/v1/admin/postes",
             headers=admin_auth_headers,
-            json={"code": "RON", "nom": "Rondier"},
+            json={"nom": "Rondier"},
         )
     ).json()
     await api_client.post(

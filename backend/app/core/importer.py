@@ -1,6 +1,4 @@
 """Utilitaires d'import JSON idempotent pour les référentiels (postes, agents)."""
-import re
-import unicodedata
 from datetime import date
 from typing import Any
 
@@ -10,37 +8,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.poste import Poste
 from app.models.service import Service
 from app.models.user import TypeAgent, User, UserRole, UserStatut
-
-_POSTE_STOP_WORDS = frozenset(
-    {"DE", "DU", "DES", "LA", "LE", "LES", "D", "L", "A", "AU", "AUX", "ET", "EN"}
-)
-_MAX_POSTE_CODE_LEN = 20
-
-
-def generate_poste_code(nom: str, existing_codes: set[str]) -> str:
-    """Génère un code poste ASCII majuscule unique (≤ 20 caractères) à partir du nom."""
-    normalized = (
-        unicodedata.normalize("NFKD", nom)
-        .encode("ascii", "ignore")
-        .decode("ascii")
-        .upper()
-    )
-    raw_tokens = [tok for tok in re.split(r"[^A-Z0-9]+", normalized) if tok]
-    filtered_tokens = [tok for tok in raw_tokens if tok not in _POSTE_STOP_WORDS]
-    tokens = filtered_tokens or raw_tokens or ["POSTE"]
-    base = "_".join(tokens)[:_MAX_POSTE_CODE_LEN].rstrip("_") or "POSTE"
-
-    if base not in existing_codes:
-        return base
-
-    index = 2
-    while True:
-        suffix = f"_{index}"
-        prefix = base[: _MAX_POSTE_CODE_LEN - len(suffix)].rstrip("_") or "P"
-        candidate = f"{prefix}{suffix}"
-        if candidate not in existing_codes:
-            return candidate
-        index += 1
 
 
 def _parse_optional_iso_date(raw_value: Any) -> date | None:
@@ -64,7 +31,6 @@ async def import_postes_from_data(
 
     existing_postes = (await session.execute(select(Poste))).scalars().all()
     existing_noms = {p.nom.strip().lower() for p in existing_postes}
-    existing_codes = {p.code.strip().upper() for p in existing_postes}
 
     created = 0
     skipped = 0
@@ -76,40 +42,20 @@ async def import_postes_from_data(
             raise ValueError("Le nom d'un poste ne peut pas être vide")
         nom = str(raw_nom).strip()
 
-        raw_code = entry.get("code")
-        code = (
-            str(raw_code).strip().upper()
-            if raw_code is not None and str(raw_code).strip()
-            else None
-        )
-
-        if nom.lower() in existing_noms or (
-            code is not None and code in existing_codes
-        ):
+        if nom.lower() in existing_noms:
             skipped += 1
             continue
 
-        if code is None:
-            code = generate_poste_code(nom, existing_codes)
-        elif len(code) > _MAX_POSTE_CODE_LEN:
-            raise ValueError(
-                f"Le code poste '{code}' dépasse {_MAX_POSTE_CODE_LEN} caractères"
-            )
-
         raw_desc = entry.get("description")
         description = str(raw_desc).strip() or None if raw_desc is not None else None
-        date_cloture = _parse_optional_iso_date(entry.get("date_cloture"))
 
         session.add(
             Poste(
-                code=code,
                 nom=nom,
                 description=description,
-                date_cloture=date_cloture,
             )
         )
         existing_noms.add(nom.lower())
-        existing_codes.add(code)
         created += 1
 
     await session.commit()

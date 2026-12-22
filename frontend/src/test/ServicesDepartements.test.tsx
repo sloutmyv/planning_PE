@@ -1,8 +1,9 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppRoutes } from "../App";
+import Modal from "../components/admin/Modal";
 import { AuthProvider } from "../context/AuthContext";
 import type {
   Departement,
@@ -128,6 +129,8 @@ describe("Planning PE — Services, Départements et Parcours de démarrage", ()
     expect(await screen.findByRole("heading", { name: "Services" })).toBeInTheDocument();
     expect(await screen.findByText("Centrale Nouméa")).toBeInTheDocument();
     expect(screen.getByText(/Page 1 \/ 1 \(1 élément\)/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Modifier" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Supprimer" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /Nouveau service/i }));
 
@@ -317,6 +320,9 @@ describe("Planning PE — Services, Départements et Parcours de démarrage", ()
     renderWithRouter("/admin/departements");
 
     expect(await screen.findByRole("heading", { name: "Départements" })).toBeInTheDocument();
+    expect(
+      screen.getByText("Gestion des départements rattachés aux services."),
+    ).toBeInTheDocument();
     expect(await screen.findByText("Aucun département trouvé.")).toBeInTheDocument();
 
     await waitFor(() => {
@@ -327,7 +333,9 @@ describe("Planning PE — Services, Départements et Parcours de démarrage", ()
 
     const dialog = await screen.findByRole("dialog", { name: /Nouveau département/i });
     expect(within(dialog).queryByLabelText(/^Couleur$/i)).not.toBeInTheDocument();
-    expect(within(dialog).getByLabelText(/Ordre/i)).toHaveValue(10);
+    const ordreInput = within(dialog).getByLabelText(/Ordre/i);
+    expect(ordreInput).toHaveValue(10);
+    expect(ordreInput).toHaveAttribute("step", "1");
     await user.type(within(dialog).getByLabelText(/Code/i), "PROD");
     await user.type(within(dialog).getByLabelText(/Nom/i), "Production");
     await user.selectOptions(within(dialog).getByLabelText(/^Service/i), "2");
@@ -354,5 +362,28 @@ describe("Planning PE — Services, Départements et Parcours de démarrage", ()
       );
       expect(deptListCalls).toBe(2);
     });
+  });
+
+  it("ne ferme pas la modale lors d'un click-drag depuis l'intérieur vers le backdrop, mais ferme sur un clic direct sur le backdrop", () => {
+    const onClose = vi.fn();
+    render(
+      <Modal isOpen={true} onClose={onClose} title="Modale de test">
+        <p>Contenu interne</p>
+      </Modal>,
+    );
+
+    const dialog = screen.getByRole("dialog", { name: "Modale de test" });
+    const backdrop = dialog.parentElement as HTMLElement;
+    const innerText = screen.getByText("Contenu interne");
+
+    // mousedown interne + click backdrop => ne doit PAS fermer
+    fireEvent.mouseDown(innerText);
+    fireEvent.click(backdrop);
+    expect(onClose).not.toHaveBeenCalled();
+
+    // mousedown backdrop + click backdrop => doit fermer
+    fireEvent.mouseDown(backdrop);
+    fireEvent.click(backdrop);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

@@ -39,7 +39,7 @@ async def _create_org_hierarchy(
         await api_client.post(
             "/api/v1/admin/equipes",
             headers=admin_auth_headers,
-            json={"code": "E_AG", "nom": "Équipe Quart A", "departement_id": dept["id"]},
+            json={"nom": "Équipe Quart A", "departement_id": dept["id"]},
         )
     ).json()
     return service, dept, team
