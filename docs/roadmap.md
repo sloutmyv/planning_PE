@@ -661,8 +661,8 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 2 | 2.9 Simplification Équipes/Postes, anti-chevauchement & UX | Validé | 2026-12-22 | 2026-12-22 | aaaa1e4 |
 | 2 | 2.10 Mutation agent, composition 1 ligne, JF NC & libellés | Validé | 2026-12-22 | 2026-12-22 | 05385b7 |
 | 3 | 3.1 Affectations | Validé | 2026-12-22 | 2026-12-22 | da30e8f |
-| 3 | 3.2 Génération | Validé | 2026-12-22 | 2026-12-22 | — |
-| 3 | 3.3 Régénération | À faire | — | — | — |
+| 3 | 3.2 Génération | Validé | 2026-12-22 | 2026-12-22 | 73c7b65 |
+| 3 | 3.3 Régénération | En cours | 2026-12-22 | — | — |
 | 4 | 4.1 Grille | À faire | — | — | — |
 | 4 | 4.2 Modif demi-j | À faire | — | — | — |
 | 4 | 4.3 Filtres | À faire | — | — | — |
