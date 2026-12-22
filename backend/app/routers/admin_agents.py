@@ -10,6 +10,7 @@ from app.core.database import get_db
 from app.core.deps import require_admin
 from app.core.exceptions import AppError
 from app.models.affectation_agent_poste import AffectationAgentPoste
+from app.models.assignment import Assignment
 from app.models.departement import Departement
 from app.models.equipe_poste import EquipePoste
 from app.models.poste import Poste
@@ -346,6 +347,25 @@ async def delete_agent(
         ).all()
     ]
 
+    assign_count = int(
+        (
+            await db.execute(
+                select(func.count(Assignment.id)).where(Assignment.user_id == agent_id)
+            )
+        ).scalar_one()
+    )
+    assign_rows = [
+        (row.id, f"{row.date.isoformat()} ({row.demi_journee.value})")
+        for row in (
+            await db.execute(
+                select(Assignment.id, Assignment.date, Assignment.demi_journee)
+                .where(Assignment.user_id == agent_id)
+                .order_by(Assignment.date, Assignment.demi_journee, Assignment.id)
+                .limit(10)
+            )
+        ).all()
+    ]
+
     raise_conflict_in_use(
         entity="agent",
         entity_id=agent_id,
@@ -360,6 +380,12 @@ async def delete_agent(
                 "Affectations sur postes",
                 aff_rows,
                 aff_count,
+            ),
+            build_link_group(
+                "assignments",
+                "Créneaux de planning",
+                assign_rows,
+                assign_count,
             ),
         ],
         detail="Impossible de supprimer cet agent car il est référencé par d'autres enregistrements",
@@ -395,12 +421,16 @@ async def detach_agent_links(
             AffectationAgentPoste.user_id == agent_id
         )
     )
+    assign_res = await db.execute(
+        delete(Assignment).where(Assignment.user_id == agent_id)
+    )
     await db.commit()
 
     return {
         "detached": {
             "managed_teams": int(mgr_res.rowcount or 0),
             "affectations_agent_poste": int(aff_res.rowcount or 0),
+            "assignments": int(assign_res.rowcount or 0),
         }
     }
 

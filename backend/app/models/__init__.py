@@ -1,6 +1,7 @@
 """Réexport de tous les modèles SQLAlchemy."""
 from app.models.affectation_agent_poste import AffectationAgentPoste
 from app.models.affectation_plan_poste import AffectationPlanPoste
+from app.models.assignment import Assignment, AssignmentStatut, DemiJournee
 from app.models.departement import Departement
 from app.models.equipe_poste import EquipePoste
 from app.models.equipe_poste_jour_ferie import EquipePosteJourFerie
@@ -25,6 +26,9 @@ __all__ = [
     "AccesPlanning",
     "AffectationAgentPoste",
     "AffectationPlanPoste",
+    "Assignment",
+    "AssignmentStatut",
+    "DemiJournee",
     "Departement",
     "EquipePoste",
     "EquipePosteJourFerie",

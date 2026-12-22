@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { AlertCircle, Loader2, Plus, Search } from "lucide-react";
+import { AlertCircle, CalendarClock, Eye, Loader2, Play, Plus, Search } from "lucide-react";
 import { DeleteIconButton, EditIconButton } from "../../components/admin/ActionIconButtons";
 import ConfirmDialog from "../../components/admin/ConfirmDialog";
 import Modal from "../../components/admin/Modal";
@@ -9,11 +9,13 @@ import {
   createPlanPosteAffectation,
   deleteAgentPosteAffectation,
   deletePlanPosteAffectation,
+  generatePlanning,
   getTeamComposition,
   listAffectations,
   listAgents,
   listDepartements,
   listEquipes,
+  listPlanningAssignments,
   listPlansRoulement,
   listServices,
   updateAgentPosteAffectation,
@@ -22,7 +24,11 @@ import {
   type AffectationPlanPoste,
   type AffectationStatus,
   type Agent,
+  type AssignmentStatut,
   type Departement,
+  type GeneratePlanningResult,
+  type JoursFeriesMode,
+  type PlanningAssignment,
   type PlanRoulement,
   type Service,
   type Team,
@@ -32,7 +38,7 @@ import { ApiError } from "../../lib/api";
 
 const PAGE_SIZE = 20;
 
-type AffectationTab = "agent_poste" | "plan_poste";
+type AffectationTab = "agent_poste" | "plan_poste" | "generation";
 
 interface TabDefinition {
   id: AffectationTab;
@@ -51,7 +57,53 @@ const AFFECTATION_TABS: TabDefinition[] = [
     label: "Plans → Postes",
     createLabel: "Nouvelle affectation plan",
   },
+  {
+    id: "generation",
+    label: "Génération planning",
+    createLabel: "",
+  },
 ];
+
+const ASSIGNMENT_STATUT_CONFIG: Record<
+  AssignmentStatut,
+  { label: string; className: string }
+> = {
+  planifie: {
+    label: "Planifié",
+    className: "bg-blue-50 text-blue-700 border-blue-200",
+  },
+  confirme: {
+    label: "Confirmé",
+    className: "bg-emerald-50 text-emerald-700 border-emerald-200",
+  },
+  realise: {
+    label: "Réalisé",
+    className: "bg-slate-100 text-slate-700 border-slate-200",
+  },
+  annule: {
+    label: "Annulé",
+    className: "bg-amber-50 text-amber-700 border-amber-200",
+  },
+  absent: {
+    label: "Absent",
+    className: "bg-red-50 text-red-700 border-red-200",
+  },
+};
+
+function firstDayOfCurrentMonthIso(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  return `${year}-${month}-01`;
+}
+
+function lastDayOfCurrentMonthIso(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = now.getMonth() + 1;
+  const lastDay = new Date(year, month, 0).getDate();
+  return `${year}-${String(month).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`;
+}
 
 const STATUS_BADGE_CONFIG: Record<
   AffectationStatus,
@@ -197,6 +249,22 @@ export default function AffectationsPage() {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
+  // Génération planning (Bloc 3.2)
+  const [genEquipeId, setGenEquipeId] = useState("");
+  const [genDateDebut, setGenDateDebut] = useState(firstDayOfCurrentMonthIso);
+  const [genDateFin, setGenDateFin] = useState(lastDayOfCurrentMonthIso);
+  const [genJoursFeriesMode, setGenJoursFeriesMode] = useState<JoursFeriesMode>("poste");
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [genAction, setGenAction] = useState<"preview" | "generate" | null>(null);
+  const [genError, setGenError] = useState<string | null>(null);
+  const [genResult, setGenResult] = useState<GeneratePlanningResult | null>(null);
+
+  const [previewAssignments, setPreviewAssignments] = useState<PlanningAssignment[]>([]);
+  const [previewTotal, setPreviewTotal] = useState(0);
+  const [isLoadingPreview, setIsLoadingPreview] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [hasLoadedPreview, setHasLoadedPreview] = useState(false);
+
   // Chargement initial des référentiels
   useEffect(() => {
     let active = true;
@@ -280,6 +348,9 @@ export default function AffectationsPage() {
   const currentPage = activeTab === "agent_poste" ? pageAgent : pagePlan;
 
   const fetchAffectations = useCallback(async () => {
+    if (activeTab === "generation") {
+      return;
+    }
     setIsLoading(true);
     setLoadError(null);
     try {
@@ -575,6 +646,91 @@ export default function AffectationsPage() {
     }
   };
 
+  const fetchPreviewAssignments = useCallback(
+    async (equipeId: number, dateDebut: string, dateFin: string) => {
+      setIsLoadingPreview(true);
+      setPreviewError(null);
+      try {
+        const res = await listPlanningAssignments({
+          equipe_id: equipeId,
+          date_debut: dateDebut,
+          date_fin: dateFin,
+          page: 1,
+          page_size: PAGE_SIZE,
+        });
+        setPreviewAssignments(res.items);
+        setPreviewTotal(res.total);
+        setHasLoadedPreview(true);
+      } catch (err) {
+        setPreviewError(
+          getErrorMessage(err, "Impossible de charger les créneaux générés."),
+        );
+      } finally {
+        setIsLoadingPreview(false);
+      }
+    },
+    [],
+  );
+
+  const validateGenerationForm = (): boolean => {
+    if (!genEquipeId) {
+      setGenError("Veuillez sélectionner une équipe.");
+      return false;
+    }
+    if (!genDateDebut || !genDateFin) {
+      setGenError("Les dates de début et de fin sont obligatoires.");
+      return false;
+    }
+    if (genDateFin < genDateDebut) {
+      setGenError("La date de fin doit être postérieure ou égale à la date de début.");
+      return false;
+    }
+    return true;
+  };
+
+  const handleRunGeneration = async (dryRun: boolean) => {
+    setGenError(null);
+    if (!validateGenerationForm()) {
+      return;
+    }
+    const equipeId = Number(genEquipeId);
+    setIsGenerating(true);
+    setGenAction(dryRun ? "preview" : "generate");
+    try {
+      const result = await generatePlanning({
+        equipe_id: equipeId,
+        date_debut: genDateDebut,
+        date_fin: genDateFin,
+        jours_feries_mode: genJoursFeriesMode,
+        dry_run: dryRun,
+      });
+      setGenResult(result);
+      if (!dryRun) {
+        await fetchPreviewAssignments(equipeId, genDateDebut, genDateFin);
+      }
+    } catch (err) {
+      setGenError(
+        getErrorMessage(
+          err,
+          dryRun
+            ? "Impossible de lancer l'aperçu du planning."
+            : "Impossible de générer le planning.",
+        ),
+      );
+    } finally {
+      setIsGenerating(false);
+      setGenAction(null);
+    }
+  };
+
+  const handleLoadPreviewClick = async () => {
+    setGenError(null);
+    if (!validateGenerationForm()) {
+      return;
+    }
+    await fetchPreviewAssignments(Number(genEquipeId), genDateDebut, genDateFin);
+  };
+
   const activeTabDef =
     AFFECTATION_TABS.find((t) => t.id === activeTab) ?? AFFECTATION_TABS[0];
 
@@ -592,14 +748,16 @@ export default function AffectationsPage() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handlePrimaryCreateClick}
-          className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 text-sm font-semibold text-white shadow-sm hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:ring-offset-2 transition-colors"
-        >
-          <Plus className="h-4 w-4" aria-hidden="true" />
-          <span>{activeTabDef.createLabel}</span>
-        </button>
+        {activeTab !== "generation" && (
+          <button
+            type="button"
+            onClick={handlePrimaryCreateClick}
+            className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 text-sm font-semibold text-white shadow-sm hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:ring-offset-2 transition-colors"
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            <span>{activeTabDef.createLabel}</span>
+          </button>
+        )}
       </div>
 
       {/* Onglets */}
@@ -611,6 +769,7 @@ export default function AffectationsPage() {
         >
           {AFFECTATION_TABS.map((tab) => {
             const isActive = activeTab === tab.id;
+            const showCount = tab.id !== "generation";
             const count = tab.id === "agent_poste" ? agentTotal : planTotal;
             return (
               <button
@@ -628,106 +787,110 @@ export default function AffectationsPage() {
                 }`}
               >
                 <span>{tab.label}</span>
-                <span
-                  className={`rounded-full px-2 py-0.5 text-xs font-medium ${
-                    isActive
-                      ? "bg-blue-50 text-blue-700"
-                      : "bg-slate-100 text-slate-600"
-                  }`}
-                >
-                  {count}
-                </span>
+                {showCount && (
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-xs font-medium ${
+                      isActive
+                        ? "bg-blue-50 text-blue-700"
+                        : "bg-slate-100 text-slate-600"
+                    }`}
+                  >
+                    {count}
+                  </span>
+                )}
               </button>
             );
           })}
         </div>
       </div>
 
-      {/* Barre de filtres commune */}
-      <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <div>
-            <label htmlFor="affectations-search" className="sr-only">
-              Rechercher
-            </label>
-            <div className="relative">
-              <Search
-                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
-                aria-hidden="true"
-              />
-              <input
-                id="affectations-search"
-                type="search"
-                value={search}
-                onChange={(e) => handleSearchChange(e.target.value)}
-                placeholder="Rechercher agent, plan, poste..."
-                className="h-10 w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-              />
+      {/* Barre de filtres commune (masquée sur l'onglet Génération) */}
+      {activeTab !== "generation" && (
+        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <label htmlFor="affectations-search" className="sr-only">
+                Rechercher
+              </label>
+              <div className="relative">
+                <Search
+                  className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+                  aria-hidden="true"
+                />
+                <input
+                  id="affectations-search"
+                  type="search"
+                  value={search}
+                  onChange={(e) => handleSearchChange(e.target.value)}
+                  placeholder="Rechercher agent, plan, poste..."
+                  className="h-10 w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="affectations-service-filter" className="sr-only">
+                Filtrer par service
+              </label>
+              <select
+                id="affectations-service-filter"
+                aria-label="Service"
+                value={serviceFilter}
+                onChange={(e) => handleServiceFilterChange(e.target.value)}
+                className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+              >
+                <option value="">Tous les services</option>
+                {services.map((service) => (
+                  <option key={service.id} value={service.id}>
+                    {service.nom}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="affectations-equipe-filter" className="sr-only">
+                Filtrer par équipe
+              </label>
+              <select
+                id="affectations-equipe-filter"
+                aria-label="Équipe"
+                value={equipeFilter}
+                onChange={(e) => handleEquipeFilterChange(e.target.value)}
+                className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+              >
+                <option value="">Toutes les équipes</option>
+                {filteredEquipes.map((team) => (
+                  <option key={team.id} value={team.id}>
+                    {team.nom}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="affectations-status-filter" className="sr-only">
+                Filtrer par statut
+              </label>
+              <select
+                id="affectations-status-filter"
+                aria-label="Statut"
+                value={statusFilter}
+                onChange={(e) => handleStatusFilterChange(e.target.value)}
+                className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+              >
+                <option value="">Tous les statuts</option>
+                <option value="active">En cours</option>
+                <option value="upcoming">À venir</option>
+                <option value="past">Historique</option>
+              </select>
             </div>
           </div>
-
-          <div>
-            <label htmlFor="affectations-service-filter" className="sr-only">
-              Filtrer par service
-            </label>
-            <select
-              id="affectations-service-filter"
-              aria-label="Service"
-              value={serviceFilter}
-              onChange={(e) => handleServiceFilterChange(e.target.value)}
-              className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-            >
-              <option value="">Tous les services</option>
-              {services.map((service) => (
-                <option key={service.id} value={service.id}>
-                  {service.nom}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label htmlFor="affectations-equipe-filter" className="sr-only">
-              Filtrer par équipe
-            </label>
-            <select
-              id="affectations-equipe-filter"
-              aria-label="Équipe"
-              value={equipeFilter}
-              onChange={(e) => handleEquipeFilterChange(e.target.value)}
-              className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-            >
-              <option value="">Toutes les équipes</option>
-              {filteredEquipes.map((team) => (
-                <option key={team.id} value={team.id}>
-                  {team.nom}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label htmlFor="affectations-status-filter" className="sr-only">
-              Filtrer par statut
-            </label>
-            <select
-              id="affectations-status-filter"
-              aria-label="Statut"
-              value={statusFilter}
-              onChange={(e) => handleStatusFilterChange(e.target.value)}
-              className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-            >
-              <option value="">Tous les statuts</option>
-              <option value="active">En cours</option>
-              <option value="upcoming">À venir</option>
-              <option value="past">Historique</option>
-            </select>
-          </div>
         </div>
-      </div>
+      )}
 
       {/* Erreur de chargement */}
-      {loadError && (
+      {activeTab !== "generation" && loadError && (
         <div
           role="alert"
           className="flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
@@ -924,6 +1087,400 @@ export default function AffectationsPage() {
             pageSize={PAGE_SIZE}
             onPageChange={setPagePlan}
           />
+        </div>
+      )}
+
+      {/* Onglet 3 : Génération planning (Bloc 3.2) */}
+      {activeTab === "generation" && (
+        <div
+          role="tabpanel"
+          id="panel-generation"
+          aria-labelledby="tab-generation"
+          className="space-y-6"
+        >
+          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-5">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-700">
+                <CalendarClock className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">
+                  Générer le planning d&apos;une équipe
+                </h2>
+                <p className="mt-0.5 text-sm text-slate-600">
+                  Génère les créneaux journaliers (07-19 / 19-07) à partir des
+                  affectations agents et plans de roulement actifs sur la période.
+                </p>
+              </div>
+            </div>
+
+            {genError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{genError}</span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <label
+                  htmlFor="gen-equipe"
+                  className="mb-1 block text-sm font-medium text-slate-700"
+                >
+                  Équipe
+                </label>
+                <select
+                  id="gen-equipe"
+                  required
+                  value={genEquipeId}
+                  onChange={(e) => {
+                    setGenEquipeId(e.target.value);
+                    setGenError(null);
+                  }}
+                  className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                >
+                  <option value="">Sélectionner une équipe</option>
+                  {equipes.map((team) => (
+                    <option key={team.id} value={team.id}>
+                      {team.nom}
+                      {team.departement_nom ? ` (${team.departement_nom})` : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="gen-date-debut"
+                  className="mb-1 block text-sm font-medium text-slate-700"
+                >
+                  Date début
+                </label>
+                <input
+                  id="gen-date-debut"
+                  type="date"
+                  required
+                  value={genDateDebut}
+                  onChange={(e) => {
+                    setGenDateDebut(e.target.value);
+                    setGenError(null);
+                  }}
+                  className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="gen-date-fin"
+                  className="mb-1 block text-sm font-medium text-slate-700"
+                >
+                  Date fin
+                </label>
+                <input
+                  id="gen-date-fin"
+                  type="date"
+                  required
+                  value={genDateFin}
+                  onChange={(e) => {
+                    setGenDateFin(e.target.value);
+                    setGenError(null);
+                  }}
+                  className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="gen-jours-feries"
+                  className="mb-1 block text-sm font-medium text-slate-700"
+                >
+                  Jours fériés
+                </label>
+                <select
+                  id="gen-jours-feries"
+                  value={genJoursFeriesMode}
+                  onChange={(e) =>
+                    setGenJoursFeriesMode(e.target.value as JoursFeriesMode)
+                  }
+                  className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                >
+                  <option value="poste">Liés aux postes (recommandé)</option>
+                  <option value="tous">Tous (globaux + service)</option>
+                  <option value="aucun">Aucun remplacement</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 border-t border-slate-100 pt-4">
+              <button
+                type="button"
+                disabled={isGenerating}
+                onClick={() => {
+                  void handleRunGeneration(true);
+                }}
+                className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {isGenerating && genAction === "preview" ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Eye className="h-4 w-4" aria-hidden="true" />
+                )}
+                <span>Aperçu</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isGenerating}
+                onClick={() => {
+                  void handleRunGeneration(false);
+                }}
+                className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 text-sm font-semibold text-white shadow-sm hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {isGenerating && genAction === "generate" ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Play className="h-4 w-4" aria-hidden="true" />
+                )}
+                <span>Générer le planning</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isLoadingPreview}
+                onClick={() => {
+                  void handleLoadPreviewClick();
+                }}
+                className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-4 text-sm font-medium text-slate-700 hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:cursor-not-allowed disabled:opacity-60 sm:ml-auto"
+              >
+                {isLoadingPreview && (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                )}
+                <span>Voir les créneaux</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Carte résultat */}
+          {genResult && (
+            <div
+              aria-label="Résultat de la génération"
+              className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <span
+                    className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
+                      genResult.dry_run
+                        ? "border-amber-200 bg-amber-50 text-amber-800"
+                        : "border-emerald-200 bg-emerald-50 text-emerald-700"
+                    }`}
+                  >
+                    {genResult.dry_run
+                      ? "Aperçu (aucune écriture)"
+                      : "Génération effectuée"}
+                  </span>
+                  <span className="text-xs text-slate-500">
+                    {formatDate(genResult.date_debut)} →{" "}
+                    {formatDate(genResult.date_fin)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                  <div className="text-xs font-medium text-slate-500">
+                    Créneaux générés
+                  </div>
+                  <div className="mt-1 text-2xl font-bold text-slate-900">
+                    {genResult.generated}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                  <div className="text-xs font-medium text-slate-500">
+                    Jours fériés appliqués
+                  </div>
+                  <div className="mt-1 text-2xl font-bold text-blue-700">
+                    {genResult.holidays_applied}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                  <div className="text-xs font-medium text-slate-500">
+                    Déjà existants ignorés
+                  </div>
+                  <div className="mt-1 text-2xl font-bold text-slate-700">
+                    {genResult.skipped_existing}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                  <div className="text-xs font-medium text-slate-500">Conflits</div>
+                  <div
+                    className={`mt-1 text-2xl font-bold ${
+                      genResult.conflicts.length > 0
+                        ? "text-amber-700"
+                        : "text-emerald-700"
+                    }`}
+                  >
+                    {genResult.conflicts.length}
+                  </div>
+                </div>
+              </div>
+
+              {genResult.conflicts.length > 0 && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3 space-y-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-800">
+                    Conflits détectés
+                  </h3>
+                  <ul className="space-y-1.5 text-xs text-amber-900">
+                    {genResult.conflicts.slice(0, 20).map((conflict, index) => (
+                      <li
+                        key={`${conflict.code}-${conflict.date ?? "na"}-${conflict.user_id ?? "na"}-${index}`}
+                        className="flex flex-wrap items-baseline gap-x-2"
+                      >
+                        <span className="font-mono font-semibold text-amber-800">
+                          {conflict.code}
+                        </span>
+                        {conflict.date && (
+                          <span className="text-amber-700">
+                            {formatDate(conflict.date)}
+                          </span>
+                        )}
+                        {conflict.demi_journee && (
+                          <span className="text-amber-700">
+                            ({conflict.demi_journee})
+                          </span>
+                        )}
+                        <span>{conflict.detail}</span>
+                      </li>
+                    ))}
+                  </ul>
+                  {genResult.conflicts.length > 20 && (
+                    <p className="text-xs font-medium text-amber-800">
+                      … et {genResult.conflicts.length - 20} autre(s) conflit(s) non
+                      affiché(s).
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Mini-aperçu des créneaux générés */}
+          <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+              <h3 className="text-sm font-semibold text-slate-900">
+                Aperçu des créneaux générés
+              </h3>
+              {hasLoadedPreview && (
+                <span className="text-xs text-slate-500">
+                  {previewAssignments.length} affiché(s) sur {previewTotal}
+                </span>
+              )}
+            </div>
+
+            {previewError && (
+              <div
+                role="alert"
+                className="m-4 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-700"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{previewError}</span>
+              </div>
+            )}
+
+            <div className="overflow-x-auto">
+              <table className="min-w-full divide-y divide-slate-200 text-sm">
+                <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">
+                  <tr>
+                    <th className="px-4 py-3">Date</th>
+                    <th className="px-4 py-3">Demi-journée</th>
+                    <th className="px-4 py-3">Agent</th>
+                    <th className="px-4 py-3">Poste</th>
+                    <th className="px-4 py-3">Type horaire</th>
+                    <th className="px-4 py-3">Statut</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 bg-white">
+                  {isLoadingPreview ? (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
+                        <span className="inline-flex items-center gap-2">
+                          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                          <span>Chargement des créneaux...</span>
+                        </span>
+                      </td>
+                    </tr>
+                  ) : !hasLoadedPreview ? (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
+                        Cliquez sur « Voir les créneaux » ou lancez une génération pour
+                        afficher les créneaux enregistrés.
+                      </td>
+                    </tr>
+                  ) : previewAssignments.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
+                        Aucun créneau trouvé pour cette équipe et cette période.
+                      </td>
+                    </tr>
+                  ) : (
+                    previewAssignments.map((assignment) => {
+                      const statutConfig =
+                        ASSIGNMENT_STATUT_CONFIG[assignment.statut] ??
+                        ASSIGNMENT_STATUT_CONFIG.planifie;
+                      return (
+                        <tr key={assignment.id} className="hover:bg-slate-50/70">
+                          <td className="px-4 py-3 whitespace-nowrap text-slate-800">
+                            {formatDate(assignment.date)}
+                          </td>
+                          <td className="px-4 py-3 whitespace-nowrap font-mono text-xs text-slate-700">
+                            {assignment.demi_journee}
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="font-medium text-slate-900">
+                              {assignment.user_prenom} {assignment.user_nom}
+                            </div>
+                            <div className="text-xs text-slate-500">
+                              {assignment.user_matricule}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 text-slate-800">
+                            {assignment.poste_nom}
+                          </td>
+                          <td className="px-4 py-3">
+                            {assignment.type_horaire_code ? (
+                              <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-medium text-slate-800">
+                                <span
+                                  className="h-2.5 w-2.5 rounded-full shrink-0"
+                                  style={{
+                                    backgroundColor:
+                                      assignment.type_horaire_couleur ?? "#64748b",
+                                  }}
+                                  aria-hidden="true"
+                                />
+                                <span>{assignment.type_horaire_code}</span>
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3">
+                            <span
+                              className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium whitespace-nowrap ${statutConfig.className}`}
+                            >
+                              {statutConfig.label}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
       )}
 

@@ -382,10 +382,16 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Objectif** : Application plans roulement sur période.
 
 **Livrables** :
-- [ ] Service génération assignments
-- [ ] Décalage cycle par date début période
-- [ ] Gestion jours fériés (remplacement type horaire)
-- [ ] Endpoint POST /planning/generate
+- [x] Service génération assignments
+- [x] Décalage cycle par date début période
+- [x] Gestion jours fériés (remplacement type horaire)
+- [x] Endpoint POST /planning/generate
+
+**Validation (2026-12-22)** :
+- Build Docker `planning-pe:dev` : OK
+- Vitest (`frontend-test`) : 8 fichiers / 26 tests passés
+- Alembic `0009_assignments_table` : roundtrip `0001→…→0009→0008→0009` OK sur `planning_pe_test`, appliquée sur `planning_pe`
+- Pytest (`planning_pe_test`, Redis `/1`) : 82/82 passés (`74` autres tests + `8/8` sur `test_planning_generation.py` après bascule de la date test du `24/09` au vendredi `2027-09-24`)
 
 **Critères d'acceptation** :
 - Assignments générés pour chaque agent selon son plan
@@ -655,7 +661,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 2 | 2.9 Simplification Équipes/Postes, anti-chevauchement & UX | Validé | 2026-12-22 | 2026-12-22 | aaaa1e4 |
 | 2 | 2.10 Mutation agent, composition 1 ligne, JF NC & libellés | Validé | 2026-12-22 | 2026-12-22 | 05385b7 |
 | 3 | 3.1 Affectations | Validé | 2026-12-22 | 2026-12-22 | da30e8f |
-| 3 | 3.2 Génération | En cours | 2026-12-22 | — | — |
+| 3 | 3.2 Génération | Validé | 2026-12-22 | 2026-12-22 | — |
 | 3 | 3.3 Régénération | À faire | — | — | — |
 | 4 | 4.1 Grille | À faire | — | — | — |
 | 4 | 4.2 Modif demi-j | À faire | — | — | — |

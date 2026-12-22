@@ -7,8 +7,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.deps import require_admin
 from app.core.exceptions import AppError
+from app.models.assignment import Assignment
 from app.models.plan_roulement_journalier import PlanRoulementJournalier
 from app.models.shift_type import ShiftType
+from app.models.user import User
 from app.schemas.common import PaginatedResponse, build_paginated
 from app.schemas.shift_type import ShiftTypeCreate, ShiftTypeOut, ShiftTypeUpdate
 from app.services.deletion_guard import build_link_group, raise_conflict_in_use
@@ -164,6 +166,37 @@ async def delete_type_horaire(
         ).all()
     ]
 
+    assign_count = int(
+        (
+            await db.execute(
+                select(func.count(Assignment.id)).where(
+                    Assignment.type_horaire_id == type_horaire_id
+                )
+            )
+        ).scalar_one()
+    )
+    assign_rows = [
+        (
+            row.id,
+            f"{row.date.isoformat()} ({row.demi_journee.value}) — {row.prenom} {row.nom}",
+        )
+        for row in (
+            await db.execute(
+                select(
+                    Assignment.id,
+                    Assignment.date,
+                    Assignment.demi_journee,
+                    User.prenom,
+                    User.nom,
+                )
+                .join(User, Assignment.user_id == User.id)
+                .where(Assignment.type_horaire_id == type_horaire_id)
+                .order_by(Assignment.date, Assignment.demi_journee, Assignment.id)
+                .limit(10)
+            )
+        ).all()
+    ]
+
     raise_conflict_in_use(
         entity="type_horaire",
         entity_id=type_horaire_id,
@@ -172,7 +205,10 @@ async def delete_type_horaire(
         links=[
             build_link_group(
                 "plans_journalier", "Roulements journaliers", pj_rows, pj_count
-            )
+            ),
+            build_link_group(
+                "assignments", "Créneaux de planning", assign_rows, assign_count
+            ),
         ],
         detail="Impossible de supprimer ce type d'horaire car il est référencé par d'autres enregistrements",
     )

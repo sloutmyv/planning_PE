@@ -47,6 +47,13 @@ from app.schemas.plan_roulement import (
     SequenceSemaine,
     validate_sequence_against_duration,
 )
+from app.schemas.planning import (
+    AssignmentOut,
+    JoursFeriesMode,
+    PlanningConflictOut,
+    PlanningGenerateOut,
+    PlanningGenerateRequest,
+)
 from app.schemas.poste import PosteBase, PosteCreate, PosteOut, PosteUpdate
 from app.schemas.service import (
     ServiceBase,
@@ -102,6 +109,7 @@ __all__ = [
     "AgentPosteAssignRequest",
     "AgentPosteUpdateRequest",
     "AgentUpdate",
+    "AssignmentOut",
     "CompositionAgentOut",
     "CompositionJourFerieOut",
     "CompositionPlanOut",
@@ -118,6 +126,7 @@ __all__ = [
     "JourFerieCreate",
     "JourFerieOut",
     "JourFerieUpdate",
+    "JoursFeriesMode",
     "LoginRequest",
     "ManagerOptionOut",
     "PaginatedResponse",
@@ -130,6 +139,9 @@ __all__ = [
     "PlanRoulementCreate",
     "PlanRoulementOut",
     "PlanRoulementUpdate",
+    "PlanningConflictOut",
+    "PlanningGenerateOut",
+    "PlanningGenerateRequest",
     "PosteBase",
     "PosteCreate",
     "PosteOut",

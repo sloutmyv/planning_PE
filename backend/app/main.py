@@ -14,6 +14,7 @@ from app.core.exceptions import AppError
 from app.core.middleware import AdminGuardMiddleware
 from app.routers.admin import router as admin_router
 from app.routers.auth import router as auth_router
+from app.routers.planning import router as planning_router
 
 APP_VERSION = "0.1.0"
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
@@ -47,6 +48,7 @@ async def app_error_handler(_request: Request, exc: AppError) -> JSONResponse:
 
 app.include_router(auth_router, prefix="/api/v1/auth")
 app.include_router(admin_router, prefix="/api/v1/admin")
+app.include_router(planning_router, prefix="/api/v1/planning")
 
 
 @app.get("/api/v1/health")

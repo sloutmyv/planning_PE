@@ -1125,3 +1125,93 @@ export async function deletePlanPosteAffectation(id: number): Promise<void> {
     method: "DELETE",
   });
 }
+
+export type JoursFeriesMode = "poste" | "tous" | "aucun";
+export type DemiJournee = "07-19" | "19-07";
+export type AssignmentStatut = "planifie" | "confirme" | "realise" | "annule" | "absent";
+
+export interface PlanningConflict {
+  code: string;
+  detail: string;
+  date: string | null;
+  user_id: number | null;
+  demi_journee: string | null;
+  poste_id: number | null;
+}
+
+export interface GeneratePlanningPayload {
+  equipe_id: number;
+  date_debut: string;
+  date_fin: string;
+  jours_feries_mode: JoursFeriesMode;
+  dry_run: boolean;
+}
+
+export interface GeneratePlanningResult {
+  equipe_id: number;
+  date_debut: string;
+  date_fin: string;
+  dry_run: boolean;
+  generated: number;
+  holidays_applied: number;
+  skipped_existing: number;
+  conflicts: PlanningConflict[];
+}
+
+export interface PlanningAssignment {
+  id: number;
+  user_id: number;
+  user_matricule: string;
+  user_nom: string;
+  user_prenom: string;
+  equipe_id: number;
+  equipe_nom: string;
+  poste_id: number;
+  poste_nom: string;
+  date: string;
+  demi_journee: DemiJournee;
+  type_horaire_id: number | null;
+  type_horaire_code: string | null;
+  type_horaire_nom: string | null;
+  type_horaire_couleur: string | null;
+  plan_journalier_id: number | null;
+  heure_debut: string | null;
+  heure_fin: string | null;
+  statut: AssignmentStatut;
+  is_manual: boolean;
+  override_reason: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ListPlanningAssignmentsParams {
+  equipe_id?: number;
+  user_id?: number;
+  date_debut?: string;
+  date_fin?: string;
+  page?: number;
+  page_size?: number;
+}
+
+export async function generatePlanning(
+  payload: GeneratePlanningPayload,
+): Promise<GeneratePlanningResult> {
+  return apiFetch<GeneratePlanningResult>("/planning/generate", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function listPlanningAssignments(
+  params: ListPlanningAssignmentsParams = {},
+): Promise<PaginatedResponse<PlanningAssignment>> {
+  const qs = buildQueryString({
+    equipe_id: params.equipe_id,
+    user_id: params.user_id,
+    date_debut: params.date_debut,
+    date_fin: params.date_fin,
+    page: params.page,
+    page_size: params.page_size,
+  });
+  return apiFetch<PaginatedResponse<PlanningAssignment>>(`/planning/assignments${qs}`);
+}

@@ -1,0 +1,979 @@
+"""Tests unitaires et d'intégration pour la génération du planning (Bloc 3.2)."""
+from datetime import date, time
+
+import httpx
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.security import create_access_token
+from app.models import (
+    AffectationAgentPoste,
+    AffectationPlanPoste,
+    Assignment,
+    AssignmentStatut,
+    DemiJournee,
+    Departement,
+    EquipePoste,
+    EquipePosteJourFerie,
+    JourFerie,
+    PlanRoulement,
+    PlanRoulementJournalier,
+    Poste,
+    Service,
+    ShiftType,
+    Team,
+    TypeJourFerie,
+    User,
+    UserRole,
+)
+from app.services.planning_generator import (
+    compute_cycle_week_and_day,
+    is_holiday_for_date,
+    map_plan_journalier_to_demi_journee,
+)
+
+
+def _auth_headers(user: User) -> dict[str, str]:
+    token, _, _ = create_access_token(user.id, user.matricule, user.role.value)
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_pure_helper_functions() -> None:
+    """Vérifie les fonctions pures de demi-journée, calcul de cycle et jours fériés."""
+    # 1. map_plan_journalier_to_demi_journee
+    assert map_plan_journalier_to_demi_journee(time(7, 0), time(19, 0)) == DemiJournee.jour
+    assert map_plan_journalier_to_demi_journee(time(6, 0), time(14, 0)) == DemiJournee.jour
+    assert map_plan_journalier_to_demi_journee(time(14, 0), time(22, 0)) == DemiJournee.jour
+    assert map_plan_journalier_to_demi_journee(time(19, 0), time(7, 0)) == DemiJournee.nuit
+    assert map_plan_journalier_to_demi_journee(time(20, 0), time(4, 0)) == DemiJournee.nuit
+    assert map_plan_journalier_to_demi_journee(time(0, 0), time(6, 0)) == DemiJournee.nuit
+    assert map_plan_journalier_to_demi_journee(time(17, 0), time(1, 0)) == DemiJournee.nuit
+
+    # 2. compute_cycle_week_and_day : ancre lundi, décalage 1 semaine, ancre milieu de semaine
+    # 2026-03-02 est un lundi
+    assert compute_cycle_week_and_day(date(2026, 3, 2), date(2026, 3, 2), 2) == (1, 1)
+    assert compute_cycle_week_and_day(date(2026, 3, 2), date(2026, 3, 8), 2) == (1, 7)
+    assert compute_cycle_week_and_day(date(2026, 3, 2), date(2026, 3, 9), 2) == (2, 1)
+    assert compute_cycle_week_and_day(date(2026, 3, 2), date(2026, 3, 16), 2) == (1, 1)
+
+    # Décalage d'une semaine (ancre 2026-03-09 -> la semaine du 16/03 est la semaine 2)
+    assert compute_cycle_week_and_day(date(2026, 3, 9), date(2026, 3, 16), 2) == (2, 1)
+
+    # Ancre en milieu de semaine (mercredi 2026-03-04) : même semaine calendaire -> semaine 1
+    assert compute_cycle_week_and_day(date(2026, 3, 4), date(2026, 3, 4), 2) == (1, 3)
+    assert compute_cycle_week_and_day(date(2026, 3, 4), date(2026, 3, 9), 2) == (2, 1)
+
+    # 3. is_holiday_for_date
+    holidays = [
+        JourFerie(
+            nom="Fête nationale",
+            jour=14,
+            mois=7,
+            date=None,
+            type=TypeJourFerie.date_annuel,
+        ),
+        JourFerie(
+            nom="Lundi de Pâques",
+            jour=None,
+            mois=None,
+            date=date(2026, 4, 6),
+            type=TypeJourFerie.chome_specifique,
+        ),
+    ]
+    assert is_holiday_for_date(date(2026, 7, 14), holidays) is True
+    assert is_holiday_for_date(date(2027, 7, 14), holidays) is True
+    assert is_holiday_for_date(date(2026, 4, 6), holidays) is True
+    assert is_holiday_for_date(date(2027, 4, 6), holidays) is False
+    assert is_holiday_for_date(date(2026, 7, 15), holidays) is False
+
+
+async def _seed_planning_env(db_session: AsyncSession) -> dict:
+    """Construit un environnement complet (2 services, équipes, postes, types, plans, jours fériés)."""
+    s1 = Service(code="S_PL1", nom="Service Centrale")
+    s2 = Service(code="S_PL2", nom="Service Réseau")
+    db_session.add_all([s1, s2])
+    await db_session.flush()
+
+    d1 = Departement(code="D_PL1", nom="Exploitation", service_id=s1.id)
+    d2 = Departement(code="D_PL2", nom="Distribution", service_id=s2.id)
+    db_session.add_all([d1, d2])
+    await db_session.flush()
+
+    t1 = Team(nom="Quart Alpha", departement_id=d1.id, ordre=1)
+    t1_other = Team(nom="Quart Beta", departement_id=d1.id, ordre=2)
+    t2 = Team(nom="Équipe Réseau", departement_id=d2.id, ordre=1)
+    db_session.add_all([t1, t1_other, t2])
+    await db_session.flush()
+
+    p1 = Poste(nom="Chef de Bloc")
+    p2 = Poste(nom="Rondier")
+    db_session.add_all([p1, p2])
+    await db_session.flush()
+
+    ep1 = EquipePoste(equipe_id=t1.id, poste_id=p1.id, ordre=1)
+    ep2 = EquipePoste(equipe_id=t1.id, poste_id=p2.id, ordre=2)
+    db_session.add_all([ep1, ep2])
+    await db_session.flush()
+
+    st_jt = ShiftType(
+        code="JT", nom="Jour travaillé", couleur="#3B82F6", utilisable_dans_roulement=True
+    )
+    st_nuit = ShiftType(
+        code="NUIT", nom="Nuit", couleur="#1E40AF", utilisable_dans_roulement=True
+    )
+    st_repos = ShiftType(
+        code="REPOS", nom="Repos", couleur="#6B7280", utilisable_dans_roulement=True
+    )
+    st_ferie = ShiftType(
+        code="FERIE", nom="Jour férié", couleur="#9CA3AF", utilisable_dans_roulement=False
+    )
+    db_session.add_all([st_jt, st_nuit, st_repos, st_ferie])
+    await db_session.flush()
+
+    pj_jour = PlanRoulementJournalier(
+        nom="Poste Jour 07-19",
+        type_horaire_id=st_jt.id,
+        heure_debut=time(7, 0),
+        heure_fin=time(19, 0),
+        service_id=s1.id,
+    )
+    pj_nuit = PlanRoulementJournalier(
+        nom="Poste Nuit 19-07",
+        type_horaire_id=st_nuit.id,
+        heure_debut=time(19, 0),
+        heure_fin=time(7, 0),
+        service_id=s1.id,
+    )
+    pj_repos = PlanRoulementJournalier(
+        nom="Repos standard",
+        type_horaire_id=st_repos.id,
+        heure_debut=time(7, 0),
+        heure_fin=time(19, 0),
+        service_id=s1.id,
+    )
+    db_session.add_all([pj_jour, pj_nuit, pj_repos])
+    await db_session.flush()
+
+    # Cycle 2 semaines :
+    # S1: Lundi=Jour, Mardi=Jour+Nuit (24h/24), Mercredi=Repos
+    # S2: Lundi=Nuit, Mardi=Jour
+    plan_2w = PlanRoulement(
+        nom="Cycle 2 Semaines",
+        service_id=s1.id,
+        duree_semaines=2,
+        sequence=[
+            {
+                "semaine": 1,
+                "jours": [
+                    {"jour": 1, "plan_journalier_ids": [pj_jour.id]},
+                    {"jour": 2, "plan_journalier_ids": [pj_jour.id, pj_nuit.id]},
+                    {"jour": 3, "plan_journalier_ids": [pj_repos.id]},
+                ],
+            },
+            {
+                "semaine": 2,
+                "jours": [
+                    {"jour": 1, "plan_journalier_ids": [pj_nuit.id]},
+                    {"jour": 2, "plan_journalier_ids": [pj_jour.id]},
+                ],
+            },
+        ],
+    )
+    db_session.add(plan_2w)
+    await db_session.flush()
+
+    agent1 = User(
+        matricule="AG_P1",
+        nom="Alpha",
+        prenom="Jean",
+        role=UserRole.agent,
+        service_id=s1.id,
+        departement_id=d1.id,
+        equipe_id=t1.id,
+    )
+    agent2 = User(
+        matricule="AG_P2",
+        nom="Beta",
+        prenom="Claire",
+        role=UserRole.agent,
+        service_id=s1.id,
+        departement_id=d1.id,
+        equipe_id=t1.id,
+    )
+    db_session.add_all([agent1, agent2])
+    await db_session.flush()
+
+    # Jours fériés : 14/07 (annuel global, lié à ep1), 24/09 (annuel service s1, non lié à ep1),
+    # et 2026-04-06 Lundi de Pâques (chome_specifique global, non lié à ep1)
+    jf_14_07 = JourFerie(
+        nom="Fête nationale",
+        jour=14,
+        mois=7,
+        date=None,
+        type=TypeJourFerie.date_annuel,
+        service_id=None,
+    )
+    jf_24_09 = JourFerie(
+        nom="Citoyenneté",
+        jour=24,
+        mois=9,
+        date=None,
+        type=TypeJourFerie.date_annuel,
+        service_id=s1.id,
+    )
+    jf_paques = JourFerie(
+        nom="Lundi de Pâques",
+        jour=None,
+        mois=None,
+        date=date(2026, 4, 6),
+        type=TypeJourFerie.chome_specifique,
+        service_id=None,
+    )
+    db_session.add_all([jf_14_07, jf_24_09, jf_paques])
+    await db_session.flush()
+
+    db_session.add(EquipePosteJourFerie(equipe_poste_id=ep1.id, jour_ferie_id=jf_14_07.id))
+    await db_session.commit()
+
+    return {
+        "s1": s1,
+        "s2": s2,
+        "d1": d1,
+        "d2": d2,
+        "t1": t1,
+        "t1_other": t1_other,
+        "t2": t2,
+        "p1": p1,
+        "p2": p2,
+        "ep1": ep1,
+        "ep2": ep2,
+        "st_jt": st_jt,
+        "st_nuit": st_nuit,
+        "st_repos": st_repos,
+        "st_ferie": st_ferie,
+        "pj_jour": pj_jour,
+        "pj_nuit": pj_nuit,
+        "pj_repos": pj_repos,
+        "plan_2w": plan_2w,
+        "agent1": agent1,
+        "agent2": agent2,
+        "jf_14_07": jf_14_07,
+        "jf_24_09": jf_24_09,
+        "jf_paques": jf_paques,
+    }
+
+
+async def test_cycle_24h_offset_and_dry_run(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+    db_session: AsyncSession,
+) -> None:
+    """Teste le cycle multi-semaines, le décalage par date_debut, 24h/24 et dry_run."""
+    env = await _seed_planning_env(db_session)
+
+    # agent1 sur p1 avec ancre lundi 2026-03-02
+    # agent2 sur p2 avec ancre décalée d'1 semaine (lundi 2026-03-09)
+    # Test sur la semaine du 2026-03-09 au 2026-03-11 :
+    # - agent1 (ancre 02/03) est en Semaine 2 : Lundi=NUIT, Mardi=JT (2 créneaux)
+    # - agent2 (ancre 09/03) est en Semaine 1 : Lundi=JT, Mardi=JT+NUIT (24h/24), Mercredi=REPOS
+    db_session.add_all(
+        [
+            AffectationAgentPoste(
+                user_id=env["agent1"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date_debut=date(2026, 3, 1),
+                date_fin=None,
+            ),
+            AffectationPlanPoste(
+                plan_roulement_id=env["plan_2w"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date_debut=date(2026, 3, 2),
+                date_fin=None,
+            ),
+            AffectationAgentPoste(
+                user_id=env["agent2"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p2"].id,
+                date_debut=date(2026, 3, 1),
+                date_fin=None,
+            ),
+            AffectationPlanPoste(
+                plan_roulement_id=env["plan_2w"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p2"].id,
+                date_debut=date(2026, 3, 9),
+                date_fin=None,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    # 1. Dry run -> 0 écriture DB mais compteurs corrects (2 + 4 = 6)
+    dry_resp = await api_client.post(
+        "/api/v1/planning/generate",
+        headers=admin_auth_headers,
+        json={
+            "equipe_id": env["t1"].id,
+            "date_debut": "2026-03-09",
+            "date_fin": "2026-03-11",
+            "dry_run": True,
+        },
+    )
+    assert dry_resp.status_code == 200
+    dry_data = dry_resp.json()
+    assert dry_data["dry_run"] is True
+    assert dry_data["generated"] == 6
+    assert dry_data["holidays_applied"] == 0
+    assert dry_data["skipped_existing"] == 0
+    assert dry_data["conflicts"] == []
+
+    db_count = int(
+        (await db_session.execute(select(func.count(Assignment.id)))).scalar_one()
+    )
+    assert db_count == 0
+
+    # 2. Génération réelle
+    gen_resp = await api_client.post(
+        "/api/v1/planning/generate",
+        headers=admin_auth_headers,
+        json={
+            "equipe_id": env["t1"].id,
+            "date_debut": "2026-03-09",
+            "date_fin": "2026-03-11",
+            "dry_run": False,
+        },
+    )
+    assert gen_resp.status_code == 200
+    assert gen_resp.json()["generated"] == 6
+
+    # Consultation via GET /assignments triée date ASC, nom ASC, prenom ASC, demi_journee ASC
+    list_resp = await api_client.get(
+        f"/api/v1/planning/assignments?equipe_id={env['t1'].id}",
+        headers=admin_auth_headers,
+    )
+    assert list_resp.status_code == 200
+    items = list_resp.json()["items"]
+    assert list_resp.json()["total"] == 6
+
+    # 2026-03-09 : agent1 (Alpha) -> 19-07 NUIT ; agent2 (Beta) -> 07-19 JT
+    assert items[0]["date"] == "2026-03-09"
+    assert items[0]["user_id"] == env["agent1"].id
+    assert items[0]["demi_journee"] == "19-07"
+    assert items[0]["type_horaire_code"] == "NUIT"
+
+    assert items[1]["date"] == "2026-03-09"
+    assert items[1]["user_id"] == env["agent2"].id
+    assert items[1]["demi_journee"] == "07-19"
+    assert items[1]["type_horaire_code"] == "JT"
+
+    # 2026-03-10 : agent2 a les deux demi-journées 07-19 et 19-07 (24h/24)
+    a2_mar10 = [
+        it for it in items if it["user_id"] == env["agent2"].id and it["date"] == "2026-03-10"
+    ]
+    assert [(it["demi_journee"], it["type_horaire_code"]) for it in a2_mar10] == [
+        ("07-19", "JT"),
+        ("19-07", "NUIT"),
+    ]
+
+
+async def test_midweek_anchor_and_departed_agent(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+    db_session: AsyncSession,
+) -> None:
+    """Ancre en milieu de semaine + agent parti après date_depart ignoré."""
+    env = await _seed_planning_env(db_session)
+    env["agent1"].date_depart = date(2026, 3, 4)
+
+    # Ancre mercredi 2026-03-04 :
+    # - 2026-03-04 (mercredi S1 -> REPOS)
+    # - 2026-03-09 (lundi S2 -> NUIT, mais agent1 est parti le 04/03 -> ignoré après 04/03)
+    db_session.add_all(
+        [
+            AffectationAgentPoste(
+                user_id=env["agent1"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date_debut=date(2026, 3, 2),
+                date_fin=None,
+            ),
+            AffectationPlanPoste(
+                plan_roulement_id=env["plan_2w"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date_debut=date(2026, 3, 4),
+                date_fin=None,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    resp = await api_client.post(
+        "/api/v1/planning/generate",
+        headers=admin_auth_headers,
+        json={
+            "equipe_id": env["t1"].id,
+            "date_debut": "2026-03-04",
+            "date_fin": "2026-03-10",
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.json()["generated"] == 1
+
+    assigns = (await db_session.execute(select(Assignment))).scalars().all()
+    assert len(assigns) == 1
+    assert assigns[0].date == date(2026, 3, 4)
+    assert assigns[0].type_horaire_id == env["st_repos"].id
+
+
+async def test_holidays_modes_poste_tous_aucun_and_no_shift_no_repos(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+    db_session: AsyncSession,
+) -> None:
+    """Teste les modes jours fériés ('poste', 'tous', 'aucun'), date_annuel, chome_specifique et REPOS."""
+    env = await _seed_planning_env(db_session)
+
+    # Plan 1 semaine travaillant tous les jours (Lundi..Mercredi = JT, Jeudi = REPOS, Vendredi..Dimanche = JT)
+    plan_jf = PlanRoulement(
+        nom="Plan Test JF",
+        service_id=env["s1"].id,
+        duree_semaines=1,
+        sequence=[
+            {
+                "semaine": 1,
+                "jours": [
+                    {"jour": 1, "plan_journalier_ids": [env["pj_jour"].id]},
+                    {"jour": 2, "plan_journalier_ids": [env["pj_jour"].id]},
+                    {"jour": 3, "plan_journalier_ids": [env["pj_jour"].id]},
+                    {"jour": 4, "plan_journalier_ids": [env["pj_repos"].id]},
+                    {"jour": 5, "plan_journalier_ids": [env["pj_jour"].id]},
+                ],
+            }
+        ],
+    )
+    db_session.add(plan_jf)
+    await db_session.flush()
+
+    # Ajout d'un férié sur un jeudi (REPOS) pour vérifier que REPOS n'est jamais remplacé
+    jf_jeudi = JourFerie(
+        nom="Jeudi Férié",
+        jour=None,
+        mois=None,
+        date=date(2026, 4, 9),
+        type=TypeJourFerie.chome_specifique,
+        service_id=env["s1"].id,
+    )
+    db_session.add(jf_jeudi)
+    await db_session.flush()
+
+    db_session.add_all(
+        [
+            AffectationAgentPoste(
+                user_id=env["agent1"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date_debut=date(2026, 4, 1),
+                date_fin=None,
+            ),
+            AffectationPlanPoste(
+                plan_roulement_id=plan_jf.id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date_debut=date(2026, 4, 6),
+                date_fin=None,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    # 1. Mode "aucun" sur 2026-04-06 (Lundi de Pâques) .. 2026-04-10 + 2026-07-14
+    r_aucun = await api_client.post(
+        "/api/v1/planning/generate",
+        headers=admin_auth_headers,
+        json={
+            "equipe_id": env["t1"].id,
+            "date_debut": "2026-04-06",
+            "date_fin": "2026-04-10",
+            "jours_feries_mode": "aucun",
+            "dry_run": True,
+        },
+    )
+    assert r_aucun.status_code == 200
+    assert r_aucun.json()["holidays_applied"] == 0
+    assert r_aucun.json()["generated"] == 5
+
+    # 2. Mode "tous" sur 2026-04-06 .. 2026-04-10 :
+    # - 2026-04-06 (lundi) = Lundi de Pâques -> remplacé par FERIE (1)
+    # - 2026-04-09 (jeudi) = Jeudi Férié mais REPOS -> NON remplacé !
+    r_tous = await api_client.post(
+        "/api/v1/planning/generate",
+        headers=admin_auth_headers,
+        json={
+            "equipe_id": env["t1"].id,
+            "date_debut": "2026-04-06",
+            "date_fin": "2026-04-10",
+            "jours_feries_mode": "tous",
+            "dry_run": False,
+        },
+    )
+    assert r_tous.status_code == 200
+    assert r_tous.json()["holidays_applied"] == 1
+    assert r_tous.json()["generated"] == 5
+
+    by_date = {
+        a.date: a.type_horaire_id
+        for a in (await db_session.execute(select(Assignment))).scalars().all()
+    }
+    assert by_date[date(2026, 4, 6)] == env["st_ferie"].id
+    assert by_date[date(2026, 4, 7)] == env["st_jt"].id  # cycle non décalé !
+    assert by_date[date(2026, 4, 9)] == env["st_repos"].id  # REPOS non remplacé !
+
+    # 3. Mode "poste" sur 2026-07-13 .. 2026-07-14 (14/07 lié à ep1) et 2026-09-24 (non lié à ep1)
+    r_poste_juillet = await api_client.post(
+        "/api/v1/planning/generate",
+        headers=admin_auth_headers,
+        json={
+            "equipe_id": env["t1"].id,
+            "date_debut": "2026-07-13",
+            "date_fin": "2026-07-14",
+            "jours_feries_mode": "poste",
+        },
+    )
+    assert r_poste_juillet.status_code == 200
+    assert r_poste_juillet.json()["holidays_applied"] == 1
+
+    # 2027-09-24 est un vendredi (jour travaillé JT) : permet de tester la récurrence
+    # annuelle du 24/09 (service s1, non lié à ep1) sans tomber sur le jeudi REPOS de 2026.
+    r_poste_sept = await api_client.post(
+        "/api/v1/planning/generate",
+        headers=admin_auth_headers,
+        json={
+            "equipe_id": env["t1"].id,
+            "date_debut": "2027-09-24",
+            "date_fin": "2027-09-24",
+            "jours_feries_mode": "poste",
+        },
+    )
+    assert r_poste_sept.status_code == 200
+    assert r_poste_sept.json()["holidays_applied"] == 0
+
+    # Mode "tous" sur 2027-09-24 avec dry_run=True -> 24/09 (service s1) détecté
+    r_tous_sept = await api_client.post(
+        "/api/v1/planning/generate",
+        headers=admin_auth_headers,
+        json={
+            "equipe_id": env["t1"].id,
+            "date_debut": "2027-09-24",
+            "date_fin": "2027-09-24",
+            "jours_feries_mode": "tous",
+            "dry_run": True,
+        },
+    )
+    assert r_tous_sept.status_code == 200
+    assert r_tous_sept.json()["holidays_applied"] == 1
+    assert r_tous_sept.json()["skipped_existing"] == 1
+
+
+async def test_no_overwrite_existing_and_validation_errors(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+    db_session: AsyncSession,
+) -> None:
+    """Ne jamais écraser un assignment existant + validations dates (422)."""
+    env = await _seed_planning_env(db_session)
+
+    db_session.add_all(
+        [
+            AffectationAgentPoste(
+                user_id=env["agent1"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date_debut=date(2026, 3, 1),
+                date_fin=None,
+            ),
+            AffectationPlanPoste(
+                plan_roulement_id=env["plan_2w"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date_debut=date(2026, 3, 2),
+                date_fin=None,
+            ),
+            Assignment(
+                user_id=env["agent1"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date=date(2026, 3, 2),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=env["st_repos"].id,
+                statut=AssignmentStatut.confirme,
+                is_manual=True,
+                override_reason="Remplacement manuel",
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    # Validations 422 : date_fin < date_debut et > 730 jours
+    bad_range = await api_client.post(
+        "/api/v1/planning/generate",
+        headers=admin_auth_headers,
+        json={
+            "equipe_id": env["t1"].id,
+            "date_debut": "2026-03-10",
+            "date_fin": "2026-03-01",
+        },
+    )
+    assert bad_range.status_code == 422
+
+    too_long = await api_client.post(
+        "/api/v1/planning/generate",
+        headers=admin_auth_headers,
+        json={
+            "equipe_id": env["t1"].id,
+            "date_debut": "2026-01-01",
+            "date_fin": "2028-01-05",
+        },
+    )
+    assert too_long.status_code == 422
+
+    # Génération sur 2026-03-02 .. 2026-03-03 :
+    # - 02/03 07-19 déjà présent (manuel) -> skipped_existing = 1 + ALREADY_EXISTS
+    # - 03/03 07-19 et 19-07 -> generated = 2
+    resp = await api_client.post(
+        "/api/v1/planning/generate",
+        headers=admin_auth_headers,
+        json={
+            "equipe_id": env["t1"].id,
+            "date_debut": "2026-03-02",
+            "date_fin": "2026-03-03",
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["generated"] == 2
+    assert body["skipped_existing"] == 1
+    assert any(c["code"] == "ALREADY_EXISTS" for c in body["conflicts"])
+
+    # L'assignment manuel d'origine est intact
+    kept = (
+        await db_session.execute(
+            select(Assignment).where(
+                Assignment.user_id == env["agent1"].id,
+                Assignment.date == date(2026, 3, 2),
+                Assignment.demi_journee == DemiJournee.jour,
+            )
+        )
+    ).scalar_one()
+    assert kept.is_manual is True
+    assert kept.override_reason == "Remplacement manuel"
+    assert kept.type_horaire_id == env["st_repos"].id
+    assert kept.statut == AssignmentStatut.confirme
+
+
+async def test_planning_rbac_and_assignments_read(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    """Teste le RBAC écriture (admin, cadre, manager, agent) et lecture GET /assignments."""
+    env = await _seed_planning_env(db_session)
+
+    cadre_s1 = User(
+        matricule="CAD_S1",
+        nom="Cadre",
+        prenom="Un",
+        role=UserRole.cadre,
+        service_id=env["s1"].id,
+    )
+    cadre_s2 = User(
+        matricule="CAD_S2",
+        nom="Cadre",
+        prenom="Deux",
+        role=UserRole.cadre,
+        service_id=env["s2"].id,
+    )
+    mgr_t1 = User(
+        matricule="MGR_T1",
+        nom="Manager",
+        prenom="Un",
+        role=UserRole.manager,
+        service_id=env["s1"].id,
+        departement_id=env["d1"].id,
+        equipe_id=env["t1"].id,
+    )
+    mgr_other = User(
+        matricule="MGR_OTHER",
+        nom="Manager",
+        prenom="Deux",
+        role=UserRole.manager,
+        service_id=env["s1"].id,
+        departement_id=env["d1"].id,
+        equipe_id=env["t1_other"].id,
+    )
+    agent_s1 = User(
+        matricule="AG_READ",
+        nom="Agent",
+        prenom="Lecteur",
+        role=UserRole.agent,
+        service_id=env["s1"].id,
+        departement_id=env["d1"].id,
+        equipe_id=env["t1"].id,
+    )
+    db_session.add_all([cadre_s1, cadre_s2, mgr_t1, mgr_other, agent_s1])
+    await db_session.commit()
+
+    payload = {
+        "equipe_id": env["t1"].id,
+        "date_debut": "2026-03-02",
+        "date_fin": "2026-03-03",
+        "dry_run": True,
+    }
+
+    # Agent -> 403
+    assert (
+        await api_client.post(
+            "/api/v1/planning/generate", headers=_auth_headers(agent_s1), json=payload
+        )
+    ).status_code == 403
+
+    # Cadre autre service -> 403 ; cadre même service -> 200
+    assert (
+        await api_client.post(
+            "/api/v1/planning/generate", headers=_auth_headers(cadre_s2), json=payload
+        )
+    ).status_code == 403
+    assert (
+        await api_client.post(
+            "/api/v1/planning/generate", headers=_auth_headers(cadre_s1), json=payload
+        )
+    ).status_code == 200
+
+    # Manager autre équipe -> 403 ; manager de t1 -> 200
+    assert (
+        await api_client.post(
+            "/api/v1/planning/generate", headers=_auth_headers(mgr_other), json=payload
+        )
+    ).status_code == 403
+    assert (
+        await api_client.post(
+            "/api/v1/planning/generate", headers=_auth_headers(mgr_t1), json=payload
+        )
+    ).status_code == 200
+
+    # Manager via team.manager_id (même avec equipe_id=None) -> 200
+    mgr_by_team = User(
+        matricule="MGR_BY_TEAM",
+        nom="Manager",
+        prenom="Titulaire",
+        role=UserRole.manager,
+        service_id=env["s1"].id,
+        departement_id=env["d1"].id,
+        equipe_id=None,
+    )
+    db_session.add(mgr_by_team)
+    await db_session.flush()
+    env["t1"].manager_id = mgr_by_team.id
+    await db_session.commit()
+    assert (
+        await api_client.post(
+            "/api/v1/planning/generate",
+            headers=_auth_headers(mgr_by_team),
+            json=payload,
+        )
+    ).status_code == 200
+
+    # Lecture : agent_s1 peut lire son service, mais pas filtrer sur t2 (s2) -> 403
+    assert (
+        await api_client.get(
+            f"/api/v1/planning/assignments?equipe_id={env['t1'].id}",
+            headers=_auth_headers(agent_s1),
+        )
+    ).status_code == 200
+    assert (
+        await api_client.get(
+            f"/api/v1/planning/assignments?equipe_id={env['t2'].id}",
+            headers=_auth_headers(agent_s1),
+        )
+    ).status_code == 403
+
+
+async def test_duplicate_half_day_and_missing_ferie_shift_type(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+    db_session: AsyncSession,
+) -> None:
+    """Conflits DUPLICATE_HALF_DAY (conserve le premier) et SHIFT_TYPE_FERIE_MISSING (une seule fois)."""
+    env = await _seed_planning_env(db_session)
+
+    # Supprimer FERIE pour tester SHIFT_TYPE_FERIE_MISSING
+    await db_session.delete(env["st_ferie"])
+    await db_session.flush()
+
+    pj_jour_2 = PlanRoulementJournalier(
+        nom="Jour alternatif 08-16",
+        type_horaire_id=env["st_nuit"].id,
+        heure_debut=time(8, 0),
+        heure_fin=time(16, 0),
+        service_id=env["s1"].id,
+    )
+    db_session.add(pj_jour_2)
+    await db_session.flush()
+
+    # Lundi & Mardi : 2 créneaux de jour le lundi (DUPLICATE_HALF_DAY), 1 créneau le mardi
+    plan_dup = PlanRoulement(
+        nom="Plan Doublon Jour",
+        service_id=env["s1"].id,
+        duree_semaines=1,
+        sequence=[
+            {
+                "semaine": 1,
+                "jours": [
+                    {"jour": 1, "plan_journalier_ids": [env["pj_jour"].id, pj_jour_2.id]},
+                    {"jour": 2, "plan_journalier_ids": [env["pj_jour"].id]},
+                ],
+            }
+        ],
+    )
+    db_session.add(plan_dup)
+    await db_session.flush()
+
+    # Fériés sur lundi 2026-07-13 et mardi 2026-07-14
+    jf_13 = JourFerie(
+        nom="Veille Fête nat",
+        jour=13,
+        mois=7,
+        date=None,
+        type=TypeJourFerie.date_annuel,
+        service_id=env["s1"].id,
+    )
+    db_session.add(jf_13)
+    await db_session.flush()
+
+    db_session.add_all(
+        [
+            AffectationAgentPoste(
+                user_id=env["agent1"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date_debut=date(2026, 7, 1),
+                date_fin=None,
+            ),
+            AffectationPlanPoste(
+                plan_roulement_id=plan_dup.id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date_debut=date(2026, 7, 13),
+                date_fin=None,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    resp = await api_client.post(
+        "/api/v1/planning/generate",
+        headers=admin_auth_headers,
+        json={
+            "equipe_id": env["t1"].id,
+            "date_debut": "2026-07-13",
+            "date_fin": "2026-07-14",
+            "jours_feries_mode": "tous",
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["generated"] == 2
+    assert body["holidays_applied"] == 0
+
+    codes = [c["code"] for c in body["conflicts"]]
+    assert codes.count("DUPLICATE_HALF_DAY") == 1
+    assert codes.count("SHIFT_TYPE_FERIE_MISSING") == 1
+
+    # Le premier créneau (pj_jour -> st_jt) a été conservé
+    mon_assign = (
+        await db_session.execute(
+            select(Assignment).where(
+                Assignment.user_id == env["agent1"].id,
+                Assignment.date == date(2026, 7, 13),
+            )
+        )
+    ).scalar_one()
+    assert mon_assign.type_horaire_id == env["st_jt"].id
+    assert mon_assign.plan_journalier_id == env["pj_jour"].id
+
+
+async def test_deletion_guards_agent_and_type_horaire_with_assignment(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+    db_session: AsyncSession,
+) -> None:
+    """Vérifie le blocage 409 CONFLICT_IN_USE et detach-links quand un Assignment existe."""
+    env = await _seed_planning_env(db_session)
+    st_unused = ShiftType(
+        code="ABS_TEST",
+        nom="Absence test",
+        couleur="#EF4444",
+        utilisable_dans_roulement=False,
+    )
+    db_session.add(st_unused)
+    await db_session.flush()
+
+    db_session.add(
+        Assignment(
+            user_id=env["agent1"].id,
+            equipe_id=env["t1"].id,
+            poste_id=env["p1"].id,
+            date=date(2026, 3, 2),
+            demi_journee=DemiJournee.jour,
+            type_horaire_id=st_unused.id,
+            statut=AssignmentStatut.planifie,
+            is_manual=False,
+        )
+    )
+    await db_session.commit()
+
+    # DELETE type_horaire -> 409 CONFLICT_IN_USE avec groupe "assignments"
+    del_st = await api_client.delete(
+        f"/api/v1/admin/types-horaire/{st_unused.id}",
+        headers=admin_auth_headers,
+    )
+    assert del_st.status_code == 409
+    assert del_st.json()["code"] == "CONFLICT_IN_USE"
+    assert any(
+        link["type"] == "assignments" and link["count"] == 1
+        for link in del_st.json()["context"]["links"]
+    )
+
+    # DELETE agent -> 409 CONFLICT_IN_USE avec groupe "assignments"
+    del_ag = await api_client.delete(
+        f"/api/v1/admin/agents/{env['agent1'].id}",
+        headers=admin_auth_headers,
+    )
+    assert del_ag.status_code == 409
+    assert del_ag.json()["code"] == "CONFLICT_IN_USE"
+    assert any(
+        link["type"] == "assignments" and link["count"] == 1
+        for link in del_ag.json()["context"]["links"]
+    )
+
+    # detach-links agent supprime ses assignments -> puis DELETE agent et DELETE type_horaire OK
+    detach_resp = await api_client.post(
+        f"/api/v1/admin/agents/{env['agent1'].id}/detach-links",
+        headers=admin_auth_headers,
+    )
+    assert detach_resp.status_code == 200
+    assert detach_resp.json()["detached"]["assignments"] == 1
+
+    assert (
+        await api_client.delete(
+            f"/api/v1/admin/agents/{env['agent1'].id}",
+            headers=admin_auth_headers,
+        )
+    ).status_code == 204
+    assert (
+        await api_client.delete(
+            f"/api/v1/admin/types-horaire/{st_unused.id}",
+            headers=admin_auth_headers,
+        )
+    ).status_code == 204

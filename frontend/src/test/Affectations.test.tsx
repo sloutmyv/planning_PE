@@ -10,6 +10,8 @@ import type {
   AffectationsListResponse,
   Agent,
   Departement,
+  GeneratePlanningResult,
+  PlanningAssignment,
   PlanRoulement,
   Service,
   Team,
@@ -435,6 +437,60 @@ function setupDefaultFetchMock(overrides?: {
       }
       return jsonResponse(makeListResponse(), 200);
     }
+    if (url === "/api/v1/planning/generate" && method === "POST") {
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      const result: GeneratePlanningResult = {
+        equipe_id: body.equipe_id ?? 100,
+        date_debut: body.date_debut ?? "2026-03-01",
+        date_fin: body.date_fin ?? "2026-03-31",
+        dry_run: Boolean(body.dry_run),
+        generated: 12,
+        holidays_applied: 2,
+        skipped_existing: 1,
+        conflicts: [
+          {
+            code: "POSTE_VACANT",
+            detail: "Aucun agent affecté sur Opérateur.",
+            date: "2026-03-05",
+            user_id: null,
+            demi_journee: "07-19",
+            poste_id: 51,
+          },
+        ],
+      };
+      return jsonResponse(result, 200);
+    }
+    if (url.startsWith("/api/v1/planning/assignments") && method === "GET") {
+      const item: PlanningAssignment = {
+        id: 901,
+        user_id: 11,
+        user_matricule: "E1001",
+        user_nom: "Dupont",
+        user_prenom: "Jean",
+        equipe_id: 100,
+        equipe_nom: "Équipe A",
+        poste_id: 50,
+        poste_nom: "Chef de quart",
+        date: "2026-03-01",
+        demi_journee: "07-19",
+        type_horaire_id: 1,
+        type_horaire_code: "M",
+        type_horaire_nom: "Matin",
+        type_horaire_couleur: "#2563eb",
+        plan_journalier_id: 10,
+        heure_debut: "07:00",
+        heure_fin: "19:00",
+        statut: "planifie",
+        is_manual: false,
+        override_reason: null,
+        created_at: "2026-03-01T00:00:00Z",
+        updated_at: "2026-03-01T00:00:00Z",
+      };
+      return jsonResponse(
+        { items: [item], total: 1, page: 1, page_size: 20, pages: 1 },
+        200,
+      );
+    }
 
     return jsonResponse({ detail: `Unexpected URL: ${method} ${url}` }, 500);
   });
@@ -707,5 +763,103 @@ describe("Planning — Affectations périodiques (Bloc 3.1)", () => {
       });
       expect(deleteCall).toBeTruthy();
     });
+  });
+
+  it("exécute un aperçu puis une génération de planning et recharge les créneaux", async () => {
+    const fetchMock = setupDefaultFetchMock();
+    const user = userEvent.setup();
+
+    renderWithRouter("/admin/affectations");
+    await screen.findByText("Jean Dupont");
+
+    const genTab = screen.getByRole("tab", { name: "Génération planning" });
+    await user.click(genTab);
+    expect(genTab).toHaveAttribute("aria-selected", "true");
+
+    // Le bouton de création d'affectation et la barre de filtres sont masqués
+    expect(
+      screen.queryByRole("button", { name: /Nouvelle affectation/i }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText(/Rechercher agent, plan, poste/i)).not.toBeInTheDocument();
+
+    const panel = screen.getByRole("tabpanel", { name: "Génération planning" });
+    await user.selectOptions(within(panel).getByLabelText("Équipe"), "100");
+
+    const debutInput = within(panel).getByLabelText("Date début");
+    await user.clear(debutInput);
+    await user.type(debutInput, "2026-03-01");
+
+    const finInput = within(panel).getByLabelText("Date fin");
+    await user.clear(finInput);
+    await user.type(finInput, "2026-03-31");
+
+    await user.selectOptions(within(panel).getByLabelText("Jours fériés"), "tous");
+
+    // Aperçu (dry_run: true)
+    await user.click(within(panel).getByRole("button", { name: "Aperçu" }));
+
+    expect(
+      await within(panel).findByText("Aperçu (aucune écriture)"),
+    ).toBeInTheDocument();
+    expect(within(panel).getByText("12")).toBeInTheDocument();
+    expect(within(panel).getByText("2")).toBeInTheDocument();
+    expect(within(panel).getByText("POSTE_VACANT")).toBeInTheDocument();
+
+    const previewCall = fetchMock.mock.calls.find(([input, init]) => {
+      const url = typeof input === "string" ? input : input.toString();
+      return url === "/api/v1/planning/generate" && init?.method === "POST";
+    });
+    expect(previewCall).toBeTruthy();
+    expect(JSON.parse(String(previewCall?.[1]?.body))).toEqual({
+      equipe_id: 100,
+      date_debut: "2026-03-01",
+      date_fin: "2026-03-31",
+      jours_feries_mode: "tous",
+      dry_run: true,
+    });
+
+    // Génération réelle (dry_run: false)
+    await user.click(
+      within(panel).getByRole("button", { name: "Générer le planning" }),
+    );
+
+    expect(
+      await within(panel).findByText("Génération effectuée"),
+    ).toBeInTheDocument();
+
+    await waitFor(() => {
+      const realGenCall = fetchMock.mock.calls.find(([input, init]) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url !== "/api/v1/planning/generate" || init?.method !== "POST") {
+          return false;
+        }
+        const parsed = JSON.parse(String(init.body));
+        return parsed.dry_run === false;
+      });
+      expect(realGenCall).toBeTruthy();
+    });
+
+    await waitFor(() => {
+      const assignmentsCall = fetchMock.mock.calls.find(([input, init]) => {
+        const url = typeof input === "string" ? input : input.toString();
+        return (
+          url.startsWith("/api/v1/planning/assignments?") &&
+          url.includes("equipe_id=100") &&
+          url.includes("date_debut=2026-03-01") &&
+          url.includes("date_fin=2026-03-31") &&
+          (init?.method ?? "GET") === "GET"
+        );
+      });
+      expect(assignmentsCall).toBeTruthy();
+    });
+
+    // Mini-aperçu des créneaux affiché
+    const previewTable = within(panel).getByRole("table");
+    expect(within(previewTable).getByText("01/03/2026")).toBeInTheDocument();
+    expect(within(previewTable).getByText("07-19")).toBeInTheDocument();
+    expect(within(previewTable).getByText("Jean Dupont")).toBeInTheDocument();
+    expect(within(previewTable).getByText("Chef de quart")).toBeInTheDocument();
+    expect(within(previewTable).getByText("M")).toBeInTheDocument();
+    expect(within(previewTable).getByText("Planifié")).toBeInTheDocument();
   });
 });

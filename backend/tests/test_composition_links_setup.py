@@ -614,6 +614,7 @@ async def test_deletion_guard_and_detach_links_across_all_entities(
     assert detach_agent.json()["detached"] == {
         "managed_teams": 1,
         "affectations_agent_poste": 1,
+        "assignments": 0,
     }
     assert (
         await api_client.delete(

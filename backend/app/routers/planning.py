@@ -1,0 +1,220 @@
+"""Endpoints API de génération et consultation du planning (/api/v1/planning)."""
+import datetime
+
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy import and_, false, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.database import get_db
+from app.core.deps import assert_service_access, get_current_user
+from app.core.exceptions import AppError
+from app.models.assignment import Assignment
+from app.models.departement import Departement
+from app.models.poste import Poste
+from app.models.shift_type import ShiftType
+from app.models.team import Team
+from app.models.user import User, UserRole
+from app.schemas.common import PaginatedResponse, build_paginated
+from app.schemas.planning import (
+    AssignmentOut,
+    PlanningGenerateOut,
+    PlanningGenerateRequest,
+)
+from app.services.planning_generator import generate_planning
+
+router = APIRouter(tags=["planning"])
+
+
+async def require_planning_write_for_team(
+    db: AsyncSession, current_user: User, equipe_id: int
+) -> Team:
+    """Vérifie l'existence de l'équipe et les droits d'écriture planning de l'utilisateur."""
+    row = (
+        await db.execute(
+            select(Team, Departement)
+            .join(Departement, Team.departement_id == Departement.id)
+            .where(Team.id == equipe_id)
+        )
+    ).one_or_none()
+    if row is None:
+        raise AppError(404, "Équipe introuvable", "NOT_FOUND", field="equipe_id")
+    team, dept = row
+
+    if current_user.role == UserRole.admin:
+        return team
+    if current_user.role == UserRole.cadre:
+        if current_user.service_id == dept.service_id:
+            return team
+        raise AppError(
+            403,
+            "Accès limité à votre service de rattachement",
+            "SERVICE_ACCESS_DENIED",
+        )
+    if current_user.role == UserRole.manager:
+        if current_user.equipe_id == team.id or team.manager_id == current_user.id:
+            return team
+        raise AppError(
+            403,
+            "Accès limité à votre équipe",
+            "TEAM_ACCESS_DENIED",
+        )
+    raise AppError(
+        403,
+        "Vous n'avez pas les droits d'écriture sur le planning",
+        "PLANNING_WRITE_DENIED",
+    )
+
+
+@router.post("/generate", response_model=PlanningGenerateOut)
+async def generate_team_planning(
+    payload: PlanningGenerateRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> PlanningGenerateOut:
+    """Génère (ou simule avec dry_run=True) les créneaux de planning d'une équipe."""
+    await require_planning_write_for_team(db, current_user, payload.equipe_id)
+    result = await generate_planning(
+        db=db,
+        equipe_id=payload.equipe_id,
+        date_debut=payload.date_debut,
+        date_fin=payload.date_fin,
+        current_user=current_user,
+        jours_feries_mode=payload.jours_feries_mode,
+        dry_run=payload.dry_run,
+    )
+    return PlanningGenerateOut(**result)
+
+
+@router.get("/assignments", response_model=PaginatedResponse[AssignmentOut])
+async def list_assignments(
+    equipe_id: int | None = Query(None),
+    user_id: int | None = Query(None),
+    date_debut: datetime.date | None = Query(None),
+    date_fin: datetime.date | None = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=500),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> PaginatedResponse[AssignmentOut]:
+    """Liste paginée des créneaux de planning filtrée selon les droits de lecture."""
+    if equipe_id is not None:
+        team_row = (
+            await db.execute(
+                select(Team, Departement)
+                .join(Departement, Team.departement_id == Departement.id)
+                .where(Team.id == equipe_id)
+            )
+        ).one_or_none()
+        if team_row is None:
+            raise AppError(404, "Équipe introuvable", "NOT_FOUND", field="equipe_id")
+        _team, dept = team_row
+        assert_service_access(current_user, dept.service_id)
+
+    filters = []
+    if current_user.role != UserRole.admin:
+        if current_user.service_id is None:
+            filters.append(false())
+        else:
+            filters.append(
+                or_(
+                    Departement.service_id == current_user.service_id,
+                    and_(
+                        Assignment.equipe_id.is_(None),
+                        User.service_id == current_user.service_id,
+                    ),
+                )
+            )
+
+    if equipe_id is not None:
+        filters.append(Assignment.equipe_id == equipe_id)
+    if user_id is not None:
+        filters.append(Assignment.user_id == user_id)
+    if date_debut is not None:
+        filters.append(Assignment.date >= date_debut)
+    if date_fin is not None:
+        filters.append(Assignment.date <= date_fin)
+
+    count_stmt = (
+        select(func.count(Assignment.id))
+        .join(User, Assignment.user_id == User.id)
+        .outerjoin(Team, Assignment.equipe_id == Team.id)
+        .outerjoin(Departement, Team.departement_id == Departement.id)
+    )
+    items_stmt = (
+        select(
+            Assignment,
+            User.matricule,
+            User.nom,
+            User.prenom,
+            Team.nom,
+            Poste.nom,
+            ShiftType.code,
+            ShiftType.nom,
+            ShiftType.couleur,
+        )
+        .join(User, Assignment.user_id == User.id)
+        .outerjoin(Team, Assignment.equipe_id == Team.id)
+        .outerjoin(Departement, Team.departement_id == Departement.id)
+        .outerjoin(Poste, Assignment.poste_id == Poste.id)
+        .join(ShiftType, Assignment.type_horaire_id == ShiftType.id)
+    )
+    if filters:
+        count_stmt = count_stmt.where(*filters)
+        items_stmt = items_stmt.where(*filters)
+
+    total = int((await db.execute(count_stmt)).scalar_one())
+    items_stmt = (
+        items_stmt.order_by(
+            Assignment.date.asc(),
+            User.nom.asc(),
+            User.prenom.asc(),
+            Assignment.demi_journee.asc(),
+        )
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    )
+    rows = (await db.execute(items_stmt)).all()
+    items = [
+        AssignmentOut(
+            id=assign.id,
+            user_id=assign.user_id,
+            user_matricule=user_matricule,
+            user_nom=user_nom,
+            user_prenom=user_prenom,
+            equipe_id=assign.equipe_id,
+            equipe_nom=equipe_nom,
+            poste_id=assign.poste_id,
+            poste_nom=poste_nom,
+            date=assign.date,
+            demi_journee=assign.demi_journee,
+            type_horaire_id=assign.type_horaire_id,
+            type_horaire_code=st_code,
+            type_horaire_nom=st_nom,
+            type_horaire_couleur=st_couleur,
+            plan_journalier_id=assign.plan_journalier_id,
+            heure_debut=assign.heure_debut,
+            heure_fin=assign.heure_fin,
+            statut=assign.statut,
+            is_manual=assign.is_manual,
+            override_reason=assign.override_reason,
+            created_at=assign.created_at,
+            updated_at=assign.updated_at,
+        )
+        for (
+            assign,
+            user_matricule,
+            user_nom,
+            user_prenom,
+            equipe_nom,
+            poste_nom,
+            st_code,
+            st_nom,
+            st_couleur,
+        ) in rows
+    ]
+    return build_paginated(
+        items=items,
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
