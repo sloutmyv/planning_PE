@@ -975,3 +975,153 @@ export async function detachJourFerieLinks(id: number): Promise<void> {
     body: JSON.stringify({}),
   });
 }
+
+export type AffectationStatus = "active" | "upcoming" | "past";
+export type AffectationKind = "all" | "agent_poste" | "plan_poste";
+
+export interface AffectationAgentPoste {
+  id: number;
+  user_id: number;
+  user_matricule: string;
+  user_nom: string;
+  user_prenom: string;
+  service_id: number;
+  service_nom: string;
+  departement_id: number;
+  departement_nom: string;
+  equipe_id: number;
+  equipe_nom: string;
+  poste_id: number;
+  poste_nom: string;
+  date_debut: string;
+  date_fin: string | null;
+  status: AffectationStatus;
+  active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AffectationPlanPoste {
+  id: number;
+  plan_roulement_id: number;
+  plan_roulement_nom: string;
+  plan_duree_semaines: number;
+  service_id: number;
+  service_nom: string;
+  departement_id: number;
+  departement_nom: string;
+  equipe_id: number;
+  equipe_nom: string;
+  poste_id: number;
+  poste_nom: string;
+  date_debut: string;
+  date_fin: string | null;
+  status: AffectationStatus;
+  active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AffectationsListResponse {
+  agent_postes: PaginatedResponse<AffectationAgentPoste>;
+  plan_postes: PaginatedResponse<AffectationPlanPoste>;
+}
+
+export interface ListAffectationsParams {
+  kind?: AffectationKind;
+  service_id?: number;
+  departement_id?: number;
+  equipe_id?: number;
+  poste_id?: number;
+  user_id?: number;
+  plan_roulement_id?: number;
+  status?: AffectationStatus;
+  search?: string;
+  page?: number;
+  page_size?: number;
+}
+
+export interface CreateAgentPosteAffectationPayload {
+  user_id: number;
+  equipe_id: number;
+  poste_id: number;
+  date_debut: string;
+  date_fin: string | null;
+}
+
+export interface CreatePlanPosteAffectationPayload {
+  plan_roulement_id: number;
+  equipe_id: number;
+  poste_id: number;
+  date_debut: string;
+  date_fin: string | null;
+}
+
+export async function listAffectations(
+  params: ListAffectationsParams = {},
+): Promise<AffectationsListResponse> {
+  const qs = buildQueryString({
+    kind: params.kind,
+    service_id: params.service_id,
+    departement_id: params.departement_id,
+    equipe_id: params.equipe_id,
+    poste_id: params.poste_id,
+    user_id: params.user_id,
+    plan_roulement_id: params.plan_roulement_id,
+    status: params.status,
+    search: params.search,
+    page: params.page,
+    page_size: params.page_size,
+  });
+  return apiFetch<AffectationsListResponse>(`/admin/affectations${qs}`);
+}
+
+export async function createAgentPosteAffectation(
+  payload: CreateAgentPosteAffectationPayload,
+): Promise<AffectationAgentPoste> {
+  return apiFetch<AffectationAgentPoste>("/admin/affectations/agent-poste", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateAgentPosteAffectation(
+  id: number,
+  payload: UpdateAssignmentPayload,
+): Promise<AffectationAgentPoste> {
+  return apiFetch<AffectationAgentPoste>(`/admin/affectations/agent-poste/${id}`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteAgentPosteAffectation(id: number): Promise<void> {
+  return apiFetch<void>(`/admin/affectations/agent-poste/${id}`, {
+    method: "DELETE",
+  });
+}
+
+export async function createPlanPosteAffectation(
+  payload: CreatePlanPosteAffectationPayload,
+): Promise<AffectationPlanPoste> {
+  return apiFetch<AffectationPlanPoste>("/admin/affectations/plan-poste", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updatePlanPosteAffectation(
+  id: number,
+  payload: UpdateAssignmentPayload,
+): Promise<AffectationPlanPoste> {
+  return apiFetch<AffectationPlanPoste>(`/admin/affectations/plan-poste/${id}`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deletePlanPosteAffectation(id: number): Promise<void> {
+  return apiFetch<void>(`/admin/affectations/plan-poste/${id}`, {
+    method: "DELETE",
+  });
+}

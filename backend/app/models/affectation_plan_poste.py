@@ -2,7 +2,8 @@
 from datetime import date
 from typing import TYPE_CHECKING
 
-from sqlalchemy import CheckConstraint, Date, ForeignKey
+from sqlalchemy import CheckConstraint, Date, ForeignKey, column, text
+from sqlalchemy.dialects.postgresql import ExcludeConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base, TimestampMixin
@@ -19,6 +20,13 @@ class AffectationPlanPoste(TimestampMixin, Base):
         CheckConstraint(
             "date_fin IS NULL OR date_fin >= date_debut",
             name="date_range_valid",
+        ),
+        ExcludeConstraint(
+            (column("equipe_id"), "="),
+            (column("poste_id"), "="),
+            (text("daterange(date_debut, date_fin, '[]')"), "&&"),
+            name="ex_aff_plan_poste_slot_period",
+            using="gist",
         ),
     )
 

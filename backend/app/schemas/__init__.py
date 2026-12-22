@@ -1,5 +1,15 @@
 """Schémas Pydantic de l'API."""
 from app.schemas.admin import AdminDashboardCounts, AdminDashboardOut, SetupStatusOut
+from app.schemas.affectation import (
+    AffectationAgentPosteCreate,
+    AffectationAgentPosteOut,
+    AffectationAgentPosteUpdate,
+    AffectationPlanPosteCreate,
+    AffectationPlanPosteOut,
+    AffectationPlanPosteUpdate,
+    AffectationsListOut,
+    AffectationStatus,
+)
 from app.schemas.agent import AgentBase, AgentCreate, AgentOut, AgentUpdate
 from app.schemas.auth import LoginRequest, TokenResponse, UserAuthOut
 from app.schemas.common import (
@@ -78,6 +88,14 @@ from app.schemas.team import (
 __all__ = [
     "AdminDashboardCounts",
     "AdminDashboardOut",
+    "AffectationAgentPosteCreate",
+    "AffectationAgentPosteOut",
+    "AffectationAgentPosteUpdate",
+    "AffectationPlanPosteCreate",
+    "AffectationPlanPosteOut",
+    "AffectationPlanPosteUpdate",
+    "AffectationStatus",
+    "AffectationsListOut",
     "AgentBase",
     "AgentCreate",
     "AgentOut",

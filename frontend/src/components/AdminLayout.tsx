@@ -40,7 +40,7 @@ const ADMIN_NAV_ITEMS: NavItem[] = [
   { label: "Types horaire", to: "/admin/types-horaire", icon: Clock },
   { label: "Roulements journaliers", to: "/admin/plans-journalier", icon: CalendarDays },
   { label: "Plans roulement", to: "/admin/plans-roulement", icon: Repeat },
-  { label: "Affectations", icon: CalendarRange, disabled: true },
+  { label: "Affectations", to: "/admin/affectations", icon: CalendarRange },
   { label: "Jours fériés", to: "/admin/jours-feries", icon: CalendarDays },
   { label: "Paramètres", icon: Settings, disabled: true },
   { label: "Journal", icon: FileText, disabled: true },

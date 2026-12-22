@@ -1,0 +1,711 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AppRoutes } from "../App";
+import { AuthProvider } from "../context/AuthContext";
+import type {
+  AffectationAgentPoste,
+  AffectationPlanPoste,
+  AffectationsListResponse,
+  Agent,
+  Departement,
+  PlanRoulement,
+  Service,
+  Team,
+  TeamComposition,
+} from "../lib/adminApi";
+import type { AuthUser, TokenResponse } from "../lib/api";
+
+function makeAdminUser(): AuthUser {
+  return {
+    id: 1,
+    matricule: "ADMIN1",
+    nom: "Martin",
+    prenom: "Claire",
+    email: "c.martin@planning-pe.local",
+    role: "admin",
+    statut: "encadrant",
+    type_agent: "enercal",
+    acces_planning: "ecriture_tout",
+    equipe_id: null,
+    departement_id: null,
+    service_id: 1,
+  };
+}
+
+function makeTokenResponse(): TokenResponse {
+  return {
+    access_token: "access-token-admin",
+    token_type: "bearer",
+    expires_in: 900,
+    user: makeAdminUser(),
+  };
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function renderWithRouter(initialEntry: string) {
+  return render(
+    <MemoryRouter initialEntries={[initialEntry]}>
+      <AuthProvider>
+        <AppRoutes />
+      </AuthProvider>
+    </MemoryRouter>,
+  );
+}
+
+const SERVICES: Service[] = [
+  {
+    id: 1,
+    code: "NOU",
+    nom: "Centrale Nouméa",
+    fuseau_horaire: "Pacific/Noumea",
+    adresse: null,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+  },
+  {
+    id: 2,
+    code: "YAT",
+    nom: "Centrale Yaté",
+    fuseau_horaire: "Pacific/Noumea",
+    adresse: null,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+  },
+];
+
+const DEPARTEMENTS: Departement[] = [
+  {
+    id: 10,
+    code: "COND",
+    nom: "Conduite",
+    service_id: 1,
+    service_nom: "Centrale Nouméa",
+    ordre: 1,
+    date_cloture: null,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+  },
+  {
+    id: 20,
+    code: "MAINT",
+    nom: "Maintenance",
+    service_id: 2,
+    service_nom: "Centrale Yaté",
+    ordre: 1,
+    date_cloture: null,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+  },
+];
+
+const TEAMS: Team[] = [
+  {
+    id: 100,
+    nom: "Équipe A",
+    description: null,
+    departement_id: 10,
+    departement_nom: "Conduite",
+    ordre: 1,
+    couleur: "#2563eb",
+    manager_id: null,
+    manager_nom: null,
+    effectif_cible: 4,
+    postes_count: 2,
+    agents_count: 1,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+  },
+  {
+    id: 200,
+    nom: "Équipe Yaté",
+    description: null,
+    departement_id: 20,
+    departement_nom: "Maintenance",
+    ordre: 1,
+    couleur: "#16a34a",
+    manager_id: null,
+    manager_nom: null,
+    effectif_cible: 2,
+    postes_count: 1,
+    agents_count: 0,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+  },
+];
+
+const AGENTS: Agent[] = [
+  {
+    id: 11,
+    matricule: "E1001",
+    nom: "Dupont",
+    prenom: "Jean",
+    email: "j.dupont@planning-pe.local",
+    telephone: null,
+    role: "agent",
+    statut: "executant",
+    type_agent: "enercal",
+    acces_planning: "lecture_seul",
+    date_depart: null,
+    service_id: 1,
+    service_nom: "Centrale Nouméa",
+    departement_id: 10,
+    departement_nom: "Conduite",
+    equipe_id: 100,
+    equipe_nom: "Équipe A",
+    is_local_account: false,
+    is_active: true,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+  },
+  {
+    id: 12,
+    matricule: "E1002",
+    nom: "Moreau",
+    prenom: "Sophie",
+    email: "s.moreau@planning-pe.local",
+    telephone: null,
+    role: "agent",
+    statut: "executant",
+    type_agent: "enercal",
+    acces_planning: "lecture_seul",
+    date_depart: null,
+    service_id: 1,
+    service_nom: "Centrale Nouméa",
+    departement_id: 10,
+    departement_nom: "Conduite",
+    equipe_id: 100,
+    equipe_nom: "Équipe A",
+    is_local_account: false,
+    is_active: true,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+  },
+];
+
+const PLANS: PlanRoulement[] = [
+  {
+    id: 301,
+    nom: "Cycle 3x8 Nouméa",
+    description: null,
+    temps_pause: 30,
+    duree_semaines: 6,
+    sequence: [],
+    service_id: 1,
+    service_nom: "Centrale Nouméa",
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+  },
+  {
+    id: 302,
+    nom: "Cycle Yaté",
+    description: null,
+    temps_pause: 30,
+    duree_semaines: 4,
+    sequence: [],
+    service_id: 2,
+    service_nom: "Centrale Yaté",
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+  },
+];
+
+const TEAM_100_COMPOSITION: TeamComposition = {
+  team: TEAMS[0],
+  postes: [
+    {
+      id: 1,
+      poste_id: 50,
+      nom: "Chef de quart",
+      ordre: 1,
+      agents: [
+        {
+          affectation_id: 501,
+          user_id: 11,
+          matricule: "E1001",
+          nom: "Dupont",
+          prenom: "Jean",
+          role: "agent",
+          date_debut: "2026-01-01",
+          date_fin: null,
+          active: true,
+        },
+      ],
+      agents_historique: [],
+      plans_roulement: [],
+      plans_roulement_historique: [],
+      jours_feries: [],
+    },
+    {
+      id: 2,
+      poste_id: 51,
+      nom: "Opérateur",
+      ordre: 2,
+      agents: [],
+      agents_historique: [],
+      plans_roulement: [],
+      plans_roulement_historique: [],
+      jours_feries: [],
+    },
+  ],
+  unassigned_agents: [],
+};
+
+const AGENT_AFF: AffectationAgentPoste = {
+  id: 501,
+  user_id: 11,
+  user_matricule: "E1001",
+  user_nom: "Dupont",
+  user_prenom: "Jean",
+  service_id: 1,
+  service_nom: "Centrale Nouméa",
+  departement_id: 10,
+  departement_nom: "Conduite",
+  equipe_id: 100,
+  equipe_nom: "Équipe A",
+  poste_id: 50,
+  poste_nom: "Chef de quart",
+  date_debut: "2026-01-01",
+  date_fin: null,
+  status: "active",
+  active: true,
+  created_at: "2026-01-01T00:00:00Z",
+  updated_at: "2026-01-01T00:00:00Z",
+};
+
+const PLAN_AFF: AffectationPlanPoste = {
+  id: 601,
+  plan_roulement_id: 301,
+  plan_roulement_nom: "Cycle 3x8 Nouméa",
+  plan_duree_semaines: 6,
+  service_id: 1,
+  service_nom: "Centrale Nouméa",
+  departement_id: 10,
+  departement_nom: "Conduite",
+  equipe_id: 100,
+  equipe_nom: "Équipe A",
+  poste_id: 50,
+  poste_nom: "Chef de quart",
+  date_debut: "2026-01-01",
+  date_fin: "2026-12-31",
+  status: "upcoming",
+  active: false,
+  created_at: "2026-01-01T00:00:00Z",
+  updated_at: "2026-01-01T00:00:00Z",
+};
+
+function makeListResponse(
+  agentItems: AffectationAgentPoste[] = [AGENT_AFF],
+  planItems: AffectationPlanPoste[] = [PLAN_AFF],
+): AffectationsListResponse {
+  return {
+    agent_postes: {
+      items: agentItems,
+      total: agentItems.length,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    },
+    plan_postes: {
+      items: planItems,
+      total: planItems.length,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    },
+  };
+}
+
+function setupDefaultFetchMock(overrides?: {
+  onListAffectations?: (url: string) => Response | undefined;
+  onCreateAgent?: (body: unknown) => Response;
+  onUpdateAgent?: (id: number, body: unknown) => Response;
+  onDeleteAgent?: (id: number) => Response;
+  onCreatePlan?: (body: unknown) => Response;
+  onUpdatePlan?: (id: number, body: unknown) => Response;
+  onDeletePlan?: (id: number) => Response;
+}) {
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = typeof input === "string" ? input : input.toString();
+    const method = init?.method ?? "GET";
+
+    if (url.endsWith("/api/v1/auth/refresh")) {
+      return jsonResponse(makeTokenResponse(), 200);
+    }
+    if (url.startsWith("/api/v1/admin/services") && method === "GET") {
+      return jsonResponse(
+        { items: SERVICES, total: SERVICES.length, page: 1, page_size: 200, pages: 1 },
+        200,
+      );
+    }
+    if (url.startsWith("/api/v1/admin/departements") && method === "GET") {
+      return jsonResponse(
+        {
+          items: DEPARTEMENTS,
+          total: DEPARTEMENTS.length,
+          page: 1,
+          page_size: 200,
+          pages: 1,
+        },
+        200,
+      );
+    }
+    if (url.startsWith("/api/v1/admin/equipes/100/composition") && method === "GET") {
+      return jsonResponse(TEAM_100_COMPOSITION, 200);
+    }
+    if (url.startsWith("/api/v1/admin/equipes") && method === "GET") {
+      return jsonResponse(
+        { items: TEAMS, total: TEAMS.length, page: 1, page_size: 200, pages: 1 },
+        200,
+      );
+    }
+    if (url.startsWith("/api/v1/admin/agents") && method === "GET") {
+      return jsonResponse(
+        { items: AGENTS, total: AGENTS.length, page: 1, page_size: 200, pages: 1 },
+        200,
+      );
+    }
+    if (url.startsWith("/api/v1/admin/plans-roulement") && method === "GET") {
+      return jsonResponse(
+        { items: PLANS, total: PLANS.length, page: 1, page_size: 200, pages: 1 },
+        200,
+      );
+    }
+    if (url.startsWith("/api/v1/admin/affectations/agent-poste") && method === "POST") {
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      return (
+        overrides?.onCreateAgent?.(body) ??
+        jsonResponse({ ...AGENT_AFF, id: 502, ...body }, 201)
+      );
+    }
+    if (
+      url.match(/\/api\/v1\/admin\/affectations\/agent-poste\/\d+$/) &&
+      method === "PUT"
+    ) {
+      const id = Number(url.split("/").pop());
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      return (
+        overrides?.onUpdateAgent?.(id, body) ??
+        jsonResponse({ ...AGENT_AFF, id, ...body }, 200)
+      );
+    }
+    if (
+      url.match(/\/api\/v1\/admin\/affectations\/agent-poste\/\d+$/) &&
+      method === "DELETE"
+    ) {
+      const id = Number(url.split("/").pop());
+      return overrides?.onDeleteAgent?.(id) ?? new Response(null, { status: 204 });
+    }
+    if (url.startsWith("/api/v1/admin/affectations/plan-poste") && method === "POST") {
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      return (
+        overrides?.onCreatePlan?.(body) ??
+        jsonResponse({ ...PLAN_AFF, id: 602, ...body }, 201)
+      );
+    }
+    if (
+      url.match(/\/api\/v1\/admin\/affectations\/plan-poste\/\d+$/) &&
+      method === "PUT"
+    ) {
+      const id = Number(url.split("/").pop());
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      return (
+        overrides?.onUpdatePlan?.(id, body) ??
+        jsonResponse({ ...PLAN_AFF, id, ...body }, 200)
+      );
+    }
+    if (
+      url.match(/\/api\/v1\/admin\/affectations\/plan-poste\/\d+$/) &&
+      method === "DELETE"
+    ) {
+      const id = Number(url.split("/").pop());
+      return overrides?.onDeletePlan?.(id) ?? new Response(null, { status: 204 });
+    }
+    if (url.startsWith("/api/v1/admin/affectations") && method === "GET") {
+      const custom = overrides?.onListAffectations?.(url);
+      if (custom) {
+        return custom;
+      }
+      return jsonResponse(makeListResponse(), 200);
+    }
+
+    return jsonResponse({ detail: `Unexpected URL: ${method} ${url}` }, 500);
+  });
+}
+
+describe("Planning — Affectations périodiques (Bloc 3.1)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("active le lien Affectations dans la sidebar et affiche les 2 onglets", async () => {
+    setupDefaultFetchMock();
+    const user = userEvent.setup();
+
+    renderWithRouter("/admin/affectations");
+
+    expect(
+      await screen.findByRole("heading", { name: "Affectations" }),
+    ).toBeInTheDocument();
+
+    const navLink = screen.getByRole("link", { name: "Affectations" });
+    expect(navLink).toHaveAttribute("href", "/admin/affectations");
+    expect(navLink).toHaveAttribute("aria-current", "page");
+
+    const agentTab = screen.getByRole("tab", { name: /Agents → Postes/i });
+    const planTab = screen.getByRole("tab", { name: /Plans → Postes/i });
+    expect(agentTab).toHaveAttribute("aria-selected", "true");
+    expect(planTab).toHaveAttribute("aria-selected", "false");
+
+    expect(await screen.findByText("Jean Dupont")).toBeInTheDocument();
+    expect(screen.getByText("E1001")).toBeInTheDocument();
+    expect(within(screen.getByRole("table")).getByText("En cours")).toBeInTheDocument();
+
+    await user.click(planTab);
+    expect(planTab).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByText("Cycle 3x8 Nouméa")).toBeInTheDocument();
+    expect(screen.getByText("(6 sem.)")).toBeInTheDocument();
+    expect(within(screen.getByRole("table")).getByText("À venir")).toBeInTheDocument();
+  });
+
+  it("transmet les filtres service_id et status à l'API", async () => {
+    const fetchMock = setupDefaultFetchMock();
+    const user = userEvent.setup();
+
+    renderWithRouter("/admin/affectations");
+    await screen.findByText("Jean Dupont");
+
+    await user.selectOptions(screen.getByLabelText("Service"), "1");
+    await user.selectOptions(screen.getByLabelText("Statut"), "upcoming");
+
+    await waitFor(() => {
+      const matchingCall = fetchMock.mock.calls.find(([input]) => {
+        const url = typeof input === "string" ? input : input.toString();
+        return (
+          url.startsWith("/api/v1/admin/affectations?") &&
+          url.includes("service_id=1") &&
+          url.includes("status=upcoming")
+        );
+      });
+      expect(matchingCall).toBeTruthy();
+    });
+  });
+
+  it("crée, édite et supprime une affectation agent→poste", async () => {
+    const fetchMock = setupDefaultFetchMock();
+    const user = userEvent.setup();
+
+    renderWithRouter("/admin/affectations");
+    await screen.findByText("Jean Dupont");
+
+    // Création
+    await user.click(screen.getByRole("button", { name: /Nouvelle affectation agent/i }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Nouvelle affectation agent",
+    });
+
+    await user.selectOptions(within(dialog).getByLabelText("Agent"), "12");
+    await user.selectOptions(within(dialog).getByLabelText("Équipe"), "100");
+
+    const posteSelect = within(dialog).getByLabelText("Poste");
+    await waitFor(() => {
+      expect(
+        within(posteSelect).getByRole("option", { name: "Chef de quart (Occupé)" }),
+      ).toBeInTheDocument();
+      expect(
+        within(posteSelect).getByRole("option", { name: "Opérateur (Vacant)" }),
+      ).toBeInTheDocument();
+    });
+    await user.selectOptions(posteSelect, "51");
+
+    const debutInput = within(dialog).getByLabelText("Date début");
+    await user.clear(debutInput);
+    await user.type(debutInput, "2026-02-01");
+    await user.type(within(dialog).getByLabelText(/Date fin/i), "2026-06-30");
+
+    await user.click(
+      within(dialog).getByRole("button", { name: /Créer l'affectation/i }),
+    );
+
+    await waitFor(() => {
+      const postCall = fetchMock.mock.calls.find(([input, init]) => {
+        const url = typeof input === "string" ? input : input.toString();
+        return (
+          url === "/api/v1/admin/affectations/agent-poste" && init?.method === "POST"
+        );
+      });
+      expect(postCall).toBeTruthy();
+      expect(JSON.parse(String(postCall?.[1]?.body))).toEqual({
+        user_id: 12,
+        equipe_id: 100,
+        poste_id: 51,
+        date_debut: "2026-02-01",
+        date_fin: "2026-06-30",
+      });
+    });
+
+    // Édition
+    await user.click(
+      screen.getByRole("button", { name: "Modifier l'affectation de Jean Dupont" }),
+    );
+    const editDialog = await screen.findByRole("dialog", {
+      name: "Modifier l'affectation agent",
+    });
+    const editEndInput = within(editDialog).getByLabelText(/Date fin/i);
+    await user.clear(editEndInput);
+    await user.type(editEndInput, "2026-12-31");
+    await user.click(within(editDialog).getByRole("button", { name: "Enregistrer" }));
+
+    await waitFor(() => {
+      const putCall = fetchMock.mock.calls.find(([input, init]) => {
+        const url = typeof input === "string" ? input : input.toString();
+        return (
+          url === "/api/v1/admin/affectations/agent-poste/501" && init?.method === "PUT"
+        );
+      });
+      expect(putCall).toBeTruthy();
+      expect(JSON.parse(String(putCall?.[1]?.body))).toEqual({
+        date_debut: "2026-01-01",
+        date_fin: "2026-12-31",
+      });
+    });
+
+    // Suppression
+    await user.click(
+      screen.getByRole("button", { name: "Supprimer l'affectation de Jean Dupont" }),
+    );
+    const deleteDialog = await screen.findByRole("dialog", {
+      name: "Supprimer l'affectation",
+    });
+    await user.click(within(deleteDialog).getByRole("button", { name: "Supprimer" }));
+
+    await waitFor(() => {
+      const deleteCall = fetchMock.mock.calls.find(([input, init]) => {
+        const url = typeof input === "string" ? input : input.toString();
+        return (
+          url === "/api/v1/admin/affectations/agent-poste/501" &&
+          init?.method === "DELETE"
+        );
+      });
+      expect(deleteCall).toBeTruthy();
+    });
+  });
+
+  it("crée, édite et supprime une affectation plan→poste avec filtrage des plans par service", async () => {
+    const fetchMock = setupDefaultFetchMock();
+    const user = userEvent.setup();
+
+    renderWithRouter("/admin/affectations");
+    await screen.findByText("Jean Dupont");
+
+    await user.click(screen.getByRole("tab", { name: /Plans → Postes/i }));
+    await screen.findByText("Cycle 3x8 Nouméa");
+
+    // Création
+    await user.click(screen.getByRole("button", { name: /Nouvelle affectation plan/i }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Nouvelle affectation plan",
+    });
+
+    await user.selectOptions(within(dialog).getByLabelText("Équipe"), "100");
+
+    const posteSelect = within(dialog).getByLabelText("Poste");
+    await waitFor(() => {
+      expect(
+        within(posteSelect).getByRole("option", { name: "Opérateur (Vacant)" }),
+      ).toBeInTheDocument();
+    });
+    await user.selectOptions(posteSelect, "51");
+
+    const planSelect = within(dialog).getByLabelText("Plan de roulement");
+    expect(
+      within(planSelect).getByRole("option", { name: "Cycle 3x8 Nouméa (6 sem.)" }),
+    ).toBeInTheDocument();
+    expect(
+      within(planSelect).queryByRole("option", { name: "Cycle Yaté (4 sem.)" }),
+    ).not.toBeInTheDocument();
+    await user.selectOptions(planSelect, "301");
+
+    const debutInput = within(dialog).getByLabelText("Date début");
+    await user.clear(debutInput);
+    await user.type(debutInput, "2026-03-01");
+
+    await user.click(
+      within(dialog).getByRole("button", { name: /Créer l'affectation/i }),
+    );
+
+    await waitFor(() => {
+      const postCall = fetchMock.mock.calls.find(([input, init]) => {
+        const url = typeof input === "string" ? input : input.toString();
+        return (
+          url === "/api/v1/admin/affectations/plan-poste" && init?.method === "POST"
+        );
+      });
+      expect(postCall).toBeTruthy();
+      expect(JSON.parse(String(postCall?.[1]?.body))).toEqual({
+        plan_roulement_id: 301,
+        equipe_id: 100,
+        poste_id: 51,
+        date_debut: "2026-03-01",
+        date_fin: null,
+      });
+    });
+
+    // Édition
+    await user.click(
+      screen.getByRole("button", {
+        name: "Modifier l'affectation du plan Cycle 3x8 Nouméa",
+      }),
+    );
+    const editDialog = await screen.findByRole("dialog", {
+      name: "Modifier l'affectation plan",
+    });
+    const editDebutInput = within(editDialog).getByLabelText("Date début");
+    await user.clear(editDebutInput);
+    await user.type(editDebutInput, "2026-02-15");
+    await user.click(within(editDialog).getByRole("button", { name: "Enregistrer" }));
+
+    await waitFor(() => {
+      const putCall = fetchMock.mock.calls.find(([input, init]) => {
+        const url = typeof input === "string" ? input : input.toString();
+        return (
+          url === "/api/v1/admin/affectations/plan-poste/601" && init?.method === "PUT"
+        );
+      });
+      expect(putCall).toBeTruthy();
+      expect(JSON.parse(String(putCall?.[1]?.body))).toEqual({
+        date_debut: "2026-02-15",
+        date_fin: "2026-12-31",
+      });
+    });
+
+    // Suppression
+    await user.click(
+      screen.getByRole("button", {
+        name: "Supprimer l'affectation du plan Cycle 3x8 Nouméa",
+      }),
+    );
+    const deleteDialog = await screen.findByRole("dialog", {
+      name: "Supprimer l'affectation",
+    });
+    await user.click(within(deleteDialog).getByRole("button", { name: "Supprimer" }));
+
+    await waitFor(() => {
+      const deleteCall = fetchMock.mock.calls.find(([input, init]) => {
+        const url = typeof input === "string" ? input : input.toString();
+        return (
+          url === "/api/v1/admin/affectations/plan-poste/601" &&
+          init?.method === "DELETE"
+        );
+      });
+      expect(deleteCall).toBeTruthy();
+    });
+  });
+});

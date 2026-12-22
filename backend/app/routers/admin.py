@@ -17,6 +17,7 @@ from app.models.service import Service
 from app.models.shift_type import ShiftType
 from app.models.team import Team
 from app.models.user import User
+from app.routers.admin_affectations import router as admin_affectations_router
 from app.routers.admin_agents import router as admin_agents_router
 from app.routers.admin_departements import router as admin_departements_router
 from app.routers.admin_equipes import router as admin_equipes_router
@@ -39,6 +40,7 @@ router.include_router(admin_departements_router)
 router.include_router(admin_equipes_router)
 router.include_router(admin_postes_router)
 router.include_router(admin_agents_router)
+router.include_router(admin_affectations_router)
 router.include_router(admin_types_horaire_router)
 router.include_router(admin_plans_journalier_router)
 router.include_router(admin_plans_roulement_router)

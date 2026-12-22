@@ -1286,7 +1286,16 @@ async def assign_agent_to_equipe_poste(
         user.departement_id = team.departement_id
         user.service_id = dept.service_id
 
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise AppError(
+            409,
+            "Chevauchement d'affectation détecté sur cette période",
+            "CONFLICT_OVERLAP",
+            field="date_debut",
+        ) from exc
     await db.refresh(aff)
     return CompositionAgentOut(
         affectation_id=aff.id,
@@ -1402,7 +1411,16 @@ async def update_equipe_affectation(
         user.departement_id = team.departement_id
         user.service_id = dept.service_id
 
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise AppError(
+            409,
+            "Chevauchement d'affectation détecté sur cette période",
+            "CONFLICT_OVERLAP",
+            field="date_debut",
+        ) from exc
     await db.refresh(aff)
     return CompositionAgentOut(
         affectation_id=aff.id,
@@ -1512,7 +1530,16 @@ async def assign_plan_to_equipe_poste(
         date_fin=payload.date_fin,
     )
     db.add(aff)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise AppError(
+            409,
+            "Chevauchement d'affectation détecté sur cette période",
+            "CONFLICT_OVERLAP",
+            field="date_debut",
+        ) from exc
     await db.refresh(aff)
 
     today = date.today()
@@ -1595,7 +1622,16 @@ async def update_equipe_plan_affectation(
 
     aff.date_debut = new_debut
     aff.date_fin = new_fin
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise AppError(
+            409,
+            "Chevauchement d'affectation détecté sur cette période",
+            "CONFLICT_OVERLAP",
+            field="date_debut",
+        ) from exc
     await db.refresh(aff)
 
     plan = (

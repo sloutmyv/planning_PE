@@ -359,10 +359,16 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Objectif** : Affectation agents et plans roulement à postes/équipes.
 
 **Livrables** :
-- [ ] Modèle affectation agent→poste+équipe (période)
-- [ ] Modèle affectation plan→poste+équipe (période)
-- [ ] Endpoints CRUD /admin/affectations
-- [ ] UI gestion affectations (dans interface admin)
+- [x] Modèle affectation agent→poste+équipe (période)
+- [x] Modèle affectation plan→poste+équipe (période)
+- [x] Endpoints CRUD /admin/affectations
+- [x] UI gestion affectations (dans interface admin)
+
+**Validation (2026-12-22)** :
+- Build Docker `planning-pe:dev` : OK
+- Vitest (`frontend-test`) : 8 fichiers / 25 tests passés
+- Alembic `0008_affectations_exclusions` (`btree_gist` + 3 contraintes `EXCLUDE USING gist`) : roundtrip `0001→…→0008→0007→0008` OK sur `planning_pe_test`, appliquée sur `planning_pe` (4 affectations agents et 4 affectations plans intactes)
+- Pytest (`planning_pe_test`, Redis `/1`) : 74/74 passés (5 warnings préexistants)
 
 **Critères d'acceptation** :
 - Un agent = un poste max sur période
@@ -648,7 +654,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 2 | 2.8 Roulements 24h/24, JF 2 cat & UX admin | Validé | 2026-12-21 | 2026-12-21 | 14fea15 |
 | 2 | 2.9 Simplification Équipes/Postes, anti-chevauchement & UX | Validé | 2026-12-22 | 2026-12-22 | aaaa1e4 |
 | 2 | 2.10 Mutation agent, composition 1 ligne, JF NC & libellés | Validé | 2026-12-22 | 2026-12-22 | 05385b7 |
-| 3 | 3.1 Affectations | À faire | — | — | — |
+| 3 | 3.1 Affectations | Validé | 2026-12-22 | 2026-12-22 | — |
 | 3 | 3.2 Génération | À faire | — | — | — |
 | 3 | 3.3 Régénération | À faire | — | — | — |
 | 4 | 4.1 Grille | À faire | — | — | — |

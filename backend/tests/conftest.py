@@ -6,6 +6,7 @@ import httpx
 import pytest_asyncio
 import redis.asyncio as redis
 from httpx import ASGITransport
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -27,6 +28,7 @@ async def db_session() -> AsyncGenerator[AsyncSession, None]:
     try:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.drop_all)
+            await conn.execute(text("CREATE EXTENSION IF NOT EXISTS btree_gist"))
             await conn.run_sync(Base.metadata.create_all)
 
         session_maker = async_sessionmaker(
