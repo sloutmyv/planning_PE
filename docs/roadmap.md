@@ -670,9 +670,15 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Objectif** : Export planning et listings.
 
 **Livrables** :
-- [ ] Service génération PDF (planning, transport, base-vie)
-- [ ] Endpoint GET /export/pdf
-- [ ] Templates PDF
+- [x] Service génération PDF (`backend/app/services/pdf_export.py` : ReportLab `>=4.2,<5.0`, polices Unicode `Vera`/`VeraBd` avec repli `Helvetica`, contraste auto, planning A4 paysage paginé 14j max, transport/base-vie A4 portrait, suivi heures A4 paysage avec totaux)
+- [x] Endpoint `GET /api/v1/export/pdf` (`backend/app/routers/export.py`, `type`: `planning` / `transport` / `base-vie` / `suivi`, RBAC strict `admin` / `cadre` / `manager` / `agent`, validation max 93j/366j)
+- [x] Templates PDF et intégration frontend (`frontend/src/lib/exportApi.ts`, menu `Export PDF` dans `/planning`, bouton `Exporter PDF` dans `/suivi`)
+
+**Validation (2026-12-23)** :
+- Revue de code Bloc 5.2 (`Gemini Helium Low`) : OK, 0 bloquant (4 remarques mineures non bloquantes)
+- Build Docker `planning-pe:dev` (`reportlab>=4.2,<5.0`, `tsc && vite build`) : OK
+- Vitest (`frontend-test`) : 11 fichiers / 56 tests passés (`5.20s`)
+- Pytest (`planning_pe_test`, Redis `/1`) : 144/144 passés en `74.02s` (5 warnings préexistants ; 8 nouveaux tests `test_export_pdf.py`)
 
 **Critères d'acceptation** :
 - Planning PDF : tableau agents × jours
@@ -835,7 +841,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 4 | 4.6 Découpage 12h, pauses & UX | Validé | 2026-12-23 | 2026-12-23 | 6aac1c1 |
 | 4 | 4.7 Heures repos, mode journalier, HS & Poste Vacant | Validé | 2026-12-23 | 2026-12-23 | 5656a02 |
 | 5 | 5.1 Compteurs | Validé | 2026-12-23 | 2026-12-23 | a67bc81 |
-| 5 | 5.2 Export PDF | À faire | — | — | — |
+| 5 | 5.2 Export PDF | Validé | 2026-12-23 | 2026-12-23 | 9851592 |
 | 5 | 5.3 Export JSON | À faire | — | — | — |
 | 6 | 6.1 Transport ref | À faire | — | — | — |
 | 6 | 6.2 Transport gen | À faire | — | — | — |

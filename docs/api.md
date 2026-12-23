@@ -1056,9 +1056,24 @@ Transformer RC en CP (automatique ou manuel).
 
 ### GET /export/pdf
 
-**Query params** : `type` (planning/transport/base-vie), `equipe_id`, `start_date`, `end_date`
+Exporte le planning, le listing transport, le listing base vie ou le suivi d'heures au format PDF binaire (ReportLab).
 
-**Response** : PDF binaire
+**Query params** :
+- `type` : `"planning"` (défaut) | `"transport"` | `"base-vie"` | `"suivi"`
+- `start_date` (`YYYY-MM-DD`, défaut : 1er jour du mois courant)
+- `end_date` (`YYYY-MM-DD`, défaut : dernier jour du mois courant ; max **93 jours** pour `planning`, **366 jours** pour les autres types)
+- Filtres de périmètre : `service_id`, `departement_id`, `equipe_id`, `poste_id`, `user_id`
+- `seuil_hebdo_heures` (`float`, utilisé pour `type=suivi`)
+
+**RBAC** : authentification obligatoire (`401`). Périmètre strict appliqué selon le rôle : `admin` (global), `cadre` (son service), `manager` (ses équipes), `agent` (ses propres données uniquement) ; tout filtre hors périmètre renvoie `403`.
+
+**Templates PDF** :
+- `planning` : A4 paysage, tableau agents × jours (`J`/`N`), pagination **14 jours max/page**, week-ends (`#e2e8f0`), jours fériés (`#fef3c7`), légende.
+- `transport` : A4 portrait, colonnes date, créneau, agent, équipe, poste, arrêt navette (`"Non renseigné (Phase 6)"`), heure.
+- `base-vie` : A4 portrait, colonnes date, chambre (`"Non renseignée (Phase 6)"`), agent, équipe, statut (`"Mise à blanc prévue"` / `"Présence"`).
+- `suivi` : A4 paysage, récapitulatif heures travaillées / repos / HS par agent et ligne **Totaux**.
+
+**Response** : `200 OK`, `Content-Type: application/pdf`, `Content-Disposition: attachment; filename="..."`. Erreurs `422 VALIDATION_ERROR` si `end_date < start_date` ou période dépassée.
 
 ### GET /export/excel
 
