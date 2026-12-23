@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppRoutes } from "../App";
@@ -492,14 +492,16 @@ describe("Planning PE — Grille planning basique", () => {
     });
     fireEvent.click(cellButton);
 
-    expect(await screen.findByRole("dialog", { name: "Détail du créneau" })).toBeInTheDocument();
-    expect(screen.getByText("NUIT — Nuit")).toBeInTheDocument();
-    expect(screen.getByText("Modification manuelle")).toBeInTheDocument();
-    expect(screen.getByText("Remplacement")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Fermer" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Enregistrer" })).not.toBeInTheDocument();
+    const dialog = await screen.findByRole("dialog", { name: "Détail du créneau" });
+    expect(within(dialog).getByText("NUIT — Nuit")).toBeInTheDocument();
+    expect(within(dialog).getByText("Modification manuelle")).toBeInTheDocument();
+    expect(within(dialog).getByText("Remplacement")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Fermer" })).toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: "Supprimer le créneau" }),
+      within(dialog).queryByRole("button", { name: "Enregistrer" }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole("button", { name: "Supprimer le créneau" }),
     ).not.toBeInTheDocument();
   });
 });

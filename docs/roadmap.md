@@ -503,10 +503,16 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Objectif** : Filtres période/équipe/poste/type + navigation.
 
 **Livrables** :
-- [ ] Sélecteur période (1j/1w/1m/3m)
-- [ ] Filtres département, équipe, poste, type horaire
-- [ ] Flèches navigation période
-- [ ] Bouton aujourd'hui
+- [x] Sélecteur période (`1j` / `1 sem.` / `1 mois` / `3 mois`)
+- [x] Filtres en cascade `Service` (admin ; badge lecture seule non-admin), `Département`, `Équipe`, `Poste`, `Type horaire` (`highlightTypeHoraireId`) dans une topbar réductible
+- [x] Flèches navigation période (`Précédent` / `Suivant` UTC-safe) et conservation des filtres
+- [x] Bouton `Aujourd'hui` et synchronisation URL complète (`useSearchParams`)
+
+**Validation (2026-12-23)** :
+- Build Docker `planning-pe:dev` : OK (`tsc && vite build` OK)
+- Vitest (`frontend-test`) : 10 fichiers / 40 tests passés (`4.39s`) après scoping `within(dialog)` dans `PlanningGrid.test.tsx`
+- Revue de code Bloc 4.3 (`Gemini Helium Low`) : 0 bloquant, 2 remarques mineures
+- Backend : inchangé (103/103 pytest validés en Bloc 4.2)
 
 **Critères d'acceptation** :
 - Filtres mettent à jour grille
@@ -713,8 +719,8 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 3 | 3.4 Raffinements affect. | Validé | 2026-12-23 | 2026-12-23 | ce2b9c9 |
 | 4 | 4.1 Grille | Validé | 2026-12-23 | 2026-12-23 | fee9cf6 |
 | 4 | 4.2 Modif demi-j | Validé | 2026-12-23 | 2026-12-23 | f33bdc1 |
-| 4 | 4.3 Filtres | En cours | 2026-12-23 | — | — |
-| 4 | 4.4 Indicateurs | À faire | — | — | — |
+| 4 | 4.3 Filtres | Validé | 2026-12-23 | 2026-12-23 | — |
+| 4 | 4.4 Indicateurs | En cours | 2026-12-23 | — | — |
 | 5 | 5.1 Compteurs | À faire | — | — | — |
 | 5 | 5.2 Export PDF | À faire | — | — | — |
 | 5 | 5.3 Export JSON | À faire | — | — | — |

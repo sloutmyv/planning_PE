@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { CalendarClock, Loader2, LogOut, ShieldCheck } from "lucide-react";
 import AssignmentEditModal from "../components/planning/AssignmentEditModal";
 import CalendarGrid from "../components/planning/CalendarGrid";
+import PlanningToolbar from "../components/planning/PlanningToolbar";
 import { useAuth } from "../context/AuthContext";
 import { ApiError, type UserRole } from "../lib/api";
 import {
@@ -10,10 +11,12 @@ import {
   getPlanningMeta,
   type AssignmentOut,
   type DemiJournee,
+  type GetPlanningGridParams,
   type PlanningCellAssignment,
   type PlanningGrid,
   type PlanningGridRow,
   type PlanningMeta,
+  type PlanningPeriod,
 } from "../lib/planningApi";
 
 const ROLE_LABELS: Record<UserRole, string> = {
@@ -23,22 +26,87 @@ const ROLE_LABELS: Record<UserRole, string> = {
   agent: "Exécutant",
 };
 
-function formatIsoDateFr(iso: string): string {
-  const parts = iso.split("-");
-  if (parts.length !== 3) return iso;
-  const year = Number(parts[0]);
-  const month = Number(parts[1]);
-  const day = Number(parts[2]);
-  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) {
-    return iso;
+const VALID_PERIODS: readonly PlanningPeriod[] = ["1j", "1w", "1m", "3m"];
+
+function parsePeriodParam(value: string | null): PlanningPeriod {
+  if (value && (VALID_PERIODS as readonly string[]).includes(value)) {
+    return value as PlanningPeriod;
   }
+  return "1m";
+}
+
+function parsePositiveIntParam(value: string | null): number | null {
+  if (!value) return null;
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function parseIsoDateUtc(iso: string): Date | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
   const date = new Date(Date.UTC(year, month - 1, day));
-  return new Intl.DateTimeFormat("fr-FR", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    timeZone: "UTC",
-  }).format(date);
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return date;
+}
+
+function parseDateParam(value: string | null): string | null {
+  if (!value) return null;
+  return parseIsoDateUtc(value) ? value : null;
+}
+
+function formatUtcIso(date: Date): string {
+  const year = date.getUTCFullYear();
+  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(date.getUTCDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function getTodayIsoLocal(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function addMonthsClampedUtc(date: Date, deltaMonths: number): Date {
+  const totalMonths = date.getUTCFullYear() * 12 + date.getUTCMonth() + deltaMonths;
+  const targetYear = Math.floor(totalMonths / 12);
+  const targetMonth = ((totalMonths % 12) + 12) % 12;
+  const lastDayOfTargetMonth = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+  const targetDay = Math.min(date.getUTCDate(), lastDayOfTargetMonth);
+  return new Date(Date.UTC(targetYear, targetMonth, targetDay));
+}
+
+export function shiftReferenceDate(
+  iso: string,
+  period: PlanningPeriod,
+  direction: -1 | 1,
+): string {
+  const parsed = parseIsoDateUtc(iso);
+  if (!parsed) return iso;
+
+  switch (period) {
+    case "1j":
+      parsed.setUTCDate(parsed.getUTCDate() + direction);
+      return formatUtcIso(parsed);
+    case "1w":
+      parsed.setUTCDate(parsed.getUTCDate() + 7 * direction);
+      return formatUtcIso(parsed);
+    case "1m":
+      return formatUtcIso(addMonthsClampedUtc(parsed, direction));
+    case "3m":
+      return formatUtcIso(addMonthsClampedUtc(parsed, 3 * direction));
+  }
 }
 
 interface SelectedCellState {
@@ -51,6 +119,15 @@ interface SelectedCellState {
 export default function PlanningPage() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const period = parsePeriodParam(searchParams.get("period"));
+  const dateParam = parseDateParam(searchParams.get("date"));
+  const serviceFilter = parsePositiveIntParam(searchParams.get("service_id"));
+  const departementFilter = parsePositiveIntParam(searchParams.get("departement_id"));
+  const equipeFilter = parsePositiveIntParam(searchParams.get("equipe_id"));
+  const posteFilter = parsePositiveIntParam(searchParams.get("poste_id"));
+  const typeHoraireFilter = parsePositiveIntParam(searchParams.get("type_horaire_id"));
 
   const [meta, setMeta] = useState<PlanningMeta | null>(null);
   const [grid, setGrid] = useState<PlanningGrid | null>(null);
@@ -61,15 +138,44 @@ export default function PlanningPage() {
   useEffect(() => {
     let active = true;
 
-    async function loadPlanning() {
-      setIsLoading(true);
-      setError(null);
+    async function loadMeta() {
       try {
         const metaData = await getPlanningMeta();
         if (!active) return;
         setMeta(metaData);
+      } catch (err) {
+        if (!active) return;
+        if (err instanceof ApiError) {
+          setError(err.message);
+        } else {
+          setError("Impossible de charger les métadonnées du planning.");
+        }
+      }
+    }
 
-        const gridData = await getPlanningGrid({ period: "1m" });
+    void loadMeta();
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadGrid() {
+      setIsLoading(true);
+      setError(null);
+      try {
+        const params: GetPlanningGridParams = { period };
+        if (dateParam !== null) params.date = dateParam;
+        if (serviceFilter !== null) params.service_id = serviceFilter;
+        if (departementFilter !== null) params.departement_id = departementFilter;
+        if (equipeFilter !== null) params.equipe_id = equipeFilter;
+        if (posteFilter !== null) params.poste_id = posteFilter;
+        if (typeHoraireFilter !== null) params.type_horaire_id = typeHoraireFilter;
+
+        const gridData = await getPlanningGrid(params);
         if (!active) return;
         setGrid(gridData);
       } catch (err) {
@@ -86,12 +192,89 @@ export default function PlanningPage() {
       }
     }
 
-    void loadPlanning();
+    void loadGrid();
 
     return () => {
       active = false;
     };
-  }, []);
+  }, [
+    period,
+    dateParam,
+    serviceFilter,
+    departementFilter,
+    equipeFilter,
+    posteFilter,
+    typeHoraireFilter,
+  ]);
+
+  const updateParams = (updates: Record<string, string | null>) => {
+    const next = new URLSearchParams(searchParams);
+    for (const [key, value] of Object.entries(updates)) {
+      if (value === null || value === "") {
+        next.delete(key);
+      } else {
+        next.set(key, value);
+      }
+    }
+    setSearchParams(next, { replace: false });
+  };
+
+  const handlePeriodChange = (nextPeriod: PlanningPeriod) => {
+    updateParams({ period: nextPeriod });
+  };
+
+  const handleNavigatePeriod = (direction: -1 | 1) => {
+    const baseDate = dateParam ?? grid?.reference_date ?? getTodayIsoLocal();
+    const nextDate = shiftReferenceDate(baseDate, period, direction);
+    updateParams({ period, date: nextDate });
+  };
+
+  const handleToday = () => {
+    updateParams({ period, date: null });
+  };
+
+  const handleServiceChange = (nextServiceId: number | null) => {
+    updateParams({
+      service_id: nextServiceId !== null ? String(nextServiceId) : null,
+      departement_id: null,
+      equipe_id: null,
+    });
+  };
+
+  const handleDepartementChange = (nextDepartementId: number | null) => {
+    updateParams({
+      departement_id: nextDepartementId !== null ? String(nextDepartementId) : null,
+      equipe_id: null,
+    });
+  };
+
+  const handleEquipeChange = (nextEquipeId: number | null) => {
+    updateParams({
+      equipe_id: nextEquipeId !== null ? String(nextEquipeId) : null,
+    });
+  };
+
+  const handlePosteChange = (nextPosteId: number | null) => {
+    updateParams({
+      poste_id: nextPosteId !== null ? String(nextPosteId) : null,
+    });
+  };
+
+  const handleTypeHoraireChange = (nextTypeHoraireId: number | null) => {
+    updateParams({
+      type_horaire_id: nextTypeHoraireId !== null ? String(nextTypeHoraireId) : null,
+    });
+  };
+
+  const handleResetFilters = () => {
+    updateParams({
+      service_id: null,
+      departement_id: null,
+      equipe_id: null,
+      poste_id: null,
+      type_horaire_id: null,
+    });
+  };
 
   const handleLogout = async () => {
     await logout();
@@ -231,21 +414,29 @@ export default function PlanningPage() {
       </header>
 
       <main className="flex-1 w-full px-4 sm:px-6 py-6 space-y-4">
-        {grid && !isLoading && !error && (
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-sm text-slate-600">
-              Période :{" "}
-              <span className="font-medium text-slate-900">
-                {formatIsoDateFr(grid.period_start)} → {formatIsoDateFr(grid.period_end)}
-              </span>
-            </p>
-            {grid.departement && (
-              <span className="text-xs font-medium text-slate-500">
-                Département : {grid.departement.nom}
-              </span>
-            )}
-          </div>
-        )}
+        <PlanningToolbar
+          period={period}
+          periodStart={grid?.period_start ?? null}
+          periodEnd={grid?.period_end ?? null}
+          isAdmin={user?.role === "admin"}
+          meta={meta}
+          fallbackServiceName={displayedService?.nom ?? null}
+          serviceId={serviceFilter}
+          departementId={departementFilter}
+          equipeId={equipeFilter}
+          posteId={posteFilter}
+          typeHoraireId={typeHoraireFilter}
+          onPeriodChange={handlePeriodChange}
+          onPrev={() => handleNavigatePeriod(-1)}
+          onNext={() => handleNavigatePeriod(1)}
+          onToday={handleToday}
+          onServiceChange={handleServiceChange}
+          onDepartementChange={handleDepartementChange}
+          onEquipeChange={handleEquipeChange}
+          onPosteChange={handlePosteChange}
+          onTypeHoraireChange={handleTypeHoraireChange}
+          onResetFilters={handleResetFilters}
+        />
 
         {isLoading && (
           <div
@@ -268,7 +459,11 @@ export default function PlanningPage() {
         )}
 
         {!isLoading && !error && grid && (
-          <CalendarGrid grid={grid} onCellClick={handleCellClick} />
+          <CalendarGrid
+            grid={grid}
+            onCellClick={handleCellClick}
+            highlightTypeHoraireId={typeHoraireFilter}
+          />
         )}
       </main>
 
