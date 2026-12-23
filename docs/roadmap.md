@@ -614,14 +614,22 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Objectif** : Intégrer les 7 remarques utilisateur sur le temps de travail effectif, la saisie des créneaux, le rendu multi-jours et la gestion des postes vacants.
 
 **Livrables** :
-- [ ] Indicateur « Heures de repos » (`ShiftType.est_heure_repos`, case à cocher + colonne dans Types horaire) appliqué par migration aux 12 codes (`CP`, `JF`, `RC`, `AI`, `M`, `AS`, `AD`, `NS`, `CPP`, `CS`, `G`, `PV`) et alias seed par défaut
-- [ ] Exclusion des créneaux `est_heure_repos` du temps de travail effectif (base du calcul des heures supplémentaires) et affichage du temps de travail effectif au survol dans la grille
-- [ ] Suppression du champ `temps_pause` sur `PlanRoulement` (et de la colonne `Pause` dans l'UI Admin Plans roulement), les pauses étant portées par les roulements journaliers
-- [ ] `GET /api/v1/planning/meta` enrichi : `plans_journalier` (`PlanningMetaPlanJournalierOut`), `est_heure_repos` sur `shift_types`, exclusion de `POSTE_VACANT` de `meta.agents`
-- [ ] Bascule **Roulement journalier** (pré-rempli, `plan_journalier_id`, sans rond jaune) / **Sur mesure** (rond jaune) dans les modales `Créer/Modifier un créneau` et `Ajouter un créneau`
-- [ ] Règle additive `HS` sur une demi-journée (ne rogne pas les créneaux non-`HS`, ex. `JTC` 10h + `HS` 2h = 12h)
-- [ ] Créneaux sur mesure multi-jours groupés (`custom_group_id`, `apply_to_group`, `delete_group`) affichés en rectangle unique fusionné sur la période
-- [ ] Agent spécial **`POSTE_VACANT`** (`User.is_vacant_placeholder`, `AffectationAgentPoste.allow_multi_poste`, contrainte GiST partielle, remplacement automatique des roulements générés en `PV`, lignes séparées par `(equipe_id, poste_id)` avec `is_vacant_placeholder`, login refusé en `401`, suppression/mutation refusées, affiché en tête des sélecteurs avec badge)
+- [x] Indicateur « Heures de repos » (`ShiftType.est_heure_repos`, case à cocher + colonne dans Types horaire) appliqué par migration aux 12 codes (`CP`, `JF`, `RC`, `AI`, `M`, `AS`, `AD`, `NS`, `CPP`, `CS`, `G`, `PV`) et alias seed par défaut
+- [x] Exclusion des créneaux `est_heure_repos` du temps de travail effectif (base du calcul des heures supplémentaires) et affichage du temps de travail effectif au survol dans la grille
+- [x] Suppression du champ `temps_pause` sur `PlanRoulement` (et de la colonne `Pause` dans l'UI Admin Plans roulement), les pauses étant portées par les roulements journaliers
+- [x] `GET /api/v1/planning/meta` enrichi : `plans_journalier` (`PlanningMetaPlanJournalierOut`), `est_heure_repos` sur `shift_types`, exclusion de `POSTE_VACANT` de `meta.agents`
+- [x] Bascule **Roulement journalier** (pré-rempli, `plan_journalier_id`, sans rond jaune) / **Sur mesure** (rond jaune) dans les modales `Créer/Modifier un créneau` et `Ajouter un créneau`
+- [x] Règle additive `HS` sur une demi-journée (ne rogne pas les créneaux non-`HS`, ex. `JTC` 10h + `HS` 2h = 12h)
+- [x] Créneaux sur mesure multi-jours groupés (`custom_group_id`, `apply_to_group`, `delete_group`) affichés en rectangle unique fusionné sur la période
+- [x] Agent spécial **`POSTE_VACANT`** (`User.is_vacant_placeholder`, `AffectationAgentPoste.allow_multi_poste`, contrainte GiST partielle, remplacement automatique des roulements générés en `PV`, lignes séparées par `(equipe_id, poste_id)` avec `is_vacant_placeholder`, login refusé en `401`, suppression/mutation refusées, affiché en tête des sélecteurs avec badge)
+
+**Validation (2026-12-23)** :
+- Revue de code Bloc 4.7 (`Gemini Helium Low`) : 0 bloquant
+- Build Docker `planning-pe:dev` (`tsc && vite build`) : OK (`7.3s`)
+- Vitest (`frontend-test`) : 10 fichiers / 49 tests passés (`4.56s`)
+- Alembic `0012_bloc47_repos_vacant_groups` : roundtrip `0001→…→0012→0011→0012` OK sur `planning_pe_test`, appliquée sur `planning_pe` (`0012_bloc47_repos_vacant_groups (head)`)
+- Pytest (`planning_pe_test`, Redis `/1`) : 128/128 passés en `60.04s` (5 warnings préexistants)
+- Contrôles live non destructifs (`:8080`, `planning_pe`) : health OK (`db: connected`, `redis: connected`), `/planning` 200, données live intactes (`183` `assignments`, `2` `plans_roulement_journalier`, `1` `plans_roulement` sans `temps_pause`, `2` `services`, `63` `users` dont `POSTE_VACANT` id=63 bloqué `401`), 12 codes `est_heure_repos=true` (`AD, AI, AS, CP, CPP, CS, G, JF, M, NS, PV, RC`), `meta.plans_journalier` (`PE01`/`PE02`, `600 min` travail / `120 min` pause), `vacant_in_meta_agents: false`, `departement?period=1m&include_deviations=false` (4 lignes, `deviations: []`)
 
 **Critères d'acceptation** :
 - Les 12 codes de repos sont cochés « Heures de repos » après migration et exclus du temps de travail effectif affiché au survol et servant de base aux HS
@@ -819,7 +827,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 4 | 4.4 Indicateurs | Validé | 2026-12-23 | 2026-12-23 | 64ca17b |
 | 4 | 4.5 Raffinements planning | Validé | 2026-12-23 | 2026-12-23 | da9c41e |
 | 4 | 4.6 Découpage 12h, pauses & UX | Validé | 2026-12-23 | 2026-12-23 | 6aac1c1 |
-| 4 | 4.7 Heures repos, mode journalier, HS & Poste Vacant | En cours | 2026-12-23 | — | — |
+| 4 | 4.7 Heures repos, mode journalier, HS & Poste Vacant | Validé | 2026-12-23 | 2026-12-23 | 5656a02 |
 | 5 | 5.1 Compteurs | À faire | — | — | — |
 | 5 | 5.2 Export PDF | À faire | — | — | — |
 | 5 | 5.3 Export JSON | À faire | — | — | — |
