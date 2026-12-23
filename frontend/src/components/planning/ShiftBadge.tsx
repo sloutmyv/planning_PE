@@ -4,7 +4,6 @@ import {
   canCodeFitInWidth,
   computeAssignmentEffectiveDetails,
   formatDurationHours,
-  formatEffectiveMinutesSummary,
 } from "./slotGeometry";
 
 const FALLBACK_COLOR = "#64748b";
@@ -57,7 +56,6 @@ export interface ShiftBadgeProps {
   dimmed?: boolean;
   widthPercent?: number;
   cellEffectiveMinutes?: number;
-  cellOvertimeMinutes?: number;
   overrideTooltip?: string;
   showYellowDot?: boolean;
   effectivePx?: number;
@@ -69,7 +67,6 @@ export default function ShiftBadge({
   dimmed = false,
   widthPercent = 100,
   cellEffectiveMinutes,
-  cellOvertimeMinutes,
   overrideTooltip,
   showYellowDot,
   effectivePx,
@@ -128,7 +125,7 @@ export default function ShiftBadge({
       }
 
       if (cellEffectiveMinutes !== undefined) {
-        tooltip += ` | Travail effectif ${assignment.demi_journee} : ${formatEffectiveMinutesSummary(cellEffectiveMinutes, cellOvertimeMinutes ?? 0)}`;
+        tooltip += ` | Travail effectif ${assignment.demi_journee} : ${formatDurationHours(cellEffectiveMinutes)}`;
       }
     }
   }

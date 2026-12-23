@@ -13,7 +13,6 @@ import {
   computeGroupDateTimeRange,
   computeHalfDayGeometry,
   formatDurationHours,
-  formatEffectiveMinutesSummary,
 } from "./slotGeometry";
 
 const STICKY_WIDTH = 362; // 26 (Département) + 96 (Équipe) + 105 (Poste) + 135 (Agent)
@@ -139,7 +138,6 @@ interface HoveredTooltipState {
   merged?: MergedSpanInfo;
   distinctDays?: DayDescriptor[];
   otherAssignments?: { assignment: PlanningCellAssignment; localIdx: number }[];
-  groupShowYellowDot?: boolean;
 }
 
 function getRowKey(row: PlanningGridRow): string {
@@ -639,7 +637,6 @@ export default function CalendarGrid({
                         merged,
                         distinctDays,
                         otherAssignments,
-                        groupShowYellowDot,
                       });
                     }}
                     onMouseMove={(event) => {
@@ -661,7 +658,6 @@ export default function CalendarGrid({
                           merged,
                           distinctDays,
                           otherAssignments,
-                          groupShowYellowDot,
                         };
                       });
                     }}
@@ -766,9 +762,21 @@ export default function CalendarGrid({
                                 width: `${oWidth}%`,
                                 minWidth: "4px",
                               }}
-                              onClick={() =>
-                                handleCellClick(row, other.date, other.demi_journee, other, oCellList)
-                              }
+                              onClick={() => {
+                                const peerGroup = other.custom_group_id
+                                  ? row.assignments.filter(
+                                      (a) => a.custom_group_id === other.custom_group_id,
+                                    )
+                                  : [];
+                                handleCellClick(
+                                  row,
+                                  other.date,
+                                  other.demi_journee,
+                                  other,
+                                  oCellList,
+                                  peerGroup.length >= 2 ? peerGroup : undefined,
+                                );
+                              }}
                               className={`absolute inset-y-0 ${oZClass} px-[0.5px] rounded focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-inset`}
                             >
                               <ShiftBadge
@@ -814,10 +822,6 @@ export default function CalendarGrid({
               const { day, slot } = visibleSlots[vsIdx];
               const isHoliday = holidaysByIso.has(day.iso);
               const cellAssignments = cellMap?.get(`${day.iso}|${slot.value}`) ?? [];
-              const cellSummary =
-                cellAssignments.length > 0
-                  ? computeCellEffectiveWorkSummary(cellAssignments)
-                  : null;
               const cellKey = `${rowKey}|${day.iso}|${slot.value}`;
 
               const cellTone = isHoliday
@@ -897,7 +901,6 @@ export default function CalendarGrid({
                           assignment.type_horaire_code.toUpperCase() === "HS"
                             ? "z-[15]"
                             : "z-10";
-                        const showCellTotals = cellAssignments.length > 1 && cellSummary !== null;
 
                         if (onCellClick) {
                           return (
@@ -910,27 +913,27 @@ export default function CalendarGrid({
                                 width: `${widthPercent}%`,
                                 minWidth: "4px",
                               }}
-                              onClick={() =>
+                              onClick={() => {
+                                const peerGroup = assignment.custom_group_id
+                                  ? row.assignments.filter(
+                                      (a) => a.custom_group_id === assignment.custom_group_id,
+                                    )
+                                  : [];
                                 handleCellClick(
                                   row,
                                   day.iso,
                                   slot.value,
                                   assignment,
                                   cellAssignments,
-                                )
-                              }
+                                  peerGroup.length >= 2 ? peerGroup : undefined,
+                                );
+                              }}
                               className={`absolute inset-y-0 ${zClass} px-[0.5px] rounded focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-inset`}
                             >
                               <ShiftBadge
                                 assignment={assignment}
                                 dimmed={isDimmed}
                                 widthPercent={widthPercent}
-                                cellEffectiveMinutes={
-                                  showCellTotals ? cellSummary.totalEffectiveMinutes : undefined
-                                }
-                                cellOvertimeMinutes={
-                                  showCellTotals ? cellSummary.overtimeMinutes : undefined
-                                }
                                 disableNativeTitle
                               />
                             </button>
@@ -952,12 +955,6 @@ export default function CalendarGrid({
                               assignment={assignment}
                               dimmed={isDimmed}
                               widthPercent={widthPercent}
-                              cellEffectiveMinutes={
-                                showCellTotals ? cellSummary.totalEffectiveMinutes : undefined
-                              }
-                              cellOvertimeMinutes={
-                                showCellTotals ? cellSummary.overtimeMinutes : undefined
-                              }
                               disableNativeTitle
                             />
                           </div>
@@ -1064,22 +1061,16 @@ export default function CalendarGrid({
                 }}
                 className="fixed pointer-events-none z-50 max-w-[310px] rounded-lg bg-slate-900/95 px-3 py-2 text-[11px] leading-snug text-slate-100 shadow-lg ring-1 ring-white/10"
               >
-                {hovered.kind === "cell" && hovered.day && hovered.slot && (() => {
+                {hovered.kind === "cell" && hovered.day && (() => {
                   const cellAssignments = hovered.cellAssignments ?? [];
                   const dayAssignments = dayMap?.get(hovered.day.iso) ?? [];
-                  const cellSummary = computeCellEffectiveWorkSummary(cellAssignments);
                   const daySummary = computeCellEffectiveWorkSummary(dayAssignments);
                   const holidayNames = holidaysByIso.get(hovered.day.iso);
-                  const showHalfDaySubtotal =
-                    cellAssignments.length > 0 &&
-                    (cellAssignments.length > 1 ||
-                      daySummary.totalEffectiveMinutes !== cellSummary.totalEffectiveMinutes ||
-                      daySummary.overtimeMinutes !== cellSummary.overtimeMinutes);
 
                   return (
                     <div className="space-y-1">
                       <div className="font-semibold text-white">
-                        {hovered.day.weekdayShort} {hovered.day.displayDate} · {hovered.slot.value}
+                        {hovered.day.weekdayShort} {hovered.day.displayDate}
                       </div>
                       {holidayNames && holidayNames.length > 0 && (
                         <div className="text-[10px] font-medium text-amber-300">
@@ -1087,9 +1078,7 @@ export default function CalendarGrid({
                         </div>
                       )}
                       {cellAssignments.length === 0 ? (
-                        <div className="italic text-slate-400">
-                          Aucun créneau sur cette demi-journée
-                        </div>
+                        <div className="italic text-slate-400">Aucun créneau</div>
                       ) : (
                         <ul className="space-y-0.5">
                           {cellAssignments.map((a) => {
@@ -1110,32 +1099,15 @@ export default function CalendarGrid({
                                     {details.timeRange}
                                   </span>
                                   <span className="text-slate-300"> · {valueText}</span>
-                                  {details.isCustom && (
-                                    <span className="ml-1 inline-flex items-center rounded bg-amber-400/20 px-1 py-0.5 text-[9px] font-medium text-amber-300">
-                                      Sur mesure
-                                    </span>
-                                  )}
                                 </div>
                               </li>
                             );
                           })}
                         </ul>
                       )}
-                      {showHalfDaySubtotal && (
-                        <div className="border-t border-white/10 pt-1 text-slate-200">
-                          Demi-journée {hovered.slot.value} :{" "}
-                          {formatEffectiveMinutesSummary(
-                            cellSummary.totalEffectiveMinutes,
-                            cellSummary.overtimeMinutes,
-                          )}
-                        </div>
-                      )}
                       <div className="border-t border-white/15 pt-1 font-semibold text-white">
                         Travail effectif 24h :{" "}
-                        {formatEffectiveMinutesSummary(
-                          daySummary.totalEffectiveMinutes,
-                          daySummary.overtimeMinutes,
-                        )}
+                        {formatDurationHours(daySummary.totalEffectiveMinutes)}
                       </div>
                     </div>
                   );
@@ -1162,17 +1134,10 @@ export default function CalendarGrid({
 
                   return (
                     <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-1 font-semibold text-white">
-                        <span>
-                          {first.type_horaire_code} — {first.type_horaire_nom} (
-                          {formatShortDateDdMm(groupRange.dateDebut)} {groupRange.heureDebut} →{" "}
-                          {formatShortDateDdMm(groupRange.dateFin)} {groupRange.heureFin})
-                        </span>
-                        {hovered.groupShowYellowDot && (
-                          <span className="inline-flex items-center rounded bg-amber-400/20 px-1 py-0.5 text-[9px] font-medium text-amber-300">
-                            Sur mesure
-                          </span>
-                        )}
+                      <div className="font-semibold text-white">
+                        {first.type_horaire_code} — {first.type_horaire_nom} (
+                        {formatShortDateDdMm(groupRange.dateDebut)} {groupRange.heureDebut} →{" "}
+                        {formatShortDateDdMm(groupRange.dateFin)} {groupRange.heureFin})
                       </div>
                       <div className="text-slate-200">
                         {isRestGroup
@@ -1199,11 +1164,6 @@ export default function CalendarGrid({
                                     {details.timeRange}
                                   </span>
                                   <span className="text-slate-300"> · {valueText}</span>
-                                  {details.isCustom && (
-                                    <span className="ml-1 inline-flex items-center rounded bg-amber-400/20 px-1 py-0.5 text-[9px] font-medium text-amber-300">
-                                      Sur mesure
-                                    </span>
-                                  )}
                                 </div>
                               </li>
                             );
@@ -1213,19 +1173,13 @@ export default function CalendarGrid({
                       {distinctDays.length <= 1 ? (
                         <div className="border-t border-white/15 pt-1 font-semibold text-white">
                           Travail effectif 24h :{" "}
-                          {formatEffectiveMinutesSummary(
-                            activeDaySummary.totalEffectiveMinutes,
-                            activeDaySummary.overtimeMinutes,
-                          )}
+                          {formatDurationHours(activeDaySummary.totalEffectiveMinutes)}
                         </div>
                       ) : (
                         <div className="space-y-0.5 border-t border-white/15 pt-1">
                           <div className="font-semibold text-white">
                             Travail effectif 24h ({formatShortDateDdMm(hovered.activeDayIso)}) :{" "}
-                            {formatEffectiveMinutesSummary(
-                              activeDaySummary.totalEffectiveMinutes,
-                              activeDaySummary.overtimeMinutes,
-                            )}
+                            {formatDurationHours(activeDaySummary.totalEffectiveMinutes)}
                           </div>
                           <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] text-slate-300">
                             {shownDays.map((d) => {
@@ -1240,10 +1194,7 @@ export default function CalendarGrid({
                                   }
                                 >
                                   {formatShortDateDdMm(d.iso)} :{" "}
-                                  {formatEffectiveMinutesSummary(
-                                    dSummary.totalEffectiveMinutes,
-                                    dSummary.overtimeMinutes,
-                                  )}
+                                  {formatDurationHours(dSummary.totalEffectiveMinutes)}
                                 </span>
                               );
                             })}

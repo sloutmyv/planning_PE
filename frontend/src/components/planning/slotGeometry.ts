@@ -148,17 +148,6 @@ export function computeAssignmentEffectiveDetails(
   };
 }
 
-export function formatEffectiveMinutesSummary(
-  totalEffectiveMinutes: number,
-  overtimeMinutes: number,
-): string {
-  const base = formatDurationHours(totalEffectiveMinutes);
-  if (overtimeMinutes > 0) {
-    return `${base} (dont ${formatDurationHours(overtimeMinutes)} HS)`;
-  }
-  return base;
-}
-
 export function computeCellEffectiveWorkSummary(
   assignments: PlanningCellAssignment[],
 ): CellEffectiveWorkSummary {

@@ -2,7 +2,9 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { CalendarClock, ChevronLeft, ChevronRight, Loader2, LogOut, ShieldCheck } from "lucide-react";
 import AddSlotModal from "../components/planning/AddSlotModal";
-import AssignmentEditModal from "../components/planning/AssignmentEditModal";
+import AssignmentEditModal, {
+  type AssignmentSavedContext,
+} from "../components/planning/AssignmentEditModal";
 import CalendarGrid from "../components/planning/CalendarGrid";
 import PlanningToolbar from "../components/planning/PlanningToolbar";
 import { useAuth } from "../context/AuthContext";
@@ -314,7 +316,7 @@ export default function PlanningPage() {
   const handleCellSaved = (
     targetRow: PlanningGridRow,
     saved: AssignmentOut,
-    originalAssignmentId?: number,
+    context?: AssignmentSavedContext,
   ) => {
     const savedCell: PlanningCellAssignment = {
       id: saved.id,
@@ -344,6 +346,12 @@ export default function PlanningPage() {
     );
     if (selectedCell) {
       touchedCells.add(`${selectedCell.date}|${selectedCell.demiJournee}`);
+      for (const groupItem of selectedCell.groupAssignments ?? []) {
+        touchedCells.add(`${groupItem.date}|${groupItem.demi_journee}`);
+      }
+    }
+    for (const origCell of context?.originalCells ?? []) {
+      touchedCells.add(`${origCell.date}|${origCell.demi_journee}`);
     }
 
     setGrid((prev) => {
@@ -355,21 +363,36 @@ export default function PlanningPage() {
             return row;
           }
 
-          let nextAssignments = row.assignments;
-          if (originalAssignmentId !== undefined) {
-            nextAssignments = nextAssignments.filter(
-              (item) => item.id !== originalAssignmentId,
-            );
-          }
-
-          nextAssignments = nextAssignments.filter(
-            (item) => !touchedCells.has(`${item.date}|${item.demi_journee}`),
-          );
+          let nextAssignments = row.assignments.filter((item) => {
+            if (
+              context?.originalAssignmentId !== undefined &&
+              item.id === context.originalAssignmentId
+            ) {
+              return false;
+            }
+            if (
+              context?.originalGroupId &&
+              item.custom_group_id === context.originalGroupId
+            ) {
+              return false;
+            }
+            if (touchedCells.has(`${item.date}|${item.demi_journee}`)) {
+              return false;
+            }
+            return true;
+          });
 
           const inPeriod = items.filter(
             (item) => prev.period_start <= item.date && item.date <= prev.period_end,
           );
-          nextAssignments = [...nextAssignments, ...inPeriod];
+          const mergedById = new Map<number, PlanningCellAssignment>();
+          for (const existing of nextAssignments) {
+            mergedById.set(existing.id, existing);
+          }
+          for (const updated of inPeriod) {
+            mergedById.set(updated.id, updated);
+          }
+          nextAssignments = Array.from(mergedById.values());
 
           nextAssignments.sort((a, b) => {
             const byDate = a.date.localeCompare(b.date);

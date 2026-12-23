@@ -22,6 +22,12 @@ import {
 
 type SlotMode = "plan" | "custom";
 
+export interface AssignmentSavedContext {
+  originalAssignmentId?: number;
+  originalGroupId?: string | null;
+  originalCells?: { date: string; demi_journee: DemiJournee }[];
+}
+
 export interface AssignmentEditModalProps {
   isOpen: boolean;
   row: PlanningGridRow | null;
@@ -34,7 +40,11 @@ export interface AssignmentEditModalProps {
   plansJournalier?: PlanningMetaPlanJournalier[];
   serviceId?: number | null;
   onClose: () => void;
-  onSaved: (row: PlanningGridRow, saved: AssignmentOut, originalAssignmentId?: number) => void;
+  onSaved: (
+    row: PlanningGridRow,
+    saved: AssignmentOut,
+    context?: AssignmentSavedContext,
+  ) => void;
   onDeleted: (
     row: PlanningGridRow,
     date: string,
@@ -265,7 +275,24 @@ export default function AssignmentEditModal({
             check_conflicts: false,
           });
         }
-        onSaved(row, saved, assignment?.id);
+        const savedContext: AssignmentSavedContext | undefined = assignment
+          ? {
+              originalAssignmentId: assignment.id,
+              originalGroupId: isGroupedEdit
+                ? (assignment.custom_group_id ?? null)
+                : null,
+              originalCells: [
+                { date, demi_journee: demiJournee },
+                ...(isGroupedEdit
+                  ? groupAssignments.map((g) => ({
+                      date: g.date,
+                      demi_journee: g.demi_journee,
+                    }))
+                  : []),
+              ],
+            }
+          : undefined;
+        onSaved(row, saved, savedContext);
         onClose();
       } catch (err) {
         if (err instanceof ApiError) {
@@ -327,7 +354,24 @@ export default function AssignmentEditModal({
         });
       }
 
-      onSaved(row, saved, assignment?.id);
+      const savedContext: AssignmentSavedContext | undefined = assignment
+        ? {
+            originalAssignmentId: assignment.id,
+            originalGroupId: isGroupedEdit
+              ? (assignment.custom_group_id ?? null)
+              : null,
+            originalCells: [
+              { date, demi_journee: demiJournee },
+              ...(isGroupedEdit
+                ? groupAssignments.map((g) => ({
+                    date: g.date,
+                    demi_journee: g.demi_journee,
+                  }))
+                : []),
+            ],
+          }
+        : undefined;
+      onSaved(row, saved, savedContext);
       onClose();
     } catch (err) {
       if (err instanceof ApiError) {

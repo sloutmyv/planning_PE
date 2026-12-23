@@ -639,27 +639,35 @@ describe("Planning PE — Grille planning basique", () => {
     expect(nuitBadge?.textContent).toBe("");
     expect(nuitBadge).not.toHaveAttribute("title");
 
-    // Survol case NUIT -> détail créneau + sous-total 19-07 + cumul 24h (11h30 + 2h = 13h30)
+    // Survol case NUIT -> détail créneau + cumul 24h (11h30 + 2h = 13h30), sans demi-journée ni tag Sur mesure
     const nuitCell = nuitShortButton.closest("td");
     expect(nuitCell).not.toBeNull();
     expect(nuitCell).not.toHaveAttribute("title");
     fireEvent.mouseEnter(nuitCell!);
     const nuitTooltip = screen.getByRole("tooltip");
+    expect(nuitTooltip.textContent).toContain("Mar 01/12/2026");
     expect(nuitTooltip.textContent).toContain("NUIT — Nuit Courte (19:00–21:00)");
     expect(nuitTooltip.textContent).toContain("2h");
-    expect(nuitTooltip.textContent).toContain("Demi-journée 19-07 : 2h");
     expect(nuitTooltip.textContent).toContain("Travail effectif 24h : 13h30");
+    expect(nuitTooltip.textContent).not.toContain("Demi-journée");
+    expect(nuitTooltip.textContent).not.toContain("07-19");
+    expect(nuitTooltip.textContent).not.toContain("19-07");
+    expect(nuitTooltip.textContent).not.toContain("Sur mesure");
     expect(nuitTooltip.textContent).not.toMatch(/planifi/i);
 
-    // Survol case JT -> détail pause + sous-total 07-19 + cumul 24h (13h30)
+    // Survol case JT -> détail pause + cumul 24h (13h30), sans demi-journée ni tag Sur mesure
     const jtCell = jtButton.closest("td");
     expect(jtCell).not.toBeNull();
     fireEvent.mouseEnter(jtCell!);
     const jtTooltip = screen.getByRole("tooltip");
+    expect(jtTooltip.textContent).toContain("Mar 01/12/2026");
     expect(jtTooltip.textContent).toContain("JT — Jour Terrain (07:00–12:00)");
     expect(jtTooltip.textContent).toContain("4h30 (pause 0h30)");
-    expect(jtTooltip.textContent).toContain("Demi-journée 07-19 : 11h30");
     expect(jtTooltip.textContent).toContain("Travail effectif 24h : 13h30");
+    expect(jtTooltip.textContent).not.toContain("Demi-journée");
+    expect(jtTooltip.textContent).not.toContain("07-19");
+    expect(jtTooltip.textContent).not.toContain("19-07");
+    expect(jtTooltip.textContent).not.toContain("Sur mesure");
     expect(jtTooltip.textContent).not.toMatch(/planifi/i);
     fireEvent.mouseLeave(jtCell!);
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
@@ -1158,10 +1166,12 @@ describe("Planning PE — Grille planning basique", () => {
     expect(jtcCell).not.toHaveAttribute("title");
     fireEvent.mouseEnter(jtcCell!);
     const jtcTooltip = screen.getByRole("tooltip");
-    expect(jtcTooltip.textContent).toContain("Demi-journée 07-19 : 12h (dont 2h HS)");
-    expect(jtcTooltip.textContent).toContain("Travail effectif 24h : 12h (dont 2h HS)");
+    expect(jtcTooltip.textContent).toContain("Travail effectif 24h : 12h");
+    expect(jtcTooltip.textContent).not.toContain("Demi-journée");
+    expect(jtcTooltip.textContent).not.toContain("dont");
+    expect(jtcTooltip.textContent).not.toContain("Sur mesure");
 
-    // Survol de la case vide 19-07 du 01/12/2026 -> affiche quand même le total 24h
+    // Survol de la case vide 19-07 du 01/12/2026 -> affiche quand même le total 24h sans demi-journée ni HS
     const emptyNightBtn = screen.getByRole("button", {
       name: "Jean Dupont - 01/12/2026 - 19-07 - Vide",
     });
@@ -1169,8 +1179,10 @@ describe("Planning PE — Grille planning basique", () => {
     expect(emptyNightCell).not.toBeNull();
     fireEvent.mouseEnter(emptyNightCell!);
     const emptyTooltip = screen.getByRole("tooltip");
-    expect(emptyTooltip.textContent).toContain("Aucun créneau sur cette demi-journée");
-    expect(emptyTooltip.textContent).toContain("Travail effectif 24h : 12h (dont 2h HS)");
+    expect(emptyTooltip.textContent).toContain("Aucun créneau");
+    expect(emptyTooltip.textContent).not.toContain("demi-journée");
+    expect(emptyTooltip.textContent).toContain("Travail effectif 24h : 12h");
+    expect(emptyTooltip.textContent).not.toContain("dont");
 
     const cpButton = screen.getByRole("button", {
       name: "Jean Dupont - 02/12/2026 - 07-19 - CP",
@@ -1290,7 +1302,162 @@ describe("Planning PE — Grille planning basique", () => {
     const mergedTooltip = screen.getByRole("tooltip");
     expect(mergedTooltip.textContent).toContain("Travail effectif période : 22h (pause 2h)");
     expect(mergedTooltip.textContent).toContain("Travail effectif 24h : 22h");
+    expect(mergedTooltip.textContent).not.toContain("Sur mesure");
     fireEvent.mouseLeave(mergedTd!);
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  });
+
+  it("supprime la tranche fantôme sur le 2e jour après raccourcissement d'un créneau HS groupé multi-jours", async () => {
+    const adminUser = makeUser({ role: "admin" });
+    const tokenPayload: TokenResponse = {
+      access_token: "token-admin",
+      token_type: "bearer",
+      expires_in: 900,
+      user: adminUser,
+    };
+
+    const meta = makeMeta();
+    meta.shift_types = [
+      {
+        id: 2,
+        code: "HS",
+        nom: "Heures supplémentaires",
+        couleur: "#f97316",
+        utilisable_dans_roulement: false,
+      },
+    ];
+
+    const grid = makeGrid({
+      period_start: "2026-12-21",
+      period_end: "2026-12-22",
+      reference_date: "2026-12-21",
+      rows: [
+        {
+          ...makeGrid().rows[0],
+          assignments: [
+            {
+              id: 194,
+              date: "2026-12-21",
+              demi_journee: "19-07",
+              type_horaire_id: 2,
+              type_horaire_code: "HS",
+              type_horaire_nom: "Heures supplémentaires",
+              type_horaire_couleur: "#f97316",
+              heure_debut: "19:00",
+              heure_fin: "07:00",
+              duree_travail_minutes: 720,
+              duree_pause_minutes: 0,
+              custom_group_id: "grp-hs-2d",
+              plan_journalier_id: null,
+              statut: "planifie",
+              is_manual: true,
+              override_reason: null,
+              poste_id: 1,
+              equipe_id: 1,
+            },
+            {
+              id: 195,
+              date: "2026-12-22",
+              demi_journee: "07-19",
+              type_horaire_id: 2,
+              type_horaire_code: "HS",
+              type_horaire_nom: "Heures supplémentaires",
+              type_horaire_couleur: "#f97316",
+              heure_debut: "07:00",
+              heure_fin: "12:00",
+              duree_travail_minutes: 300,
+              duree_pause_minutes: 0,
+              custom_group_id: "grp-hs-2d",
+              plan_journalier_id: null,
+              statut: "planifie",
+              is_manual: true,
+              override_reason: null,
+              poste_id: 1,
+              equipe_id: 1,
+            },
+          ],
+        },
+      ],
+    });
+
+    const hs194Updated = {
+      id: 194,
+      user_id: 1,
+      user_matricule: "E1001",
+      user_nom: "Dupont",
+      user_prenom: "Jean",
+      date: "2026-12-21",
+      demi_journee: "19-07" as const,
+      type_horaire_id: 2,
+      type_horaire_code: "HS",
+      type_horaire_nom: "Heures supplémentaires",
+      type_horaire_couleur: "#f97316",
+      heure_debut: "19:00",
+      heure_fin: "22:00",
+      duree_travail_minutes: 180,
+      duree_pause_minutes: 0,
+      custom_group_id: null,
+      plan_journalier_id: null,
+      statut: "planifie" as const,
+      is_manual: true,
+      override_reason: null,
+      poste_id: 1,
+      equipe_id: 1,
+      created_at: "2026-12-21T00:00:00Z",
+      updated_at: "2026-12-21T00:00:00Z",
+    };
+
+    const putPayloads: Record<string, unknown>[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url.endsWith("/api/v1/auth/refresh")) return jsonResponse(tokenPayload, 200);
+      if (url.endsWith("/api/v1/planning/meta")) return jsonResponse(meta, 200);
+      if (url.includes("/api/v1/planning/departement")) return jsonResponse(grid, 200);
+      if (url.endsWith("/api/v1/assignments/194") && method === "PUT") {
+        putPayloads.push(init?.body ? JSON.parse(String(init.body)) : {});
+        return jsonResponse(
+          {
+            ...hs194Updated,
+            cell_assignments: [hs194Updated],
+            affected_assignments: [hs194Updated],
+          },
+          200,
+        );
+      }
+      return jsonResponse({ detail: `Unexpected URL: ${method} ${url}` }, 500);
+    });
+
+    renderPlanning();
+
+    const mergedButton = await screen.findByRole("button", {
+      name: "Jean Dupont - 21/12/2026 - 19-07 - HS (2 demi-journées)",
+    });
+    expect(document.querySelector('td[data-merged-span="2"]')).not.toBeNull();
+
+    fireEvent.click(mergedButton);
+    const dialog = await screen.findByRole("dialog");
+    const dateFinInput = within(dialog).getByLabelText("Date fin");
+    const heureFinInput = within(dialog).getByLabelText("Heure fin");
+    fireEvent.change(dateFinInput, { target: { value: "2026-12-21" } });
+    fireEvent.change(heureFinInput, { target: { value: "22:00" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Enregistrer" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    expect(putPayloads).toHaveLength(1);
+    expect(putPayloads[0].apply_to_group).toBe(true);
+    expect(document.querySelector("td[data-merged-span]")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Jean Dupont - 21/12/2026 - 19-07 - HS" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Jean Dupont - 22/12/2026 - 07-19 - Vide" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /22\/12\/2026 - 07-19 - HS/ }),
+    ).not.toBeInTheDocument();
   });
 });
