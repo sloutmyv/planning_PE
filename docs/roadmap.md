@@ -609,6 +609,30 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 
 ---
 
+### Bloc 4.7 — Heures de repos, roulements pré-remplis, HS additif, créneaux fusionnés & Poste Vacant
+
+**Objectif** : Intégrer les 7 remarques utilisateur sur le temps de travail effectif, la saisie des créneaux, le rendu multi-jours et la gestion des postes vacants.
+
+**Livrables** :
+- [ ] Indicateur « Heures de repos » (`ShiftType.est_heure_repos`, case à cocher + colonne dans Types horaire) appliqué par migration aux 12 codes (`CP`, `JF`, `RC`, `AI`, `M`, `AS`, `AD`, `NS`, `CPP`, `CS`, `G`, `PV`) et alias seed par défaut
+- [ ] Exclusion des créneaux `est_heure_repos` du temps de travail effectif (base du calcul des heures supplémentaires) et affichage du temps de travail effectif au survol dans la grille
+- [ ] Suppression du champ `temps_pause` sur `PlanRoulement` (et de la colonne `Pause` dans l'UI Admin Plans roulement), les pauses étant portées par les roulements journaliers
+- [ ] `GET /api/v1/planning/meta` enrichi : `plans_journalier` (`PlanningMetaPlanJournalierOut`), `est_heure_repos` sur `shift_types`, exclusion de `POSTE_VACANT` de `meta.agents`
+- [ ] Bascule **Roulement journalier** (pré-rempli, `plan_journalier_id`, sans rond jaune) / **Sur mesure** (rond jaune) dans les modales `Créer/Modifier un créneau` et `Ajouter un créneau`
+- [ ] Règle additive `HS` sur une demi-journée (ne rogne pas les créneaux non-`HS`, ex. `JTC` 10h + `HS` 2h = 12h)
+- [ ] Créneaux sur mesure multi-jours groupés (`custom_group_id`, `apply_to_group`, `delete_group`) affichés en rectangle unique fusionné sur la période
+- [ ] Agent spécial **`POSTE_VACANT`** (`User.is_vacant_placeholder`, `AffectationAgentPoste.allow_multi_poste`, contrainte GiST partielle, remplacement automatique des roulements générés en `PV`, lignes séparées par `(equipe_id, poste_id)` avec `is_vacant_placeholder`, login refusé en `401`, suppression/mutation refusées, affiché en tête des sélecteurs avec badge)
+
+**Critères d'acceptation** :
+- Les 12 codes de repos sont cochés « Heures de repos » après migration et exclus du temps de travail effectif affiché au survol et servant de base aux HS
+- Le champ `temps_pause` et la colonne `Pause` ne sont plus présents sur les Plans de roulement
+- Un créneau saisi en mode « Roulement journalier » conserve `plan_journalier_id` et s'affiche sans rond jaune ; un créneau « Sur mesure » s'affiche avec un rond jaune
+- Ajouter `HS` 2h sur une demi-journée contenant déjà `JTC` 10h conserve les deux créneaux (12h au total) sans rogner `JTC`
+- Un créneau sur mesure multi-jours s'affiche en rectangle unique fusionné sur la période et peut être modifié ou supprimé en groupe (`apply_to_group` / `delete_group`)
+- `POSTE_VACANT` peut être affecté simultanément à plusieurs équipes/postes, génère des créneaux `PV` en lignes séparées par `(equipe_id, poste_id)`, refuse le login (`401`) ainsi que la suppression/mutation, et apparaît en tête des sélecteurs d'affectation
+
+---
+
 ## Phase 5 — Suivi et exports (Semaines 9-10)
 
 ### Bloc 5.1 — Compteurs heures
@@ -795,6 +819,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 4 | 4.4 Indicateurs | Validé | 2026-12-23 | 2026-12-23 | 64ca17b |
 | 4 | 4.5 Raffinements planning | Validé | 2026-12-23 | 2026-12-23 | da9c41e |
 | 4 | 4.6 Découpage 12h, pauses & UX | Validé | 2026-12-23 | 2026-12-23 | 6aac1c1 |
+| 4 | 4.7 Heures repos, mode journalier, HS & Poste Vacant | En cours | 2026-12-23 | — | — |
 | 5 | 5.1 Compteurs | À faire | — | — | — |
 | 5 | 5.2 Export PDF | À faire | — | — | — |
 | 5 | 5.3 Export JSON | À faire | — | — | — |

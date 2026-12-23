@@ -147,7 +147,7 @@ Contrainte d'unicité : `UNIQUE(equipe_id, poste_id)`. À chaque poste d'une éq
 
 ### 3.6 Affectation agent → poste + équipe (`AffectationAgentPoste`)
 
-Table `affectations_agent_poste`. Un agent = un poste max sur période, une équipe max sur période (sans chevauchement pour un même agent) **et un seul agent à la fois par `(equipe_id, poste_id)` sur une période donnée** (violation → `409 CONFLICT_OVERLAP`). Cette règle est garantie en base PostgreSQL par l'extension `btree_gist` et deux contraintes `EXCLUDE USING gist` (migration `0008_affectations_exclusions`) : `ex_aff_agent_poste_user_period` et `ex_aff_agent_poste_slot_period`. Les affectations actives/à venir (`date_fin` null ou `>= today`) sont séparées de l'**historique** (`date_fin < today`) ; il est possible de modifier/clôturer une période sans supprimer l'historique, ou de **Supprimer** une affectation agent-poste.
+Table `affectations_agent_poste`. Un agent = un poste max sur période, une équipe max sur période (sans chevauchement pour un même agent) **et un seul agent à la fois par `(equipe_id, poste_id)` sur une période donnée** (violation → `409 CONFLICT_OVERLAP`). Cette règle est garantie en base PostgreSQL par l'extension `btree_gist` et deux contraintes `EXCLUDE USING gist` (migration `0008_affectations_exclusions`) : `ex_aff_agent_poste_user_period` (contrainte **partielle** excluant `allow_multi_poste = true` pour l'agent spécial **Poste Vacant**) et `ex_aff_agent_poste_slot_period`. Les affectations actives/à venir (`date_fin` null ou `>= today`) sont séparées de l'**historique** (`date_fin < today`) ; il est possible de modifier/clôturer une période sans supprimer l'historique, ou de **Supprimer** une affectation agent-poste.
 
 | Champ | Type | Description |
 |-------|------|-------------|
@@ -157,6 +157,14 @@ Table `affectations_agent_poste`. Un agent = un poste max sur période, une équ
 | equipe_id | FK | Équipe |
 | date_debut | date | Début |
 | date_fin | date | Fin (null = indéfini) |
+| allow_multi_poste | bool | `true` uniquement pour l'agent spécial **Poste Vacant** (`POSTE_VACANT`) |
+
+#### Agent spécial « Poste Vacant » (`POSTE_VACANT`)
+
+- Compte système protégé (`is_vacant_placeholder = true`) pouvant être affecté simultanément à **plusieurs équipes et plusieurs postes** (`allow_multi_poste = true`).
+- Lors de la génération / régénération du planning, les créneaux produits à partir du plan de roulement du poste sont **automatiquement remplacés en `PV`** (Poste Vacant).
+- Affiché dans la grille planning en **lignes distinctes par `(equipe_id, poste_id)`** (exclu de la liste des agents ordinaires `meta.agents`).
+- Connexion (`401`), suppression et mutation sont strictement interdites.
 
 ### 3.7 Affectation plan roulement → poste + équipe (`affectations_plan_poste`)
 
@@ -206,6 +214,8 @@ Table `affectations_plan_poste`. Un seul plan valable sur une période pour un p
 
 **Note** : `FERIE` n'est pas utilisable dans roulement car il remplace automatiquement le type généré (§4.4).
 
+**Heures de repos (`est_heure_repos`)** : chaque type d'horaire dispose d'un indicateur booléen **`est_heure_repos`** (défaut `false`). Les créneaux portant un type marqué « Heures de repos » sont **exclus du temps de travail effectif** (base du calcul des heures supplémentaires). Par migration, les 12 codes suivants sont marqués `est_heure_repos = true` (ainsi que leurs alias seed par défaut) : `CP`, `JF`, `RC`, `AI`, `M`, `AS`, `AD`, `NS`, `CPP`, `CS`, `G`, `PV`.
+
 ### 3.9 Roulements journaliers
 
 > Route technique conservée : `/admin/plans-journalier` (`/api/v1/admin/plans-journalier`), intitulé affiché : **Roulements journaliers**.
@@ -230,14 +240,13 @@ Table `affectations_plan_poste`. Un seul plan valable sur une période pour un p
 
 ### 3.10 Plans de roulement
 
-Le champ `type` (`journee` / `quart`) est supprimé : un plan de roulement est désormais un cycle multi-semaines générique supportant **0, 1 ou plusieurs roulements journaliers sur une même journée** (exploitation 24h/24).
+Les champs `type` (`journee` / `quart`) et `temps_pause` sont supprimés : les pauses sont désormais portées par les **roulements journaliers**. Un plan de roulement est un cycle multi-semaines générique supportant **0, 1 ou plusieurs roulements journaliers sur une même journée** (exploitation 24h/24).
 
 | Attribut | Type | Description |
 |----------|------|-------------|
 | id | int | Identifiant |
 | nom | string(100) | Nom |
 | description | text | Description |
-| temps_pause | int (minutes) | Pause |
 | duree_semaines | int | Cycle en semaines (1–52, ex. 16 semaines) |
 | sequence | JSON | Liste de semaines et jours contenant `plan_journalier_ids` (0, 1 ou plusieurs IDs sans doublon par jour) |
 | service_id | FK | Service |
@@ -273,8 +282,12 @@ Le champ `type` (`journee` / `quart`) est supprimé : un plan de roulement est d
 ### 4.2 Modification manuelle et fractionnement multi-créneaux
 
 - Manager/Cadre modifie une demi-journée : remplace ou fractionne le type d'horaire généré et marque la ligne `is_manual = true`
+- **Mode « Roulement journalier » vs mode « Sur mesure »** :
+  - **Roulement journalier** (pré-rempli) : sélection d'un roulement journalier existant qui pré-remplit type d'horaire et horaires (`plan_journalier_id` renseigné). Affiché **sans rond jaune**.
+  - **Sur mesure** : saisie libre du type d'horaire et de la plage horaire (`plan_journalier_id = null`). Signalé visuellement par un **rond jaune**.
+- **Rectangle unique fusionné (sur mesure multi-jours)** : un créneau sur mesure saisi sur plusieurs jours partage un `custom_group_id` et s'affiche comme un **rectangle unique fusionné** sur la période (modifiable ou supprimable en groupe).
 - **Découpage strict en demi-journées de 12h (`07:00–19:00` / `19:00–07:00`)** : tout créneau saisi ou modifié est strictement découpé selon les deux tranches fixes de 12h. En cas de débordement d'une tranche sur la suivante (ou sur plusieurs jours), le système crée automatiquement les sous-créneaux correspondants (ex. `07:00–21:00` → `07:00–19:00` en jour + `19:00–21:00` en nuit).
-- **Fractionnement multi-créneaux** : une même demi-journée (`07-19` ou `19-07`) peut contenir plusieurs créneaux horaires distincts (ex. `JTC 07-12` + `RC 12-19`). Lors d'un ajout ou d'une modification entraînant un chevauchement partiel, le système applique un **auto-rognage** des créneaux existants autour du nouveau créneau (ex. `JTC 07-19` + `RC 12-19` → `JTC 07-12` + `RC 12-19`).
+- **Fractionnement multi-créneaux & calcul additif `HS`** : une même demi-journée (`07-19` ou `19-07`) peut contenir plusieurs créneaux horaires distincts (ex. `JTC 07-12` + `RC 12-19`). Lors d'un ajout ou d'une modification entraînant un chevauchement partiel, le système applique un **auto-rognage** des créneaux existants autour du nouveau créneau (ex. `JTC 07-19` + `RC 12-19` → `JTC 07-12` + `RC 12-19`). **Règle additive `HS`** : les heures supplémentaires (`HS`) **ne rognent pas** les créneaux non-`HS` déjà présents sur la demi-journée et s'y ajoutent (ex. `JTC` 10h + `HS` 2h = 12h).
 - **Vérification `REPOS_MIN`** : les blocs travaillés contigus d'une même demi-journée ou journée sont fusionnés avant l'évaluation du repos quotidien minimum (`REPOS_MIN`).
 - Ne casse pas le cycle : modification locale uniquement
 - Exemple : cycle = 4 JT/semaine, agent pose congé → 3 JT + 1 CP sur cette semaine
@@ -637,8 +650,8 @@ User A demande → User B accepte → Manager valide → Effectif
 
 ### 15.1 Calcul des heures
 
-- Heures travaillées = somme durée effective des shifts `realise`
-- HS = au-delà du seuil hebdomadaire global
+- Heures travaillées effectives = somme de la durée effective des shifts **hors types marqués `est_heure_repos = true`** (base du calcul des heures supplémentaires)
+- `HS` = additif sur une demi-journée (ex. `JTC` 10h + `HS` 2h = 12h) ; au-delà du seuil hebdomadaire global pour les compteurs
 - Nuit = shift >50% entre 21h et 6h (configurable)
 - Journée = minuit à minuit
 - Semaine = lundi à dimanche

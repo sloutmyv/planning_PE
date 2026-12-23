@@ -47,16 +47,19 @@
 | Département *(sticky)* | Texte vertical discret (`rowSpan`) | `Departement.nom` |
 | Équipe *(sticky)* | Nom | `Team.nom` |
 | Poste *(sticky)* | Nom | `Poste.nom` |
-| Agent *(sticky)* | Nom + prénom | `User.nom` + `User.prenom` |
-| Planning | Demi-journées `07-19` / `19-07` (multi-créneaux + bouton `+`) | `Assignment` |
+| Agent *(sticky)* | Nom + prénom (ou badge **`Poste Vacant`** sur les lignes `is_vacant_placeholder`) | `User.nom` + `User.prenom` |
+| Planning | Demi-journées `07-19` / `19-07` (multi-créneaux + bouton `+`, rectangle unique fusionné pour les créneaux sur mesure multi-jours) | `Assignment` |
 
 *(Les colonnes `N° chambre` et `Arrêt navette` issues de `AffectationAgentChambre` / `AffectationAgentArret` sont différées en Phase 6.)*
 
 **Demi-journées**
 - 07:00→19:00 (jour) et 19:00→07:00 (nuit)
 - Couleur par type d'horaire
+- Distinction visuelle : créneau issu d'un **Roulement journalier** affiché **sans rond jaune** ; créneau **Sur mesure** affiché **avec rond jaune**
+- Créneau sur mesure multi-jours (`custom_group_id`) : affiché en **rectangle unique fusionné** sur toute la période
+- Heures supplémentaires (`HS`) : affichage additif sur la demi-journée sans rogner les créneaux non-`HS` (ex. `JTC` 10h + `HS` 2h = 12h)
 - Positionnement et largeur proportionnels aux horaires réels dans chaque case de 12h ; masquage automatique du code si la barre est trop étroite (code lisible au survol)
-- Infobulle nettoyée (sans le statut interne type « planifié ») affichant la durée totale de travail (et la pause éventuelle)
+- Infobulle nettoyée (sans le statut interne type « planifié ») affichant le **temps de travail effectif** (hors `est_heure_repos`, avec la pause éventuelle)
 - Indicateur transport *(Phase 6)* : icône si transport planifié
 
 **Indicateurs déviation (`DeviationIndicator`)**
@@ -112,20 +115,23 @@
 
 ```
 [Vue planning] → Click demi-journée
-  → Modale créneau (`AssignmentEditModal`) :
+  → Modale créneau (`AssignmentEditModal` — Créer / Modifier un créneau) :
       • Mode lecture seule pour `agent` (ou ligne non éditable : consultation des détails uniquement)
-      • Mode édition (`admin` / `cadre` / `manager` sur son périmètre) : sélection type horaire et saisie d'intervalle **`Date début + Heure début → Date fin + Heure fin`** (pouvant couvrir plusieurs jours, découpé automatiquement par tranches de 12h `07:00–19:00` et `19:00–07:00`) ; champ `Statut` retiré dans la modale `Créer un créneau`
+      • Mode édition (`admin` / `cadre` / `manager` sur son périmètre) :
+          - Bascule **`Roulement journalier`** (pré-rempli depuis `meta.plans_journalier`, sans rond jaune) / **`Sur mesure`** (saisie libre type horaire + plage horaire, avec rond jaune)
+          - Saisie d'intervalle **`Date début + Heure début → Date fin + Heure fin`** (pouvant couvrir plusieurs jours, découpé automatiquement par tranches de 12h `07:00–19:00` et `19:00–07:00`) ; champ `Statut` retiré dans la modale `Créer un créneau`
+          - Pour un créneau sur mesure multi-jours (`custom_group_id`) : édition/suppression possible de l'ensemble du groupe (`apply_to_group` / `delete_group`)
   → Vérification temps réel (`POST /assignments/check` : temporairement désactivée côté UI tant que les règles de dépassement d'heures sont suspendues)
-  → Si OK : affectation créée (`201`) ou mise à jour (`200`), marquée `is_manual = true` (découpage auto 12h + auto-rognage/fractionnement en cas de chevauchement partiel)
+  → Si OK : affectation créée (`201`) ou mise à jour (`200`), marquée `is_manual = true` (découpage auto 12h + auto-rognage/fractionnement en cas de chevauchement partiel ; règle additive `HS`)
   → Si conflit (`409`) : message détaillé + possibilité d'override (avec justification obligatoire)
   → Après enregistrement ou suppression : mise à jour immédiate de la grille (et des indicateurs de déviation lorsque réactivés)
 
 [Vue planning] → Click `+` à côté d'un créneau dans une demi-journée
   → Modale `Créer un créneau` (sans champ `Statut`)
-  → Saisie d'intervalle `Date début + Heure début → Date fin + Heure fin` (ajout d'un second créneau ou fractionnement / débordement auto par tranches de 12h)
+  → Bascule **`Roulement journalier`** / **`Sur mesure`** + saisie d'intervalle `Date début + Heure début → Date fin + Heure fin` (ajout d'un second créneau, `HS` additif, ou fractionnement / débordement auto par tranches de 12h)
 
 [Vue planning] → Bouton `Ajouter un créneau` (barre de navigation, remplace `Aujourd'hui`)
-  → Modale `AddSlotModal` (`POST /assignments/bulk`) : agent, type horaire, saisie d'intervalle **`Date début + Heure début → Date fin + Heure fin`** (mode `"continuous"` découpé automatiquement par tranches de 12h sur plusieurs jours, ou mode `"per_day"` répété par demi-journée sur la période, max 366j)
+  → Modale `AddSlotModal` (`POST /assignments/bulk`) : agent, bascule **`Roulement journalier`** / **`Sur mesure`** (type horaire pré-rempli ou libre), saisie d'intervalle **`Date début + Heure début → Date fin + Heure fin`** (mode `"continuous"` découpé automatiquement par tranches de 12h sur plusieurs jours, ou mode `"per_day"` répété par demi-journée sur la période, max 366j)
   → Option `Écraser les créneaux planifiés sur la période`
 ```
 
@@ -212,12 +218,16 @@ L'en-tête de l'interface d'administration affiche **`Planning - Admin`** (appli
   - Clôture automatiquement à `date_effet - 1 jour` les affectations actives débutant `< date_effet` ; affiche une erreur si `409 CONFLICT_OVERLAP` (affectation débutant `>= date_effet` ou poste cible déjà occupé).
   - Crée optionnellement la nouvelle affectation à `date_effet` et met à jour le rattachement courant (`effective_immediately = true` si `poste_id` est nul ou `date_effet <= today`).
 
+- **`Poste Vacant` (`POSTE_VACANT`)** :
+  - Affiché **en tête des sélecteurs d'affectation** (multi-équipes / multi-postes autorisé) avec un badge distinctif.
+  - Protégé côté administration : **suppression et mutation désactivées / refusées**.
+
 ### 3.3 Gestion types horaire
 
 ```
 [Admin] → [Types horaire]
-  → Table : code, nom, couleur, utilisable_dans_roulement
-  → CRUD complet (25 types par défaut)
+  → Table : code, nom, couleur, utilisable_dans_roulement, Heures de repos
+  → CRUD complet : inclut la case à cocher « Heures de repos » (`est_heure_repos`)
 ```
 
 ### 3.4 Gestion roulements journaliers
@@ -236,8 +246,8 @@ L'en-tête de l'interface d'administration affiche **`Planning - Admin`** (appli
 ```
 [Admin] → [Plans roulement] (/admin/plans-roulement)
   → Prérequis : ≥ 1 Service et ≥ 1 Roulement journalier éligible roulement
-  → Table : nom, temps pause, durée semaines, service (sans colonne ni filtre type)
-  → CRUD : nom, description, temps_pause, duree_semaines (1–52, ex. 16 semaines), service, séquence (éditeur multi-semaines, multi-créneaux 24h/24)
+  → Table : nom, durée semaines, service (sans colonne Pause ni colonne/filtre type)
+  → CRUD : nom, description, duree_semaines (1–52, ex. 16 semaines), service, séquence (éditeur multi-semaines, multi-créneaux 24h/24) — champ « Temps de pause » supprimé (pauses portées par les roulements journaliers)
 ```
 
 **Éditeur multi-semaines** :
@@ -308,7 +318,7 @@ Lorsqu'une suppression est bloquée par `409 CONFLICT_IN_USE` (`context.links`),
 
 La page d'administration `/admin/affectations` regroupe **3 onglets** :
 1. **`Agents → Postes`** *(libellé sans compteur numérique)* : CRUD complet des affectations périodiques agent→poste d'équipe (`/api/v1/admin/affectations/agent-poste`), filtres par service/département/équipe/poste/statut/recherche, séparation des périodes actives, à venir et passées.
-   - Modale de création : champ **`Service`** obligatoire en tête de formulaire pilotant le filtrage en cascade **`Service` → `Équipe` → `Poste`** ; les agents sont regroupés entre **agents du service sélectionné** et **autres services**.
+   - Modale de création : champ **`Service`** obligatoire en tête de formulaire pilotant le filtrage en cascade **`Service` → `Équipe` → `Poste`** ; **`Poste Vacant`** est proposé **en tête du sélecteur d'agent**, suivi des **agents du service sélectionné** puis des **autres services**.
    - Modale d'édition : rappel explicite du **`Service`** concerné.
 2. **`Plans → Postes`** *(libellé sans compteur numérique)* : CRUD complet des affectations périodiques plan de roulement→poste d'équipe (`/api/v1/admin/affectations/plan-poste`), anti-chevauchement garanti (`409 CONFLICT_OVERLAP`).
    - Modale de création : champ **`Service`** obligatoire en tête de formulaire pilotant le filtrage en cascade **`Service` → `Équipe` → `Poste`** et filtrant la liste des **plans de roulement** sur le service sélectionné.

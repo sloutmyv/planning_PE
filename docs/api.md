@@ -106,6 +106,7 @@ Login LDAP (matricule + mot de passe Windows).
   "code": "AUTH_INVALID"
 }
 ```
+Note : le compte système `POSTE_VACANT` (`is_vacant_placeholder = true`) ne peut pas s'authentifier (`401`).
 
 ### POST /auth/refresh
 
@@ -129,7 +130,9 @@ Retourne les référentiels légers nécessaires aux filtres et sélecteurs de l
 
 - **Cloisonnement** : pour les profils non `admin` (`cadre`, `manager`, `agent`), `services`, `departements`, `equipes`, `postes` et `agents` sont strictement filtrés sur `current_user.service_id` (listes vides si `service_id` est `null`). Pour `admin`, tous les services sont retournés.
 - **Valeurs par défaut** : `default_service_id` (service de l'utilisateur ou premier service accessible) et `default_departement_id` (département de l'utilisateur s'il est dans le périmètre).
-- **`agents` (`list[PlanningMetaAgentOut]`)** : liste des agents actifs non partis (`date_depart` nulle), cloisonnée par service, exposant pour chacun `can_edit` selon les droits de l'utilisateur courant.
+- **`agents` (`list[PlanningMetaAgentOut]`)** : liste des agents actifs non partis (`date_depart` nulle), cloisonnée par service, exposant pour chacun `can_edit` selon les droits de l'utilisateur courant. L'agent système `POSTE_VACANT` (`is_vacant_placeholder = true`) est **exclu** de `meta.agents`.
+- **`plans_journalier` (`list[PlanningMetaPlanJournalierOut]`)** : liste des roulements journaliers disponibles pour le mode pré-rempli des modales de créneau (`id`, `nom`, `service_id`, `type_horaire_id`, `heure_debut`, `heure_fin`, `pause_debut`, `pause_fin`, `duree_travail_minutes`, `duree_pause_minutes`).
+- **`shift_types`** : expose `est_heure_repos` (`bool`, défaut `false`) sur chaque type d'horaire.
 
 **Response 200 (`PlanningMetaOut`)**
 ```json
@@ -138,7 +141,21 @@ Retourne les référentiels légers nécessaires aux filtres et sélecteurs de l
   "departements": [{"id": 2, "code": "EXP", "nom": "Exploitation", "service_id": 1, "ordre": 10}],
   "equipes": [{"id": 5, "nom": "Équipe A", "departement_id": 2, "service_id": 1, "couleur": "#3B82F6", "ordre": 10}],
   "postes": [{"id": 10, "nom": "Opérateur"}],
-  "shift_types": [{"id": 3, "code": "JT", "nom": "Jour travaillé", "couleur": "#3B82F6", "utilisable_dans_roulement": true}],
+  "shift_types": [{"id": 3, "code": "JT", "nom": "Jour travaillé", "couleur": "#3B82F6", "utilisable_dans_roulement": true, "est_heure_repos": false}],
+  "plans_journalier": [
+    {
+      "id": 10,
+      "nom": "PE01",
+      "service_id": 1,
+      "type_horaire_id": 3,
+      "heure_debut": "07:00:00",
+      "heure_fin": "19:00:00",
+      "pause_debut": null,
+      "pause_fin": null,
+      "duree_travail_minutes": 720,
+      "duree_pause_minutes": 0
+    }
+  ],
   "agents": [
     {
       "id": 1,
@@ -205,6 +222,7 @@ Vue planning par service / département (page d'accueil `/planning`). Cloisonné
       "poste_nom": "Opérateur",
       "poste_ordre": 10,
       "can_edit": true,
+      "is_vacant_placeholder": false,
       "n_chambre": null,
       "arret_navette": null,
       "assignments": [
@@ -216,6 +234,9 @@ Vue planning par service / département (page d'accueil `/planning`). Cloisonné
           "type_horaire_code": "JT",
           "type_horaire_nom": "Jour travaillé",
           "type_horaire_couleur": "#3B82F6",
+          "plan_journalier_id": 10,
+          "est_heure_repos": false,
+          "custom_group_id": null,
           "heure_debut": "07:00:00",
           "heure_fin": "19:00:00",
           "statut": "confirme",
@@ -244,7 +265,7 @@ Vue planning par service / département (page d'accueil `/planning`). Cloisonné
 }
 ```
 
-**Note** : `can_edit` reflète les droits d'écriture de l'utilisateur courant sur la ligne. `n_chambre` et `arret_navette` restent présents dans le contrat mais valent `null` en Phase 4 (affectations périodiques chambre/navette différées en Phase 6). `PlanningCellAssignmentOut` (ainsi que `AssignmentOut`) expose les champs calculés `duree_travail_minutes` et `duree_pause_minutes` (en minutes entières).
+**Note** : `can_edit` reflète les droits d'écriture de l'utilisateur courant sur la ligne. `is_vacant_placeholder` (`bool`) identifie les lignes rattachées à l'agent système `POSTE_VACANT` : elles sont retournées en **lignes séparées par `(equipe_id, poste_id)`** (une ligne par poste vacant d'équipe). `n_chambre` et `arret_navette` restent présents dans le contrat mais valent `null` en Phase 4 (affectations périodiques chambre/navette différées en Phase 6). `PlanningCellAssignmentOut` (ainsi que `AssignmentOut`) expose `plan_journalier_id`, `est_heure_repos`, `custom_group_id` ainsi que les champs calculés `duree_travail_minutes` et `duree_pause_minutes` (en minutes entières).
 
 ### GET /planning/deviations
 
@@ -516,7 +537,10 @@ Vérification temps réel des conflits d'un créneau avant enregistrement (ignor
 Crée ou met à jour manuellement une affectation (simple ou multi-tranches). Positionne systématiquement `is_manual = true`.
 
 - **Découpage strict par demi-journée de 12h (`slice_interval_to_half_days`)** : tout intervalle horaire (`date` + `heure_debut` → `date_fin` + `heure_fin`) est automatiquement découpé selon les bornes fixes `07:00–19:00` (`"07-19"`) et `19:00–07:00` (`"19-07"`). Par exemple, `07:00–21:00` génère automatiquement `07:00–19:00` (jour) et `19:00–21:00` (nuit).
-- **Auto-rognage / fractionnement** : en cas de chevauchement partiel avec un ou plusieurs créneaux existants de la même demi-journée, les créneaux existants sont automatiquement rognés ou fractionnés autour du nouveau créneau (ex. `JTC 07-19` + `RC 12-19` → `JTC 07-12` + `RC 12-19`).
+- **Auto-rognage / fractionnement & règle additive `HS`** : en cas de chevauchement partiel avec un ou plusieurs créneaux existants de la même demi-journée, les créneaux existants sont automatiquement rognés ou fractionnés autour du nouveau créneau (ex. `JTC 07-19` + `RC 12-19` → `JTC 07-12` + `RC 12-19`). **Exception `HS`** : la saisie d'heures supplémentaires (`HS`) est **additive** et ne rogne pas les créneaux non-`HS` déjà présents sur la demi-journée (ex. `JTC` 10h + `HS` 2h = 12h).
+- **Mode pré-rempli journalier vs mode sur mesure** :
+  - `plan_journalier_id` (`int | null`, optionnel) : renseigné lorsque le créneau provient d'un **roulement journalier** (mode pré-rempli). Un créneau basé sur un roulement journalier s'affiche **sans rond jaune**.
+  - `custom_group_id` (`string | null`, optionnel) : identifiant de groupe généré/partagé pour les créneaux **sur mesure multi-jours** (affichés en rectangle unique fusionné sur la période, avec rond jaune).
 - **Création** : retourne **`201 Created`**.
 - **Mise à jour (upsert)** : retourne **`200 OK`**.
 - **Réponse enrichie** : retourne `cell_assignments` (tous les créneaux résultants de la demi-journée principale) et `affected_assignments` (ensemble des créneaux impactés/créés lorsque l'intervalle s'étend sur plusieurs demi-journées).
@@ -529,6 +553,8 @@ Crée ou met à jour manuellement une affectation (simple ou multi-tranches). Po
   "date_fin": "2026-12-22",
   "demi_journee": "07-19",
   "type_horaire_id": 3,
+  "plan_journalier_id": null,
+  "custom_group_id": null,
   "equipe_id": 5,
   "poste_id": 10,
   "heure_debut": "07:00:00",
@@ -540,6 +566,8 @@ Crée ou met à jour manuellement une affectation (simple ou multi-tranches). Po
 }
 ```
 - `date_fin` (`date | null`, optionnel) : si renseigné et postérieur à `date`, permet de saisir un intervalle continu sur plusieurs jours.
+- `plan_journalier_id` (`int | null`, optionnel) : référence au roulement journalier source en mode pré-rempli (sinon mode sur mesure avec rond jaune).
+- `custom_group_id` (`string | null`, optionnel) : rattachement explicite à un groupe de créneaux sur mesure multi-jours.
 - `check_conflicts` (`bool`, défaut `true`) : active la détection temps réel des conflits (`CONFLICT_MAX_DAILY_HOURS`, `CONFLICT_REST_MIN`). L'UI passe temporairement `false` tant que les règles de dépassement d'heures sont suspendues.
 
 **Response 201 / 200 (`AssignmentOut`)**
@@ -632,10 +660,12 @@ Crée ou met à jour en masse des créneaux manuels sur une période pour un age
 | date_fin | date | requis | Date de fin incluse (max **366 jours**) |
 | demi_journees | list[string] | requis | Demi-journées ciblées (`"07-19"`, `"19-07"`) |
 | type_horaire_id | int | requis | Type d'horaire à affecter |
+| plan_journalier_id | int \| null | optionnel | Roulement journalier source (mode pré-rempli, sans rond jaune) |
+| custom_group_id | string \| null | optionnel | Identifiant de groupe pour un créneau sur mesure multi-jours |
 | heure_debut | time | — | Heure de début |
 | heure_fin | time | — | Heure de fin |
 | mode | `"per_day" \| "continuous"` | `"per_day"` | `"per_day"` répète les créneaux sur chaque jour de la plage ; `"continuous"` découpe un intervalle continu `date_debut + heure_debut → date_fin + heure_fin` par demi-journée de 12h via `slice_interval_to_half_days` |
-| ecraser_existants | bool | `false` | Écrase les créneaux planifiés existants sur la période |
+| ecraser_existants | bool | `false` | Écrase les créneaux planifiés existants sur la période (la règle additive `HS` reste appliquée : un créneau `HS` ne rogne pas les créneaux non-`HS`) |
 
 ```json
 {
@@ -675,17 +705,21 @@ Crée ou met à jour en masse des créneaux manuels sur une période pour un age
 
 ### PUT /assignments/{id}
 
-Modifie partiellement un créneau existant (`type_horaire_id?`, `statut?`, `date_debut?`, `date_fin?`, `heure_debut?`, `heure_fin?`, `check_conflicts?`, `override`, `override_reason?`).
+Modifie partiellement un créneau existant (`type_horaire_id?`, `plan_journalier_id?`, `custom_group_id?`, `apply_to_group?`, `statut?`, `date_debut?`, `date_fin?`, `heure_debut?`, `heure_fin?`, `check_conflicts?`, `override`, `override_reason?`).
 
 - Positionne `is_manual = true`.
+- `plan_journalier_id` : permet de basculer entre un **roulement journalier** (pré-rempli, sans rond jaune) et un créneau **sur mesure** (`null`, avec rond jaune).
+- `apply_to_group` (`bool`, optionnel) : lorsqu'il vaut `true` sur un créneau portant un `custom_group_id`, applique la modification à l'ensemble du groupe de créneaux sur mesure multi-jours.
 - Applique le découpage automatique strict par demi-journée de 12h (`07:00–19:00` et `19:00–07:00`) via `slice_interval_to_half_days` lorsque l'intervalle modifié déborde sur une autre demi-journée ou plusieurs jours.
-- Applique l'auto-rognage/fractionnement en cas de chevauchement partiel avec d'autres créneaux de la même demi-journée.
+- Applique l'auto-rognage/fractionnement en cas de chevauchement partiel avec d'autres créneaux de la même demi-journée (hors `HS`, qui reste additif et ne rogne pas les créneaux non-`HS`).
 - `check_conflicts` (`bool`, défaut `true`) permet de contrôler la détection de conflits et la justification d'override (`409` / `422 OVERRIDE_REASON_REQUIRED`) ; l'UI passe temporairement `false`.
 - Retourne `200 OK` (`AssignmentOut`) incluant `cell_assignments` (créneaux résultants de la demi-journée) et `affected_assignments` (ensemble des créneaux affectés sur l'intervalle).
 
 ### DELETE /assignments/{id}
 
 Supprime le créneau de planning existant et retourne **`204 No Content`**.
+
+**Query param optionnel** : `delete_group=true` — supprime l'ensemble des créneaux partageant le même `custom_group_id` (créneau sur mesure multi-jours groupé).
 
 ---
 
@@ -752,6 +786,14 @@ Gestion agents.
 
 **Note** : Les valeurs techniques `statut` et `role` sont inchangées côté API/DB (seuls les libellés affichés côté UI changent). `date_depart` reste strictement réservée au départ de l'entreprise (utiliser `/transfer` pour une mutation). Les champs `manager` (bool), `cadre` (bool), `eligible_derogation_60h`, `quotite`, `contrat_heures`, `is_cadre_astreinte`, `is_chef_centrale`, `is_delegataire_chef`, `is_top5`, `n_chambre` et `arret_navette` ne sont PAS présents sur Agent.
 
+#### Agent système `POSTE_VACANT`
+
+Compte spécial protégé matérialisant les postes non pourvus dans les équipes (`User.is_vacant_placeholder = true`, matricule `POSTE_VACANT`) :
+- **Multi-équipes / multi-postes** : sur `affectations_agent_poste`, `allow_multi_poste = true` permet à `POSTE_VACANT` d'être affecté simultanément à plusieurs couples `(equipe_id, poste_id)`. La contrainte d'exclusion GiST `ex_aff_agent_poste_user_period` est une **contrainte partielle** qui exclut les lignes `allow_multi_poste = true` (la contrainte `ex_aff_agent_poste_slot_period` reste active pour garantir un seul occupant par poste).
+- **Génération automatique** : lors de la génération / régénération du planning, les créneaux générés pour `POSTE_VACANT` à partir des plans de roulement sont automatiquement remplacés par le type d'horaire **`PV`** (Poste Vacant).
+- **Exposition planning** : exclu de `GET /planning/meta` → `agents`, affiché dans `GET /planning/departement` en **lignes séparées par `(equipe_id, poste_id)`** portant `is_vacant_placeholder = true`.
+- **Protections** : authentification refusée (`401` sur `POST /auth/login`), **suppression et mutation refusées** côté API admin.
+
 #### Historique et mutation d'agent (Option A)
 
 - `GET /api/v1/admin/agents/{id}/affectations` : retourne l'historique et les affectations en cours d'un agent (avec `service`, `departement`, `equipe`, `poste`, `date_debut`, `date_fin`, `active`).
@@ -791,7 +833,9 @@ Endpoints de détachement / réaffectation préalable :
 
 Gestion types horaire.
 
-**Champs** : code, nom, couleur, utilisable_dans_roulement
+**Champs** : `code`, `nom`, `couleur`, `utilisable_dans_roulement`, `est_heure_repos` (`bool`, défaut `false` — exclut le créneau du temps de travail effectif servant de base au calcul des heures supplémentaires).
+
+**Migration `est_heure_repos = true`** : appliquée par défaut aux **12 codes** suivants (plus les alias seed par défaut correspondants) : `CP`, `JF`, `RC`, `AI`, `M`, `AS`, `AD`, `NS`, `CPP`, `CS`, `G`, `PV`.
 
 ### CRUD /admin/plans-journalier
 
@@ -810,7 +854,7 @@ Gestion des **roulements journaliers** (route technique `/api/v1/admin/plans-jou
 
 Gestion des plans de roulement (multi-semaines `1–52`, exploitation 24h/24). **Prérequis** : ≥ 1 Service et ≥ 1 Roulement journalier éligible roulement.
 
-**Champs** : `nom`, `description`, `temps_pause`, `duree_semaines`, `sequence`, `service_id` (le champ `type` et le filtre `type` sont supprimés).
+**Champs** : `nom`, `description`, `duree_semaines`, `sequence`, `service_id` (les champs `type` et `temps_pause`, ainsi que le filtre `type`, sont supprimés — les pauses sont portées par les roulements journaliers).
 
 **Format de `sequence`** :
 ```json
@@ -832,7 +876,7 @@ Gestion des plans de roulement (multi-semaines `1–52`, exploitation 24h/24). *
 ## 5. Affectations périodiques (`/api/v1/admin/affectations`)
 
 Accès réservé à `admin`. L'intégrité temporelle est garantie en base PostgreSQL par l'extension `btree_gist` et 3 contraintes `EXCLUDE USING gist` (migration `0008_affectations_exclusions`) :
-- `ex_aff_agent_poste_user_period` : un seul poste à la fois par agent sur une période ;
+- `ex_aff_agent_poste_user_period` : un seul poste à la fois par agent sur une période (**contrainte partielle** : ignore les lignes `allow_multi_poste = true` réservées à l'agent système `POSTE_VACANT`) ;
 - `ex_aff_agent_poste_slot_period` : un seul agent à la fois par `(equipe_id, poste_id)` sur une période ;
 - `ex_aff_plan_poste_slot_period` : un seul plan de roulement à la fois par `(equipe_id, poste_id)` sur une période.
 
