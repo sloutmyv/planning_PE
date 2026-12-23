@@ -13,6 +13,7 @@ import AdminLayout from "./components/AdminLayout";
 import AdminDashboardPage from "./pages/admin/AdminDashboardPage";
 import AffectationsPage from "./pages/admin/AffectationsPage";
 import AgentsPage from "./pages/admin/AgentsPage";
+import BaseVieAdminPage from "./pages/admin/BaseVieAdminPage";
 import DepartementsPage from "./pages/admin/DepartementsPage";
 import EquipesPage from "./pages/admin/EquipesPage";
 import JoursFeriesPage from "./pages/admin/JoursFeriesPage";
@@ -24,6 +25,7 @@ import ServicesPage from "./pages/admin/ServicesPage";
 import SetupGuidePage from "./pages/admin/SetupGuidePage";
 import TransportAdminPage from "./pages/admin/TransportAdminPage";
 import TypesHorairePage from "./pages/admin/TypesHorairePage";
+import BaseViePage from "./pages/BaseViePage";
 import ForbiddenPage from "./pages/ForbiddenPage";
 import LoginPage from "./pages/LoginPage";
 import PlanningPage from "./pages/PlanningPage";
@@ -142,6 +144,14 @@ export function AppRoutes() {
         }
       />
       <Route
+        path="/base-vie"
+        element={
+          <RequireAuth>
+            <BaseViePage />
+          </RequireAuth>
+        }
+      />
+      <Route
         path="/suivi"
         element={
           <RequireSuiviAccess>
@@ -170,6 +180,7 @@ export function AppRoutes() {
         <Route path="affectations" element={<AffectationsPage />} />
         <Route path="jours-feries" element={<JoursFeriesPage />} />
         <Route path="transport" element={<TransportAdminPage />} />
+        <Route path="base-vie" element={<BaseVieAdminPage />} />
         <Route path="sauvegarde" element={<SauvegardePage />} />
         <Route path="*" element={<Navigate to="/admin" replace />} />
       </Route>

@@ -12,12 +12,15 @@ from app.core.database import get_db
 from app.core.deps import get_current_user, require_admin
 from app.core.exceptions import AppError
 from app.models.affectation_agent_arret import AffectationAgentArret
+from app.models.affectation_agent_chambre import AffectationAgentChambre
 from app.models.affectation_agent_poste import AffectationAgentPoste
 from app.models.arret_navette import ArretNavette
 from app.models.assignment import Assignment, AssignmentStatut
+from app.models.chambre import Chambre
 from app.models.departement import Departement
 from app.models.equipe_poste import EquipePoste
 from app.models.jour_ferie import JourFerie, TypeJourFerie
+from app.models.mise_a_blanc import MiseABlanc, MiseABlancStatut
 from app.models.plan_roulement_journalier import PlanRoulementJournalier
 from app.models.poste import Poste
 from app.models.service import Service
@@ -799,6 +802,26 @@ async def _fetch_transport_rows(
     return scope_label, result
 
 
+_MAB_STATUT_LABELS: dict[MiseABlancStatut, str] = {
+    MiseABlancStatut.planifie: "Mise à blanc (Planifiée)",
+    MiseABlancStatut.realise: "Mise à blanc (Réalisée)",
+    MiseABlancStatut.annule: "Mise à blanc (Annulée)",
+}
+
+
+def _resolve_active_chambre(
+    affs: list[tuple[AffectationAgentChambre, Chambre]],
+    target_date: datetime.date,
+    fallback: str | None = None,
+) -> str | None:
+    for aff_c, chambre_obj in affs:
+        if aff_c.date_debut <= target_date and (
+            aff_c.date_fin is None or aff_c.date_fin >= target_date
+        ):
+            return chambre_obj.nom
+    return fallback
+
+
 async def _fetch_base_vie_rows(
     db: AsyncSession,
     current_user: User,
@@ -811,8 +834,28 @@ async def _fetch_base_vie_rows(
     poste_id: int | None,
     user_id: int | None,
 ) -> tuple[str, list[dict[str, Any]]]:
+    resolved_service, resolved_dept, effective_service_id, allowed_team_ids, is_empty = (
+        await _enforce_strict_rbac_filters(
+            db,
+            current_user,
+            service_id=service_id,
+            departement_id=departement_id,
+            equipe_id=equipe_id,
+            user_id=user_id,
+        )
+    )
+    scope_label = await _build_scope_label(
+        db,
+        resolved_service=resolved_service,
+        resolved_dept=resolved_dept,
+        equipe_id=equipe_id,
+        poste_id=poste_id,
+    )
+    if is_empty:
+        return scope_label, []
+
     prev_day = start_date - datetime.timedelta(days=1)
-    scope_label, raw_rows = await _query_worked_assignments(
+    _scope_unused, raw_rows = await _query_worked_assignments(
         db,
         current_user,
         query_start=prev_day,
@@ -831,31 +874,157 @@ async def _fetch_base_vie_rows(
         if user.id not in user_meta:
             user_meta[user.id] = (user, team)
 
-    rows: list[dict[str, Any]] = []
+    aff_chambre_by_user: dict[int, list[tuple[AffectationAgentChambre, Chambre]]] = {}
+    if user_meta:
+        aff_c_rows = (
+            await db.execute(
+                select(AffectationAgentChambre, Chambre)
+                .join(Chambre, AffectationAgentChambre.chambre_id == Chambre.id)
+                .where(
+                    AffectationAgentChambre.user_id.in_(list(user_meta.keys())),
+                    Chambre.actif.is_(True),
+                    AffectationAgentChambre.date_debut <= end_date,
+                    or_(
+                        AffectationAgentChambre.date_fin.is_(None),
+                        AffectationAgentChambre.date_fin >= prev_day,
+                    ),
+                )
+                .order_by(
+                    AffectationAgentChambre.date_debut.desc(),
+                    AffectationAgentChambre.id.desc(),
+                )
+            )
+        ).all()
+        for aff_c, chambre_obj in aff_c_rows:
+            aff_chambre_by_user.setdefault(aff_c.user_id, []).append(
+                (aff_c, chambre_obj)
+            )
+
+    eff_dept_id = func.coalesce(User.departement_id, Team.departement_id)
+    mab_stmt = (
+        select(MiseABlanc, Chambre, User, Team)
+        .join(Chambre, MiseABlanc.chambre_id == Chambre.id)
+        .outerjoin(User, MiseABlanc.user_id == User.id)
+        .outerjoin(Team, User.equipe_id == Team.id)
+        .where(
+            MiseABlanc.date >= start_date,
+            MiseABlanc.date <= end_date,
+            or_(User.id.is_(None), User.is_vacant_placeholder.is_(False)),
+        )
+    )
+    if current_user.role == UserRole.agent:
+        mab_stmt = mab_stmt.where(MiseABlanc.user_id == current_user.id)
+    elif current_user.role == UserRole.manager:
+        assert allowed_team_ids is not None
+        if not allowed_team_ids:
+            mab_stmt = mab_stmt.where(MiseABlanc.id == -1)
+        else:
+            mab_stmt = mab_stmt.where(User.equipe_id.in_(allowed_team_ids))
+
+    if effective_service_id is not None:
+        mab_stmt = mab_stmt.where(MiseABlanc.service_id == effective_service_id)
+    if departement_id is not None:
+        mab_stmt = mab_stmt.where(eff_dept_id == departement_id)
+    if equipe_id is not None:
+        mab_stmt = mab_stmt.where(User.equipe_id == equipe_id)
+    if user_id is not None:
+        mab_stmt = mab_stmt.where(MiseABlanc.user_id == user_id)
+
+    mab_stmt = mab_stmt.order_by(
+        MiseABlanc.date.asc(),
+        Chambre.nom.asc(),
+        MiseABlanc.id.asc(),
+    )
+    persisted_mab_raw = (await db.execute(mab_stmt)).all()
+
+    postes_by_user: dict[int, list[tuple[AffectationAgentPoste, Poste]]] = {}
+    if poste_id is not None and persisted_mab_raw:
+        mab_user_ids = sorted(
+            {
+                user.id
+                for _mab, _ch, user, _tm in persisted_mab_raw
+                if user is not None
+            }
+        )
+        if mab_user_ids:
+            aff_p_rows = (
+                await db.execute(
+                    select(AffectationAgentPoste, Poste)
+                    .join(Poste, AffectationAgentPoste.poste_id == Poste.id)
+                    .where(
+                        AffectationAgentPoste.user_id.in_(mab_user_ids),
+                        AffectationAgentPoste.date_debut <= end_date,
+                        or_(
+                            AffectationAgentPoste.date_fin.is_(None),
+                            AffectationAgentPoste.date_fin >= start_date,
+                        ),
+                    )
+                    .order_by(
+                        AffectationAgentPoste.date_debut.desc(),
+                        AffectationAgentPoste.id.desc(),
+                    )
+                )
+            ).all()
+            for aff_p, poste_obj in aff_p_rows:
+                postes_by_user.setdefault(aff_p.user_id, []).append((aff_p, poste_obj))
+
+    persisted_mab_rows: list[dict[str, Any]] = []
+    for mab, chambre_obj, user, team in persisted_mab_raw:
+        if poste_id is not None:
+            if user is None:
+                continue
+            active_poste: Poste | None = None
+            for aff_p, poste_obj in postes_by_user.get(user.id, []):
+                if aff_p.date_debut <= mab.date and (
+                    aff_p.date_fin is None or aff_p.date_fin >= mab.date
+                ):
+                    active_poste = poste_obj
+                    break
+            if active_poste is None or active_poste.id != poste_id:
+                continue
+        persisted_mab_rows.append(
+            {
+                "date": mab.date,
+                "n_chambre": chambre_obj.nom,
+                "agent": f"{user.nom} {user.prenom}".strip() if user is not None else "-",
+                "equipe": team.nom if team is not None else "-",
+                "statut": _MAB_STATUT_LABELS[mab.statut],
+                "_sort_order": 0,
+            }
+        )
+
+    rows: list[dict[str, Any]] = list(persisted_mab_rows)
+    has_persisted_mabs = bool(persisted_mab_rows)
+
     for uid, dates_set in user_dates.items():
         user, team = user_meta[uid]
         agent_name = f"{user.nom} {user.prenom}".strip()
         equipe_name = team.nom if team is not None else "-"
-        chambre = getattr(user, "n_chambre", None)
+        fallback_chambre = getattr(user, "n_chambre", None)
+        u_chambre_affs = aff_chambre_by_user.get(uid, [])
 
         in_range_days = sorted(d for d in dates_set if start_date <= d <= end_date)
         for d in in_range_days:
-            eve = d - datetime.timedelta(days=1)
-            if eve not in dates_set:
-                rows.append(
-                    {
-                        "date": eve,
-                        "n_chambre": chambre,
-                        "agent": agent_name,
-                        "equipe": equipe_name,
-                        "statut": "Mise à blanc prévue",
-                        "_sort_order": 0,
-                    }
-                )
+            chambre_nom = _resolve_active_chambre(
+                u_chambre_affs, d, fallback=fallback_chambre
+            )
+            if not has_persisted_mabs:
+                eve = d - datetime.timedelta(days=1)
+                if eve not in dates_set:
+                    rows.append(
+                        {
+                            "date": eve,
+                            "n_chambre": chambre_nom,
+                            "agent": agent_name,
+                            "equipe": equipe_name,
+                            "statut": "Mise à blanc prévue",
+                            "_sort_order": 0,
+                        }
+                    )
             rows.append(
                 {
                     "date": d,
-                    "n_chambre": chambre,
+                    "n_chambre": chambre_nom,
                     "agent": agent_name,
                     "equipe": equipe_name,
                     "statut": "Présence",
@@ -863,7 +1032,14 @@ async def _fetch_base_vie_rows(
                 }
             )
 
-    rows.sort(key=lambda r: (r["date"], r["agent"].lower(), r["_sort_order"]))
+    rows.sort(
+        key=lambda r: (
+            r["date"],
+            r["agent"].lower(),
+            r["_sort_order"],
+            (r["n_chambre"] or "").lower(),
+        )
+    )
     return scope_label, rows
 
 

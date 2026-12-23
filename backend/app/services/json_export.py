@@ -11,14 +11,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.exceptions import AppError
 from app.models.affectation_agent_arret import AffectationAgentArret
+from app.models.affectation_agent_chambre import AffectationAgentChambre
 from app.models.affectation_agent_poste import AffectationAgentPoste
 from app.models.affectation_plan_poste import AffectationPlanPoste
 from app.models.arret_navette import ArretNavette
 from app.models.assignment import Assignment
+from app.models.chambre import Chambre
 from app.models.departement import Departement
 from app.models.equipe_poste import EquipePoste
 from app.models.equipe_poste_jour_ferie import EquipePosteJourFerie
 from app.models.jour_ferie import JourFerie
+from app.models.mise_a_blanc import MiseABlanc
 from app.models.plan_roulement import PlanRoulement
 from app.models.plan_roulement_journalier import PlanRoulementJournalier
 from app.models.poste import Poste
@@ -1249,8 +1252,11 @@ async def _run_replace_import(
     # Rupture de la circularité teams.manager_id -> users.id avant suppression
     await db.execute(update(Team).values(manager_id=None))
 
-    # Nettoyage des tables transport hors EXPORT_TABLES en ordre inverse des FK
+    # Nettoyage des tables base vie & transport hors EXPORT_TABLES en ordre inverse des FK
     for model in (
+        MiseABlanc,
+        AffectationAgentChambre,
+        Chambre,
         Transport,
         AffectationAgentArret,
         Trajet,

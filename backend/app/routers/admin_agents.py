@@ -10,11 +10,14 @@ from app.core.database import get_db
 from app.core.deps import require_admin
 from app.core.exceptions import AppError
 from app.models.affectation_agent_arret import AffectationAgentArret
+from app.models.affectation_agent_chambre import AffectationAgentChambre
 from app.models.affectation_agent_poste import AffectationAgentPoste
 from app.models.arret_navette import ArretNavette
 from app.models.assignment import Assignment
+from app.models.chambre import Chambre
 from app.models.departement import Departement
 from app.models.equipe_poste import EquipePoste
+from app.models.mise_a_blanc import MiseABlanc
 from app.models.poste import Poste
 from app.models.service import Service
 from app.models.team import Team
@@ -443,6 +446,64 @@ async def delete_agent(
         ).all()
     ]
 
+    aff_chambre_count = int(
+        (
+            await db.execute(
+                select(func.count(AffectationAgentChambre.id)).where(
+                    AffectationAgentChambre.user_id == agent_id
+                )
+            )
+        ).scalar_one()
+    )
+    aff_chambre_rows = [
+        (row.id, f"{row.chambre_nom} ({row.date_debut.isoformat()})")
+        for row in (
+            await db.execute(
+                select(
+                    AffectationAgentChambre.id,
+                    AffectationAgentChambre.date_debut,
+                    Chambre.nom.label("chambre_nom"),
+                )
+                .join(
+                    Chambre,
+                    AffectationAgentChambre.chambre_id == Chambre.id,
+                )
+                .where(AffectationAgentChambre.user_id == agent_id)
+                .order_by(
+                    AffectationAgentChambre.date_debut,
+                    AffectationAgentChambre.id,
+                )
+                .limit(10)
+            )
+        ).all()
+    ]
+
+    mab_count = int(
+        (
+            await db.execute(
+                select(func.count(MiseABlanc.id)).where(
+                    MiseABlanc.user_id == agent_id
+                )
+            )
+        ).scalar_one()
+    )
+    mab_rows = [
+        (row.id, f"{row.date.isoformat()} — {row.chambre_nom}")
+        for row in (
+            await db.execute(
+                select(
+                    MiseABlanc.id,
+                    MiseABlanc.date,
+                    Chambre.nom.label("chambre_nom"),
+                )
+                .join(Chambre, MiseABlanc.chambre_id == Chambre.id)
+                .where(MiseABlanc.user_id == agent_id)
+                .order_by(MiseABlanc.date, MiseABlanc.id)
+                .limit(10)
+            )
+        ).all()
+    ]
+
     raise_conflict_in_use(
         entity="agent",
         entity_id=agent_id,
@@ -475,6 +536,18 @@ async def delete_agent(
                 "Transports",
                 transport_rows,
                 transport_count,
+            ),
+            build_link_group(
+                "affectations_agent_chambre",
+                "Affectations chambre",
+                aff_chambre_rows,
+                aff_chambre_count,
+            ),
+            build_link_group(
+                "mises_a_blanc",
+                "Mises à blanc",
+                mab_rows,
+                mab_count,
             ),
         ],
         detail="Impossible de supprimer cet agent car il est référencé par d'autres enregistrements",
@@ -521,6 +594,14 @@ async def detach_agent_links(
     transport_res = await db.execute(
         delete(Transport).where(Transport.user_id == agent_id)
     )
+    aff_chambre_res = await db.execute(
+        delete(AffectationAgentChambre).where(
+            AffectationAgentChambre.user_id == agent_id
+        )
+    )
+    mab_res = await db.execute(
+        update(MiseABlanc).where(MiseABlanc.user_id == agent_id).values(user_id=None)
+    )
     await db.commit()
 
     detached: dict[str, int] = {
@@ -530,10 +611,16 @@ async def detach_agent_links(
     }
     aff_arret_detached = int(aff_arret_res.rowcount or 0)
     transport_detached = int(transport_res.rowcount or 0)
+    aff_chambre_detached = int(aff_chambre_res.rowcount or 0)
+    mab_detached = int(mab_res.rowcount or 0)
     if aff_arret_detached > 0:
         detached["affectations_agent_arret"] = aff_arret_detached
     if transport_detached > 0:
         detached["transports"] = transport_detached
+    if aff_chambre_detached > 0:
+        detached["affectations_agent_chambre"] = aff_chambre_detached
+    if mab_detached > 0:
+        detached["mises_a_blanc"] = mab_detached
 
     return {"detached": detached}
 

@@ -260,7 +260,7 @@ export default function PlanningToolbar({
             >
               <option value="planning">Planning</option>
               <option value="transport">Planning transport</option>
-              <option value="base_vie">Planning mise à blanc (en prévision)</option>
+              <option value="base_vie">Planning mise à blanc</option>
             </select>
 
             <select

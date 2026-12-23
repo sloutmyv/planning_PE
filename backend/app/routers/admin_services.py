@@ -8,8 +8,10 @@ from app.core.database import get_db
 from app.core.deps import require_admin
 from app.core.exceptions import AppError
 from app.models.arret_navette import ArretNavette
+from app.models.chambre import Chambre
 from app.models.departement import Departement
 from app.models.jour_ferie import JourFerie
+from app.models.mise_a_blanc import MiseABlanc
 from app.models.plan_roulement import PlanRoulement
 from app.models.plan_roulement_journalier import PlanRoulementJournalier
 from app.models.service import Service
@@ -360,6 +362,53 @@ async def delete_service(
         ).all()
     ]
 
+    chambre_count = int(
+        (
+            await db.execute(
+                select(func.count(Chambre.id)).where(
+                    Chambre.service_id == service_id
+                )
+            )
+        ).scalar_one()
+    )
+    chambre_rows = [
+        (row.id, row.nom)
+        for row in (
+            await db.execute(
+                select(Chambre.id, Chambre.nom)
+                .where(Chambre.service_id == service_id)
+                .order_by(Chambre.nom, Chambre.id)
+                .limit(10)
+            )
+        ).all()
+    ]
+
+    mab_count = int(
+        (
+            await db.execute(
+                select(func.count(MiseABlanc.id)).where(
+                    MiseABlanc.service_id == service_id
+                )
+            )
+        ).scalar_one()
+    )
+    mab_rows = [
+        (row.id, f"{row.date.isoformat()} — {row.chambre_nom}")
+        for row in (
+            await db.execute(
+                select(
+                    MiseABlanc.id,
+                    MiseABlanc.date,
+                    Chambre.nom.label("chambre_nom"),
+                )
+                .join(Chambre, MiseABlanc.chambre_id == Chambre.id)
+                .where(MiseABlanc.service_id == service_id)
+                .order_by(MiseABlanc.date, MiseABlanc.id)
+                .limit(10)
+            )
+        ).all()
+    ]
+
     raise_conflict_in_use(
         entity="service",
         entity_id=service_id,
@@ -383,6 +432,8 @@ async def delete_service(
                 "transport_configs", "Configuration transport", tc_rows, tc_count
             ),
             build_link_group("transports", "Transports", transport_rows, transport_count),
+            build_link_group("chambres", "Chambres", chambre_rows, chambre_count),
+            build_link_group("mises_a_blanc", "Mises à blanc", mab_rows, mab_count),
         ],
         detail="Impossible de supprimer ce service car il est référencé par d'autres enregistrements",
     )
@@ -460,6 +511,16 @@ async def detach_service_links(
         .where(Transport.service_id == service_id)
         .values(service_id=payload.target_service_id)
     )
+    chambre_res = await db.execute(
+        update(Chambre)
+        .where(Chambre.service_id == service_id)
+        .values(service_id=payload.target_service_id)
+    )
+    mab_res = await db.execute(
+        update(MiseABlanc)
+        .where(MiseABlanc.service_id == service_id)
+        .values(service_id=payload.target_service_id)
+    )
     target_tc_exists = (
         await db.execute(
             select(TransportConfig.id).where(
@@ -501,6 +562,8 @@ async def detach_service_links(
     arret_moved = int(arret_res.rowcount or 0)
     trajet_moved = int(trajet_res.rowcount or 0)
     transport_moved = int(transport_res.rowcount or 0)
+    chambre_moved = int(chambre_res.rowcount or 0)
+    mab_moved = int(mab_res.rowcount or 0)
     if arret_moved > 0:
         moved["arrets_navette"] = arret_moved
     if trajet_moved > 0:
@@ -509,5 +572,9 @@ async def detach_service_links(
         moved["transport_configs"] = tc_moved
     if transport_moved > 0:
         moved["transports"] = transport_moved
+    if chambre_moved > 0:
+        moved["chambres"] = chambre_moved
+    if mab_moved > 0:
+        moved["mises_a_blanc"] = mab_moved
 
     return {"moved": moved}

@@ -15,6 +15,7 @@ from app.core.middleware import AdminGuardMiddleware
 from app.routers.admin import router as admin_router
 from app.routers.assignments import router as assignments_router
 from app.routers.auth import router as auth_router
+from app.routers.base_vie import router as base_vie_router
 from app.routers.export import router as export_router
 from app.routers.planning import router as planning_router
 from app.routers.suivi import router as suivi_router
@@ -57,6 +58,7 @@ app.include_router(assignments_router, prefix="/api/v1/assignments")
 app.include_router(suivi_router, prefix="/api/v1/suivi")
 app.include_router(export_router, prefix="/api/v1/export")
 app.include_router(transport_router, prefix="/api/v1/transport")
+app.include_router(base_vie_router, prefix="/api/v1/base-vie")
 
 
 @app.get("/api/v1/health")

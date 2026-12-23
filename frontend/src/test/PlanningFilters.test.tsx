@@ -198,6 +198,9 @@ function mockPlanningApi(user: AuthUser, gridOverrides: Partial<PlanningGrid> = 
     if (urlStr.includes("/api/v1/transport")) {
       return jsonResponse([], 200);
     }
+    if (urlStr.includes("/api/v1/base-vie/mises-a-blanc")) {
+      return jsonResponse([], 200);
+    }
     return jsonResponse({ detail: `Unexpected URL: ${urlStr}` }, 500);
   });
 
@@ -392,11 +395,14 @@ describe("Planning PE — Filtres et navigation", () => {
     expect(await screen.findByRole("region", { name: "Planning transport" })).toBeInTheDocument();
 
     fireEvent.change(viewModeSelect, { target: { value: "base_vie" } });
-    expect(screen.getByText("Module en prévision (Phase 6)")).toBeInTheDocument();
-    expect(screen.getByText("Planning mise à blanc")).toBeInTheDocument();
+    expect(
+      await screen.findByRole("region", { name: "Planning mise à blanc" }),
+    ).toBeInTheDocument();
 
     fireEvent.change(viewModeSelect, { target: { value: "planning" } });
-    expect(screen.queryByText("Module en prévision (Phase 6)")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("region", { name: "Planning mise à blanc" }),
+    ).not.toBeInTheDocument();
 
     fireEvent.click(toggleButton);
     expect(toggleButton).toHaveAttribute("aria-expanded", "false");

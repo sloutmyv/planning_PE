@@ -2,6 +2,7 @@ import { useState, type ComponentType } from "react";
 import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
 import {
   ArrowLeft,
+  BedDouble,
   Building2,
   Bus,
   CalendarDays,
@@ -45,6 +46,7 @@ const ADMIN_NAV_ITEMS: NavItem[] = [
   { label: "Affectations", to: "/admin/affectations", icon: CalendarRange },
   { label: "Jours fériés", to: "/admin/jours-feries", icon: CalendarDays },
   { label: "Transport", to: "/admin/transport", icon: Bus },
+  { label: "Base Vie", to: "/admin/base-vie", icon: BedDouble },
   { label: "Exports & Sauvegarde", to: "/admin/sauvegarde", icon: Database },
   { label: "Paramètres", icon: Settings, disabled: true },
   { label: "Journal", icon: FileText, disabled: true },
