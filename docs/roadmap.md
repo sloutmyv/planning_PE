@@ -710,6 +710,31 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 
 ---
 
+### Bloc 5.4 — Raffinements Suivi des heures
+
+**Objectif** : Restreindre le suivi des heures aux profils Manager+, supprimer le seuil HS et le bandeau KPI, remplacer la synthèse par un histogramme groupé Heures/Créneaux et calculer exactement les repos/congés sur mesure multi-jours à partir du plan de roulement.
+
+**Livrables** :
+- [x] RBAC strict `require_suivi_access` (`backend/app/core/deps.py`, `backend/app/routers/suivi.py`, `backend/app/services/suivi_heures.py`) : `agent` bloqué en `403 SUIVI_ACCESS_DENIED` sur `GET /api/v1/suivi/heures` et `GET /api/v1/export/pdf?type=suivi` ; garde frontend `RequireSuiviAccess` (`App.tsx`) et lien `Suivi heures` masqué pour `agent` (`PlanningPage.tsx`)
+- [x] Suppression du seuil HS et du dépassement hebdo côté suivi/PDF/UI (`HS` affiché directement comme type d'horaire dans `compteurs`, `par_type_horaire` et l'histogramme ; `config.py` et `json_export.py` conservés intacts pour compatibilité v1.0)
+- [x] Calcul exact des congés/repos sur mesure multi-jours (`st.est_heure_repos` et `plan_journalier_id IS NULL`) par intersection batch avec le plan de roulement attendu (`[start_date - 1j, end_date + 1j]`, hors pauses, jours OFF et jours fériés `EquipePosteJourFerie`, déduplication `creneaux` sur les quarts traversant `07:00`, fallback brut sans plan actif)
+- [x] PDF suivi simplifié (`backend/app/services/pdf_export.py`, 7 colonnes dont `Détail types` `CODE: X.XXh (N cr.)`)
+- [x] Histogramme SVG natif (`frontend/src/components/SuiviHistogram.tsx`) avec bascule **Heures / Créneaux**, barres groupées multi-agents + légende interactive, et retrait du bandeau des 4 KPI dans `SuiviHeuresPage.tsx`
+
+**Validation (2026-12-23)** :
+- Revue de code Bloc 5.4 (`Gemini Helium Low`) : OK, 0 bloquant (2 remarques mineures non bloquantes)
+- Build Docker `planning-pe:dev` (`tsc && vite build`) : OK (`8.4s`)
+- Vitest (`frontend-test`) : 12 fichiers / 67 tests passés (`5.60s`, +7 nouveaux tests dans `SuiviHeures.test.tsx`)
+- Pytest (`planning_pe_test`, Redis `/1`) : 153/153 passés en `71.81s` (5 warnings préexistants ; +3 nouveaux tests d'intersection repos sur mesure dans `test_suivi_heures.py`)
+
+**Critères d'acceptation** :
+- Le rôle `agent` est refusé (`403`) sur `/suivi`, `GET /api/v1/suivi/heures` et `GET /api/v1/export/pdf?type=suivi` et ne voit pas le lien `Suivi heures` sur `/planning`
+- Aucun champ `Seuil HS (h)`, aucun dépassement hebdo calculé et aucun bandeau KPI sur `/suivi` (`HS` apparaît directement comme type d'horaire)
+- L'histogramme propose la bascule **Heures / Créneaux** et affiche plusieurs barres groupées par catégorie en mode multi-agents
+- Un congé sur mesure couvrant plusieurs jours ne comptabilise que les heures et créneaux prévus au plan de roulement (hors jours OFF, pauses et jours fériés du poste)
+
+---
+
 ## Phase 6 — Modules Prony (Semaines 11-12)
 
 ### Bloc 6.1 — Transport : référentiels
@@ -849,6 +874,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 5 | 5.1 Compteurs | Validé | 2026-12-23 | 2026-12-23 | a67bc81 |
 | 5 | 5.2 Export PDF | Validé | 2026-12-23 | 2026-12-23 | 9851592 |
 | 5 | 5.3 Export JSON | Validé | 2026-12-23 | 2026-12-23 | 58e6030 |
+| 5 | 5.4 Raffinements suivi | Validé | 2026-12-23 | 2026-12-23 | a7a5894 |
 | 6 | 6.1 Transport ref | À faire | — | — | — |
 | 6 | 6.2 Transport gen | À faire | — | — | — |
 | 6 | 6.3 Base Vie | À faire | — | — | — |

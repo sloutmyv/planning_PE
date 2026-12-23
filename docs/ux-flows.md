@@ -438,7 +438,7 @@ La page d'administration `/admin/affectations` regroupe **3 onglets** :
 | Item | Rôle | URL |
 |------|------|-----|
 | Planning | Tous | /planning |
-| Suivi heures | Tous (périmètre selon rôle) | /suivi |
+| Suivi heures | Manager+ (Manager / Cadre / Admin ; lien masqué et `403` pour Exécutant) — histogramme **Heures / Créneaux** groupé par agent + onglets de détail sans seuil HS ni bandeau KPI | /suivi |
 | Transport | Tous (optionnel) | /transport |
 | Base Vie | Tous (optionnel) | /base-vie |
 | Mon équipe | Manager+ | /team |
