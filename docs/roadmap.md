@@ -719,7 +719,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 3 | 3.4 Raffinements affect. | Validé | 2026-12-23 | 2026-12-23 | ce2b9c9 |
 | 4 | 4.1 Grille | Validé | 2026-12-23 | 2026-12-23 | fee9cf6 |
 | 4 | 4.2 Modif demi-j | Validé | 2026-12-23 | 2026-12-23 | f33bdc1 |
-| 4 | 4.3 Filtres | Validé | 2026-12-23 | 2026-12-23 | — |
+| 4 | 4.3 Filtres | Validé | 2026-12-23 | 2026-12-23 | 4e37e0f |
 | 4 | 4.4 Indicateurs | En cours | 2026-12-23 | — | — |
 | 5 | 5.1 Compteurs | À faire | — | — | — |
 | 5 | 5.2 Export PDF | À faire | — | — | — |
