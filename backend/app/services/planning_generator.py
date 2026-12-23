@@ -931,6 +931,7 @@ async def regenerate_planning_multi(
             existing.heure_fin = target.heure_fin
             existing.statut = AssignmentStatut.planifie
             existing.is_manual = False
+            existing.description = None
             existing.override_reason = None
             existing.override_by = None
             existing.updated_by = current_user.id

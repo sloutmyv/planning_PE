@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useState, type FormEvent } from "react";
 import { Loader2, Trash2 } from "lucide-react";
 import Modal from "../admin/Modal";
 import { ApiError } from "../../lib/api";
@@ -137,6 +137,15 @@ export default function AssignmentEditModal({
   const heureDebutFieldId = useId();
   const dateFinFieldId = useId();
   const heureFinFieldId = useId();
+  const descriptionFieldId = useId();
+
+  const sortedShiftTypes = useMemo(
+    () =>
+      [...shiftTypes].sort((a, b) =>
+        a.code.localeCompare(b.code, "fr", { sensitivity: "base" }),
+      ),
+    [shiftTypes],
+  );
 
   const availablePlans =
     serviceId !== null
@@ -153,6 +162,7 @@ export default function AssignmentEditModal({
   const [heureDebut, setHeureDebut] = useState<string>("07:00");
   const [dateFin, setDateFin] = useState<string>("");
   const [heureFin, setHeureFin] = useState<string>("19:00");
+  const [description, setDescription] = useState<string>("");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -193,6 +203,7 @@ export default function AssignmentEditModal({
     setHeureDebut(initialRange.heureDebut);
     setDateFin(initialRange.dateFin);
     setHeureFin(initialRange.heureFin);
+    setDescription(assignment?.description ?? "");
     setErrorMessage(null);
     setIsSubmitting(false);
     setIsDeleting(false);
@@ -256,6 +267,7 @@ export default function AssignmentEditModal({
             date_fin: dateFin,
             heure_debut: selectedPlan.heure_debut.slice(0, 5),
             heure_fin: selectedPlan.heure_fin.slice(0, 5),
+            description: null,
             check_conflicts: false,
           });
         } else {
@@ -334,6 +346,7 @@ export default function AssignmentEditModal({
           date_fin: dateFin,
           heure_debut: heureDebut,
           heure_fin: heureFin,
+          description: description.trim() || null,
           check_conflicts: false,
         });
       } else {
@@ -348,6 +361,7 @@ export default function AssignmentEditModal({
           poste_id: row.poste_id,
           heure_debut: heureDebut,
           heure_fin: heureFin,
+          description: description.trim() || null,
           statut: "planifie",
           replace_existing: false,
           check_conflicts: false,
@@ -465,6 +479,15 @@ export default function AssignmentEditModal({
                   </dd>
                 </div>
 
+                {assignment.description?.trim() && (
+                  <div className="sm:col-span-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+                    <dt className="text-xs font-medium text-slate-500">Description</dt>
+                    <dd className="mt-0.5 text-sm text-slate-800 whitespace-pre-wrap break-words">
+                      {assignment.description.trim()}
+                    </dd>
+                  </div>
+                )}
+
                 {assignment.is_manual && (
                   <div className="sm:col-span-2 space-y-2">
                     <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-800">
@@ -530,7 +553,6 @@ export default function AssignmentEditModal({
                   return `${item.type_horaire_code}${range}`;
                 })
                 .join(", ")}
-              . Le créneau existant sera automatiquement ajusté si nécessaire.
             </div>
           )}
 
@@ -697,7 +719,7 @@ export default function AssignmentEditModal({
                     className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
                   >
                     <option value="">Sélectionner un type d&apos;horaire…</option>
-                    {shiftTypes.map((st) => (
+                    {sortedShiftTypes.map((st) => (
                       <option key={st.id} value={String(st.id)}>
                         {st.code} — {st.nom}
                       </option>
@@ -783,10 +805,24 @@ export default function AssignmentEditModal({
                     />
                   </div>
                 </div>
-                <p className="text-xs text-slate-500">
-                  Un créneau dépassant 07:00 ou 19:00 ou couvrant plusieurs jours est
-                  automatiquement découpé par demi-journée de 12h.
-                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor={descriptionFieldId}
+                  className="block text-sm font-medium text-slate-700"
+                >
+                  Description
+                </label>
+                <textarea
+                  id={descriptionFieldId}
+                  rows={2}
+                  maxLength={500}
+                  value={description}
+                  onChange={(event) => setDescription(event.target.value)}
+                  placeholder="Ex. Formation, renfort, précision libre (optionnel)…"
+                  className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                />
               </div>
             </>
           )}

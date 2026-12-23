@@ -316,11 +316,15 @@ export default function PlanningToolbar({
               className="h-9 shrink-0 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
             >
               <option value="">Tous types</option>
-              {(meta?.shift_types ?? []).map((shiftType) => (
-                <option key={shiftType.id} value={String(shiftType.id)}>
-                  {shiftType.code} — {shiftType.nom}
-                </option>
-              ))}
+              {[...(meta?.shift_types ?? [])]
+                .sort((a, b) =>
+                  a.code.localeCompare(b.code, "fr", { sensitivity: "base" }),
+                )
+                .map((shiftType) => (
+                  <option key={shiftType.id} value={String(shiftType.id)}>
+                    {shiftType.code} — {shiftType.nom}
+                  </option>
+                ))}
             </select>
 
             {hasAnyResettableFilter && (

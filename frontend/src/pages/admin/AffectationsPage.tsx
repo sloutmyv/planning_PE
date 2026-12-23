@@ -1674,6 +1674,12 @@ export default function AffectationsPage() {
                 )}
                 <span>Appliquer la régénération</span>
               </button>
+              {!isRegenPreviewValid && (
+                <span className="text-xs text-slate-500">
+                  Lancez d&apos;abord « Aperçu de l&apos;impact » pour activer
+                  l&apos;application.
+                </span>
+              )}
             </div>
 
             {regenResult && (

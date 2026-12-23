@@ -1099,6 +1099,11 @@ export default function CalendarGrid({
                                     {details.timeRange}
                                   </span>
                                   <span className="text-slate-300"> · {valueText}</span>
+                                  {a.description?.trim() && (
+                                    <div className="mt-0.5 text-[10px] text-slate-300 whitespace-pre-wrap break-words">
+                                      {a.description.trim()}
+                                    </div>
+                                  )}
                                 </div>
                               </li>
                             );
@@ -1125,6 +1130,9 @@ export default function CalendarGrid({
                   const isRestGroup =
                     groupAssignments.some((a) => a.est_heure_repos) &&
                     groupSummary.totalEffectiveMinutes === 0;
+                  const groupDescription =
+                    groupAssignments.find((a) => a.description?.trim())?.description?.trim() ??
+                    null;
                   const otherList = hovered.otherAssignments ?? [];
                   const distinctDays = hovered.distinctDays ?? [];
                   const activeDaySummary = computeCellEffectiveWorkSummary(
@@ -1144,6 +1152,11 @@ export default function CalendarGrid({
                           ? "Repos · Travail effectif période : 0h"
                           : `Travail effectif période : ${formatDurationHours(groupSummary.totalEffectiveMinutes)}${pauseTotal > 0 ? ` (pause ${formatDurationHours(pauseTotal)})` : ""}`}
                       </div>
+                      {groupDescription && (
+                        <div className="text-[10px] text-slate-300 whitespace-pre-wrap break-words">
+                          {groupDescription}
+                        </div>
+                      )}
                       {otherList.length > 0 && (
                         <ul className="space-y-0.5 border-t border-white/10 pt-1">
                           {otherList.map(({ assignment: other }) => {
@@ -1164,6 +1177,11 @@ export default function CalendarGrid({
                                     {details.timeRange}
                                   </span>
                                   <span className="text-slate-300"> · {valueText}</span>
+                                  {other.description?.trim() && (
+                                    <div className="mt-0.5 text-[10px] text-slate-300 whitespace-pre-wrap break-words">
+                                      {other.description.trim()}
+                                    </div>
+                                  )}
                                 </div>
                               </li>
                             );

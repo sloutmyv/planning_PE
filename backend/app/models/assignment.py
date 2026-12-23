@@ -112,6 +112,7 @@ class Assignment(TimestampMixin, Base):
         server_default="false",
         nullable=False,
     )
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
     override_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     override_by: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"),

@@ -67,7 +67,9 @@ async def list_types_horaire(
 
     total = int((await db.execute(count_stmt)).scalar_one())
     items_stmt = (
-        items_stmt.order_by(ShiftType.code, ShiftType.id)
+        items_stmt.order_by(
+            func.lower(ShiftType.code).asc(), ShiftType.code.asc(), ShiftType.id.asc()
+        )
         .offset((page - 1) * page_size)
         .limit(page_size)
     )

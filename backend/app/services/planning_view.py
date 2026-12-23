@@ -2,7 +2,7 @@
 from datetime import date, time, timedelta
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import assert_service_access
@@ -98,8 +98,9 @@ async def get_planning_meta(db: AsyncSession, current_user: User) -> dict[str, A
     shift_types_rows = (
         await db.execute(
             select(ShiftType).order_by(
-                ShiftType.utilisable_dans_roulement.desc(),
+                func.lower(ShiftType.code).asc(),
                 ShiftType.code.asc(),
+                ShiftType.id.asc(),
             )
         )
     ).scalars().all()
@@ -546,6 +547,7 @@ async def get_planning_grid(
                 "duree_pause_minutes": pause_min,
                 "statut": assign.statut,
                 "is_manual": assign.is_manual,
+                "description": assign.description,
                 "override_reason": assign.override_reason,
                 "poste_id": assign.poste_id,
                 "equipe_id": assign.equipe_id,

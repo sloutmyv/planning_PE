@@ -4,7 +4,6 @@ import {
   AlertCircle,
   AlertTriangle,
   Copy,
-  Info,
   Loader2,
   Plus,
   Search,
@@ -892,15 +891,6 @@ export default function PlansRoulementPage() {
                 </button>
               </div>
             </div>
-
-            <p className="flex items-start gap-1.5 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
-              <Info className="h-3.5 w-3.5 mt-0.5 shrink-0 text-slate-500" aria-hidden="true" />
-              <span>
-                Seuls les roulements journaliers associés à un type d&apos;horaire utilisable en
-                roulement sont proposés. Vous pouvez cumuler plusieurs créneaux sur un même jour
-                (ex. poste 24h/24).
-              </span>
-            </p>
 
             {!form.service_id ? (
               <p className="rounded-lg border border-dashed border-slate-300 px-3 py-4 text-center text-xs text-slate-500">

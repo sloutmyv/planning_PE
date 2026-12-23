@@ -170,6 +170,13 @@ def _assignment_select():
     )
 
 
+def _normalize_description(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    return cleaned if cleaned else None
+
+
 def _build_assignment_out(
     row: Any,
     *,
@@ -223,6 +230,7 @@ def _build_assignment_out(
         duree_pause_minutes=pause_min,
         statut=assign.statut,
         is_manual=assign.is_manual,
+        description=assign.description,
         override_reason=assign.override_reason,
         created_at=assign.created_at,
         updated_at=assign.updated_at,
@@ -399,6 +407,7 @@ def _trim_overlapping_rows(
                 heure_fin=ex_end.time(),
                 statut=existing.statut,
                 is_manual=True,
+                description=existing.description,
                 created_by=current_user.id,
             )
             db.add(back_segment)
@@ -450,6 +459,8 @@ async def _apply_slot_split(
             existing.plan_journalier_id = None
         if "custom_group_id" in new_data:
             existing.custom_group_id = new_data["custom_group_id"]
+        if "description" in new_data:
+            existing.description = new_data["description"]
         if new_data.get("equipe_id") is not None and (
             new_data.get("overwrite_equipe") or existing.equipe_id is None
         ):
@@ -487,6 +498,7 @@ async def _apply_slot_split(
         heure_fin=new_data["heure_fin"],
         statut=new_data["statut"],
         is_manual=True,
+        description=new_data.get("description"),
         override_reason=override_reason,
         override_by=override_by,
         created_by=current_user.id,
@@ -652,10 +664,12 @@ async def bulk_create_assignments(
         eff_type_horaire_id = pj.type_horaire_id
         pj_dj = map_plan_journalier_to_demi_journee(pj.heure_debut, pj.heure_fin)
         eff_plan_journalier_id: int | None = pj.id
+        eff_description: str | None = None
     else:
         assert payload.type_horaire_id is not None
         eff_type_horaire_id = payload.type_horaire_id
         eff_plan_journalier_id = None
+        eff_description = _normalize_description(payload.description)
 
     shift_type = await db.get(ShiftType, eff_type_horaire_id)
     if shift_type is None:
@@ -831,6 +845,7 @@ async def bulk_create_assignments(
                 "heure_debut": seg_start_t,
                 "heure_fin": seg_end_t,
                 "statut": AssignmentStatut.planifie,
+                "description": eff_description,
                 "overwrite_equipe": False,
                 "overwrite_poste": False,
             },
@@ -946,12 +961,14 @@ async def upsert_assignment(
         )
         eff_plan_journalier_id: int | None = pj.id
         eff_custom_group_id: str | None = None
+        eff_description: str | None = None
     else:
         assert payload.type_horaire_id is not None
         assert payload.demi_journee is not None
         eff_type_horaire_id = payload.type_horaire_id
         eff_demi_journee = payload.demi_journee
         eff_plan_journalier_id = None
+        eff_description = _normalize_description(payload.description)
 
     shift_type = await db.get(ShiftType, eff_type_horaire_id)
     if shift_type is None:
@@ -1078,6 +1095,7 @@ async def upsert_assignment(
                     existing.heure_fin = stored_end
                     existing.statut = payload.statut
                     existing.is_manual = True
+                    existing.description = eff_description
                     existing.override_reason = override_reason
                     existing.override_by = override_by
                     existing.updated_by = current_user.id
@@ -1098,6 +1116,7 @@ async def upsert_assignment(
                         heure_fin=stored_end,
                         statut=payload.statut,
                         is_manual=True,
+                        description=eff_description,
                         override_reason=override_reason,
                         override_by=override_by,
                         created_by=current_user.id,
@@ -1127,6 +1146,7 @@ async def upsert_assignment(
                         "heure_debut": stored_start,
                         "heure_fin": stored_end,
                         "statut": payload.statut,
+                        "description": eff_description,
                         "overwrite_equipe": payload.equipe_id is not None,
                         "overwrite_poste": payload.poste_id is not None,
                     },
@@ -1262,6 +1282,7 @@ async def update_assignment(
         same_single_cell = False
         target_heure_debut: datetime.time | None = pj.heure_debut
         target_heure_fin: datetime.time | None = pj.heure_fin
+        target_description: str | None = None
     else:
         if "type_horaire_id" in fields_set:
             if payload.type_horaire_id is None:
@@ -1382,6 +1403,11 @@ async def update_assignment(
         else:
             new_custom_group_id = assignment.custom_group_id
         target_plan_journalier_id = None
+        target_description = (
+            _normalize_description(payload.description)
+            if "description" in fields_set
+            else assignment.description
+        )
 
     is_hs = shift_type.code.upper() == "HS"
     primary_idx = next(
@@ -1438,6 +1464,7 @@ async def update_assignment(
         assignment.heure_debut = p_stored_start
         assignment.heure_fin = p_stored_end
         assignment.is_manual = True
+        assignment.description = target_description
         assignment.override_reason = p_override_reason
         assignment.override_by = p_override_by
         assignment.updated_by = current_user.id
@@ -1522,6 +1549,7 @@ async def update_assignment(
                 "heure_debut": seg_start_t,
                 "heure_fin": seg_end_t,
                 "statut": target_statut,
+                "description": target_description,
                 "overwrite_equipe": False,
                 "overwrite_poste": False,
             }

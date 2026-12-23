@@ -22,6 +22,7 @@ class AssignmentCreateRequest(BaseModel):
     statut: AssignmentStatut = AssignmentStatut.planifie
     override: bool = False
     override_reason: str | None = None
+    description: str | None = Field(default=None, max_length=500)
     replace_existing: bool = True
     check_conflicts: bool = True
 
@@ -57,6 +58,7 @@ class AssignmentUpdateRequest(BaseModel):
     heure_fin: datetime.time | None = None
     override: bool = False
     override_reason: str | None = None
+    description: str | None = Field(default=None, max_length=500)
     check_conflicts: bool = True
 
 
@@ -94,6 +96,7 @@ class AssignmentBulkCreateRequest(BaseModel):
     heure_fin: datetime.time | None = None
     ecraser_existants: bool = False
     mode: Literal["per_day", "continuous"] = "per_day"
+    description: str | None = Field(default=None, max_length=500)
 
     @model_validator(mode="after")
     def validate_bulk_request(self) -> "AssignmentBulkCreateRequest":

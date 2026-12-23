@@ -237,6 +237,10 @@ export default function PlansJournalierPage() {
   const missingPrerequisite = missingServices || missingShiftTypes;
 
   const availableShiftTypes = useMemo(() => {
+    const sortByCode = <T extends { code: string }>(list: T[]) =>
+      [...list].sort((a, b) =>
+        a.code.localeCompare(b.code, "fr", { sensitivity: "base" }),
+      );
     const eligible = shiftTypes.filter((st) => st.utilisable_dans_roulement);
     if (
       editingPlan &&
@@ -244,10 +248,10 @@ export default function PlansJournalierPage() {
     ) {
       const current = shiftTypes.find((st) => st.id === editingPlan.type_horaire_id);
       if (current) {
-        return [current, ...eligible];
+        return sortByCode([current, ...eligible]);
       }
     }
-    return eligible;
+    return sortByCode(eligible);
   }, [editingPlan, shiftTypes]);
 
   const handleSearchChange = (value: string) => {

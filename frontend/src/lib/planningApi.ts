@@ -103,6 +103,7 @@ export interface PlanningCellAssignment {
   custom_group_id?: string | null;
   statut: AssignmentStatut;
   is_manual: boolean;
+  description?: string | null;
   override_reason: string | null;
   poste_id: number | null;
   equipe_id: number | null;
@@ -205,6 +206,7 @@ export interface CreateAssignmentPayload {
   check_conflicts?: boolean;
   override?: boolean;
   override_reason?: string | null;
+  description?: string | null;
 }
 
 export interface UpdateAssignmentPayload {
@@ -219,6 +221,7 @@ export interface UpdateAssignmentPayload {
   check_conflicts?: boolean;
   override?: boolean;
   override_reason?: string | null;
+  description?: string | null;
 }
 
 export interface AssignmentOut extends PlanningCellAssignment {
@@ -238,6 +241,7 @@ export interface BulkCreateAssignmentPayload {
   heure_fin?: string | null;
   ecraser_existants: boolean;
   mode?: "per_day" | "continuous";
+  description?: string | null;
 }
 
 export interface BulkCreateAssignmentResult {

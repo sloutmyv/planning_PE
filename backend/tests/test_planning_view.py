@@ -413,7 +413,7 @@ async def test_planning_meta_scoping_and_auth(
         "Renfort",
         "Rondier",
     ]
-    assert [st["code"] for st in meta_admin["shift_types"]] == ["JT", "NT", "CP"]
+    assert [st["code"] for st in meta_admin["shift_types"]] == ["CP", "JT", "NT"]
     assert meta_admin["default_service_id"] == env["s1"].id
     assert meta_admin["default_departement_id"] is None
     admin_agent_ids = {a["id"] for a in meta_admin["agents"]}
@@ -436,7 +436,7 @@ async def test_planning_meta_scoping_and_auth(
         ]
         assert all(eq["service_id"] == env["s1"].id for eq in meta_user["equipes"])
         assert [p["nom"] for p in meta_user["postes"]] == ["Chef de Bloc", "Rondier"]
-        assert [st["code"] for st in meta_user["shift_types"]] == ["JT", "NT", "CP"]
+        assert [st["code"] for st in meta_user["shift_types"]] == ["CP", "JT", "NT"]
         assert meta_user["default_service_id"] == env["s1"].id
         assert meta_user["default_departement_id"] == env["d1_a"].id
         assert all(a["service_id"] == env["s1"].id for a in meta_user["agents"])
@@ -463,7 +463,7 @@ async def test_planning_meta_scoping_and_auth(
     assert meta_nosvc["equipes"] == []
     assert meta_nosvc["postes"] == []
     assert meta_nosvc["agents"] == []
-    assert [st["code"] for st in meta_nosvc["shift_types"]] == ["JT", "NT", "CP"]
+    assert [st["code"] for st in meta_nosvc["shift_types"]] == ["CP", "JT", "NT"]
     assert meta_nosvc["default_service_id"] is None
     assert meta_nosvc["default_departement_id"] is None
 
@@ -978,3 +978,117 @@ async def test_planning_meta_plans_journalier_repos_durations_and_vacant_rows(
     assert vacant_rows[0]["assignments"][0]["duree_travail_minutes"] == 0
     assert vacant_rows[0]["assignments"][0]["duree_pause_minutes"] == 0
     assert vacant_rows[1]["assignments"] == []
+
+
+@pytest.mark.asyncio
+async def test_replacement_on_same_poste_shows_two_rows_only_during_overlap(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Remplacement sur un même poste : 1 ligne avant, 2 lignes à cheval, 1 ligne après."""
+    env = await _seed_view_env(db_session)
+    vacant = await seed_vacant_agent(db_session)
+    old_agent = User(
+        matricule="E9910",
+        nom="Ancien",
+        prenom="Marc",
+        email="m.ancien@test.local",
+        role=UserRole.agent,
+        service_id=env["s1"].id,
+        departement_id=env["d1_a"].id,
+        equipe_id=env["t1_maint"].id,
+        is_active=True,
+    )
+    db_session.add(old_agent)
+    await db_session.flush()
+
+    db_session.add_all(
+        [
+            EquipePoste(equipe_id=env["t1_maint"].id, poste_id=env["p_rondier"].id, ordre=1),
+            AffectationAgentPoste(
+                user_id=old_agent.id,
+                equipe_id=env["t1_maint"].id,
+                poste_id=env["p_rondier"].id,
+                date_debut=date(2026, 12, 1),
+                date_fin=date(2026, 12, 22),
+            ),
+            AffectationAgentPoste(
+                user_id=vacant.id,
+                equipe_id=env["t1_maint"].id,
+                poste_id=env["p_rondier"].id,
+                date_debut=date(2026, 12, 23),
+                date_fin=None,
+                allow_multi_poste=True,
+            ),
+            Assignment(
+                user_id=old_agent.id,
+                equipe_id=env["t1_maint"].id,
+                poste_id=env["p_rondier"].id,
+                date=date(2026, 12, 10),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=env["st_jt"].id,
+            ),
+            Assignment(
+                user_id=old_agent.id,
+                equipe_id=env["t1_maint"].id,
+                poste_id=env["p_rondier"].id,
+                date=date(2026, 12, 22),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=env["st_jt"].id,
+            ),
+            Assignment(
+                user_id=vacant.id,
+                equipe_id=env["t1_maint"].id,
+                poste_id=env["p_rondier"].id,
+                date=date(2026, 12, 23),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=env["st_cp"].id,
+            ),
+            Assignment(
+                user_id=vacant.id,
+                equipe_id=env["t1_maint"].id,
+                poste_id=env["p_rondier"].id,
+                date=date(2027, 1, 6),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=env["st_cp"].id,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    headers = _auth_headers(env["admin"])
+
+    # 1. Avant la bascule (semaine du 2026-12-10 : 07->13/12) : 1 ligne (old_agent)
+    res_before = await api_client.get(
+        "/api/v1/planning/departement",
+        params={"date": "2026-12-10", "period": "1w", "equipe_id": env["t1_maint"].id},
+        headers=headers,
+    )
+    assert res_before.status_code == 200
+    rows_before = [
+        r for r in res_before.json()["rows"] if r["poste_id"] == env["p_rondier"].id
+    ]
+    assert [r["user_id"] for r in rows_before] == [old_agent.id]
+
+    # 2. À cheval sur la bascule (semaine du 2026-12-23 : 21->27/12) : 2 lignes
+    res_overlap = await api_client.get(
+        "/api/v1/planning/departement",
+        params={"date": "2026-12-23", "period": "1w", "equipe_id": env["t1_maint"].id},
+        headers=headers,
+    )
+    assert res_overlap.status_code == 200
+    rows_overlap = [
+        r for r in res_overlap.json()["rows"] if r["poste_id"] == env["p_rondier"].id
+    ]
+    assert {r["user_id"] for r in rows_overlap} == {old_agent.id, vacant.id}
+
+    # 3. Après la bascule (semaine du 2027-01-06 : 04->10/01) : 1 ligne (vacant)
+    res_after = await api_client.get(
+        "/api/v1/planning/departement",
+        params={"date": "2027-01-06", "period": "1w", "equipe_id": env["t1_maint"].id},
+        headers=headers,
+    )
+    assert res_after.status_code == 200
+    rows_after = [
+        r for r in res_after.json()["rows"] if r["poste_id"] == env["p_rondier"].id
+    ]
+    assert [r["user_id"] for r in rows_after] == [vacant.id]

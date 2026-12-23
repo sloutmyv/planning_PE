@@ -163,6 +163,7 @@ class AssignmentOut(BaseModel):
     duree_pause_minutes: int | None = None
     statut: AssignmentStatut
     is_manual: bool
+    description: str | None = None
     override_reason: str | None
     created_at: datetime.datetime
     updated_at: datetime.datetime
@@ -270,6 +271,7 @@ class PlanningCellAssignmentOut(BaseModel):
     duree_pause_minutes: int | None = None
     statut: AssignmentStatut
     is_manual: bool
+    description: str | None = None
     override_reason: str | None
     poste_id: int | None
     equipe_id: int | None

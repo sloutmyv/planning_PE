@@ -335,6 +335,7 @@ export default function PlanningPage() {
       custom_group_id: saved.custom_group_id,
       statut: saved.statut,
       is_manual: saved.is_manual,
+      description: saved.description ?? null,
       override_reason: saved.override_reason,
       poste_id: saved.poste_id,
       equipe_id: saved.equipe_id,

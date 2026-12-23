@@ -1749,3 +1749,121 @@ async def test_vacant_placeholder_assignment_isolation_by_equipe_poste(
     p1_row = await db_session.get(Assignment, r_p1.json()["id"])
     assert p1_row is not None
     assert p1_row.type_horaire_id == env["st_jt"].id
+
+
+@pytest.mark.asyncio
+async def test_assignment_description_lifecycle(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Vérifie le champ description libre sur POST/PUT/group/bulk, le nettoyage au mode plan et l'exposition grille."""
+    env = await _seed_edit_env(db_session)
+    headers = _auth_headers(env["mgr_a"])
+
+    pj_jt = PlanRoulementJournalier(
+        nom="JT Standard Desc",
+        type_horaire_id=env["st_jt"].id,
+        service_id=env["s1"].id,
+        heure_debut=time(7, 0),
+        heure_fin=time(19, 0),
+    )
+    db_session.add(pj_jt)
+    await db_session.commit()
+
+    # 1. POST sur mesure multi-jours avec description (trim)
+    r_post = await api_client.post(
+        "/api/v1/assignments",
+        headers=headers,
+        json={
+            "user_id": env["agent_a1"].id,
+            "date": "2026-10-05",
+            "date_fin": "2026-10-06",
+            "demi_journee": "07-19",
+            "type_horaire_id": env["st_cp"].id,
+            "description": "  Formation sécurité incendie  ",
+        },
+    )
+    assert r_post.status_code == 201
+    post_body = r_post.json()
+    assert post_body["description"] == "Formation sécurité incendie"
+    assert len(post_body["affected_assignments"]) == 3
+    assert all(
+        a["description"] == "Formation sécurité incendie"
+        for a in post_body["affected_assignments"]
+    )
+    first_id = post_body["id"]
+
+    # Exposition dans GET /api/v1/planning/departement
+    r_grid = await api_client.get(
+        "/api/v1/planning/departement",
+        params={"date": "2026-10-05", "period": "1w", "equipe_id": env["t1_a"].id},
+        headers=headers,
+    )
+    assert r_grid.status_code == 200
+    a1_row = next(r for r in r_grid.json()["rows"] if r["user_id"] == env["agent_a1"].id)
+    assert any(
+        a["id"] == first_id and a["description"] == "Formation sécurité incendie"
+        for a in a1_row["assignments"]
+    )
+
+    # 2. PUT apply_to_group=True met à jour la description sur tout le groupe
+    r_put = await api_client.put(
+        f"/api/v1/assignments/{first_id}",
+        headers=headers,
+        json={
+            "description": "Formation habilitation HT",
+            "apply_to_group": True,
+        },
+    )
+    assert r_put.status_code == 200
+    assert r_put.json()["description"] == "Formation habilitation HT"
+    assert all(
+        a["description"] == "Formation habilitation HT"
+        for a in r_put.json()["affected_assignments"]
+    )
+
+    # 3. PUT avec chaîne vide -> None
+    r_clear = await api_client.put(
+        f"/api/v1/assignments/{first_id}",
+        headers=headers,
+        json={"description": "   ", "apply_to_group": True},
+    )
+    assert r_clear.status_code == 200
+    assert r_clear.json()["description"] is None
+    assert all(a["description"] is None for a in r_clear.json()["affected_assignments"])
+
+    # 4. PUT repassant en plan_journalier_id vide aussi description
+    r_redesc = await api_client.put(
+        f"/api/v1/assignments/{first_id}",
+        headers=headers,
+        json={"description": "Note temporaire"},
+    )
+    assert r_redesc.status_code == 200
+    assert r_redesc.json()["description"] == "Note temporaire"
+
+    r_plan = await api_client.put(
+        f"/api/v1/assignments/{first_id}",
+        headers=headers,
+        json={"plan_journalier_id": pj_jt.id},
+    )
+    assert r_plan.status_code == 200
+    assert r_plan.json()["description"] is None
+
+    # 5. POST /bulk mode continuous transmet description
+    r_bulk = await api_client.post(
+        "/api/v1/assignments/bulk",
+        headers=headers,
+        json={
+            "user_id": env["agent_a1"].id,
+            "date_debut": "2026-10-12",
+            "date_fin": "2026-10-12",
+            "heure_debut": "07:00:00",
+            "heure_fin": "19:00:00",
+            "type_horaire_id": env["st_cp"].id,
+            "mode": "continuous",
+            "description": "Renfort équipe matin",
+            "ecraser_existants": True,
+        },
+    )
+    assert r_bulk.status_code == 200
+    assert r_bulk.json()["created"] == 1
+    assert r_bulk.json()["assignments"][0]["description"] == "Renfort équipe matin"

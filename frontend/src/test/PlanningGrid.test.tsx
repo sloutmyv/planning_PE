@@ -1460,4 +1460,168 @@ describe("Planning PE — Grille planning basique", () => {
       screen.queryByRole("button", { name: /22\/12\/2026 - 07-19 - HS/ }),
     ).not.toBeInTheDocument();
   });
+
+  it("trie les types d'horaire par code, retire les phrases d'aide et affiche la description libre dans l'infobulle", async () => {
+    const adminUser = makeUser({ role: "admin" });
+    const tokenPayload: TokenResponse = {
+      access_token: "token-admin",
+      token_type: "bearer",
+      expires_in: 900,
+      user: adminUser,
+    };
+
+    const meta = makeMeta();
+    meta.shift_types = [
+      {
+        id: 1,
+        code: "RC",
+        nom: "Repos compensateur",
+        couleur: "#22c55e",
+        utilisable_dans_roulement: false,
+      },
+      {
+        id: 2,
+        code: "CP",
+        nom: "Congés payés",
+        couleur: "#10b981",
+        utilisable_dans_roulement: false,
+      },
+      {
+        id: 3,
+        code: "FE",
+        nom: "Formation extérieur",
+        couleur: "#8b5cf6",
+        utilisable_dans_roulement: false,
+      },
+    ];
+
+    const grid = makeGrid({
+      period_start: "2026-12-01",
+      period_end: "2026-12-01",
+      reference_date: "2026-12-01",
+      rows: [
+        {
+          ...makeGrid().rows[0],
+          assignments: [
+            {
+              id: 701,
+              date: "2026-12-01",
+              demi_journee: "07-19",
+              type_horaire_id: 1,
+              type_horaire_code: "RC",
+              type_horaire_nom: "Repos compensateur",
+              type_horaire_couleur: "#22c55e",
+              heure_debut: "07:00",
+              heure_fin: "12:00",
+              duree_travail_minutes: 0,
+              duree_pause_minutes: 0,
+              est_heure_repos: true,
+              statut: "planifie",
+              is_manual: true,
+              override_reason: null,
+              poste_id: 1,
+              equipe_id: 1,
+            },
+          ],
+        },
+      ],
+    });
+
+    const postPayloads: Record<string, unknown>[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url.endsWith("/api/v1/auth/refresh")) return jsonResponse(tokenPayload, 200);
+      if (url.endsWith("/api/v1/planning/meta")) return jsonResponse(meta, 200);
+      if (url.includes("/api/v1/planning/departement")) return jsonResponse(grid, 200);
+      if (url.endsWith("/api/v1/assignments") && method === "POST") {
+        postPayloads.push(init?.body ? JSON.parse(String(init.body)) : {});
+        const created = {
+          id: 702,
+          user_id: 1,
+          user_matricule: "E1001",
+          user_nom: "Dupont",
+          user_prenom: "Jean",
+          date: "2026-12-01",
+          demi_journee: "07-19" as const,
+          type_horaire_id: 3,
+          type_horaire_code: "FE",
+          type_horaire_nom: "Formation extérieur",
+          type_horaire_couleur: "#8b5cf6",
+          heure_debut: "12:00",
+          heure_fin: "19:00",
+          duree_travail_minutes: 420,
+          duree_pause_minutes: 0,
+          description: "Formation incendie bâtiment B",
+          statut: "planifie" as const,
+          is_manual: true,
+          override_reason: null,
+          poste_id: 1,
+          equipe_id: 1,
+          created_at: "2026-12-01T00:00:00Z",
+          updated_at: "2026-12-01T00:00:00Z",
+        };
+        const existing = grid.rows[0].assignments[0];
+        return jsonResponse(
+          {
+            ...created,
+            cell_assignments: [existing, created],
+            affected_assignments: [existing, created],
+          },
+          201,
+        );
+      }
+      return jsonResponse({ detail: `Unexpected URL: ${method} ${url}` }, 500);
+    });
+
+    renderPlanning();
+
+    const addBtn = await screen.findByRole("button", {
+      name: "Ajouter un créneau pour Jean Dupont - 01/12/2026 - 07-19",
+    });
+    fireEvent.click(addBtn);
+
+    const dialog = await screen.findByRole("dialog", { name: "Créer un créneau" });
+
+    // Phrases d'aide retirées
+    expect(
+      within(dialog).queryByText(/Un créneau dépassant 07:00/i),
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).queryByText(/automatiquement ajusté si nécessaire/i),
+    ).not.toBeInTheDocument();
+
+    // Tri alphabétique strict par code
+    const typeSelect = within(dialog).getByLabelText("Type d'horaire") as HTMLSelectElement;
+    const optionLabels = Array.from(typeSelect.options)
+      .slice(1)
+      .map((opt) => opt.textContent);
+    expect(optionLabels).toEqual([
+      "CP — Congés payés",
+      "FE — Formation extérieur",
+      "RC — Repos compensateur",
+    ]);
+
+    fireEvent.change(typeSelect, { target: { value: "3" } });
+    fireEvent.change(within(dialog).getByLabelText("Description"), {
+      target: { value: "Formation incendie bâtiment B" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Enregistrer" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    expect(postPayloads).toHaveLength(1);
+    expect(postPayloads[0].description).toBe("Formation incendie bâtiment B");
+
+    const feButton = screen.getByRole("button", {
+      name: "Jean Dupont - 01/12/2026 - 07-19 - FE",
+    });
+    const feCell = feButton.closest("td");
+    expect(feCell).not.toBeNull();
+    fireEvent.mouseEnter(feCell!);
+    const tooltip = screen.getByRole("tooltip");
+    expect(tooltip.textContent).toContain("Formation incendie bâtiment B");
+  });
 });

@@ -49,7 +49,16 @@ export default function AddSlotModal({
   const dateFinFieldId = useId();
   const heureFinFieldId = useId();
   const typeHoraireFieldId = useId();
+  const descriptionFieldId = useId();
   const overwriteFieldId = useId();
+
+  const sortedShiftTypes = useMemo(
+    () =>
+      [...shiftTypes].sort((a, b) =>
+        a.code.localeCompare(b.code, "fr", { sensitivity: "base" }),
+      ),
+    [shiftTypes],
+  );
 
   const editableAgents = useMemo(() => {
     return agents.filter((agent) => {
@@ -73,6 +82,7 @@ export default function AddSlotModal({
   const [dateFin, setDateFin] = useState<string>("");
   const [heureFin, setHeureFin] = useState<string>("19:00");
   const [typeHoraireId, setTypeHoraireId] = useState<string>("");
+  const [description, setDescription] = useState<string>("");
   const [ecraserExistants, setEcraserExistants] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -88,6 +98,7 @@ export default function AddSlotModal({
     setDateFin(initialDate);
     setHeureFin("19:00");
     setTypeHoraireId("");
+    setDescription("");
     setEcraserExistants(false);
     setErrorMessage(null);
     setIsSubmitting(false);
@@ -179,6 +190,7 @@ export default function AddSlotModal({
         heure_fin: heureFin,
         type_horaire_id: parsedTypeId,
         plan_journalier_id: null,
+        description: description.trim() || null,
         ecraser_existants: ecraserExistants,
         mode: "continuous",
       });
@@ -458,13 +470,31 @@ export default function AddSlotModal({
                   className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
                 >
                   <option value="">Sélectionner un type d&apos;horaire…</option>
-                  {shiftTypes.map((st) => (
+                  {sortedShiftTypes.map((st) => (
                     <option key={st.id} value={String(st.id)}>
                       {st.code} — {st.nom}
                     </option>
                   ))}
                 </select>
               </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor={descriptionFieldId}
+                className="block text-sm font-medium text-slate-700"
+              >
+                Description
+              </label>
+              <textarea
+                id={descriptionFieldId}
+                rows={2}
+                maxLength={500}
+                value={description}
+                onChange={(event) => setDescription(event.target.value)}
+                placeholder="Ex. Formation, renfort, précision libre (optionnel)…"
+                className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+              />
             </div>
           </>
         )}

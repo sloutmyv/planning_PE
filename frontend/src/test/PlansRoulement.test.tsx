@@ -231,6 +231,9 @@ describe("Planning — CRUD Plans roulement multi-semaines et multi-créneaux", 
     const dialog = await screen.findByRole("dialog", { name: /Nouveau plan roulement/i });
     expect(within(dialog).queryByLabelText(/^Type/i)).not.toBeInTheDocument();
     expect(within(dialog).queryByLabelText(/Temps de pause/i)).not.toBeInTheDocument();
+    expect(
+      within(dialog).queryByText(/utilisable en roulement sont proposés/i),
+    ).not.toBeInTheDocument();
 
     await user.type(within(dialog).getByLabelText(/^Nom/i), "Cycle 24h/24");
     await user.selectOptions(within(dialog).getByLabelText(/^Service/i), "1");
