@@ -12,12 +12,6 @@ export interface SuiviTypeHoraireCompteur {
   creneaux: number;
 }
 
-export interface SuiviAgentHS {
-  saisies: number;
-  depassement_hebdo: number;
-  total: number;
-}
-
 export interface SuiviAgentHeures {
   user_id: number;
   matricule: string;
@@ -33,7 +27,6 @@ export interface SuiviAgentHeures {
   heures_repos: number;
   total_heures: number;
   jours_travailles: number;
-  hs: SuiviAgentHS;
   compteurs: SuiviTypeHoraireCompteur[];
 }
 
@@ -44,7 +37,6 @@ export interface SuiviEquipeHeures {
   heures_travaillees: number;
   heures_repos: number;
   total_heures: number;
-  hs_total: number;
 }
 
 export interface SuiviTotaux {
@@ -52,9 +44,6 @@ export interface SuiviTotaux {
   heures_travaillees: number;
   heures_repos: number;
   total_heures: number;
-  hs_saisies: number;
-  hs_depassement_hebdo: number;
-  hs_total: number;
 }
 
 export interface SuiviHeuresResponse {
@@ -62,7 +51,6 @@ export interface SuiviHeuresResponse {
     start: string;
     end: string;
   };
-  seuil_hebdo_heures: number;
   agents: SuiviAgentHeures[];
   par_equipe: SuiviEquipeHeures[];
   par_type_horaire: SuiviTypeHoraireCompteur[];
@@ -77,7 +65,6 @@ export interface GetSuiviHeuresParams {
   equipe_id?: number;
   user_id?: number;
   type_horaire_id?: number;
-  seuil_hebdo_heures?: number;
 }
 
 export async function getSuiviHeures(
@@ -95,9 +82,6 @@ export async function getSuiviHeures(
   if (params.user_id !== undefined) query.set("user_id", String(params.user_id));
   if (params.type_horaire_id !== undefined) {
     query.set("type_horaire_id", String(params.type_horaire_id));
-  }
-  if (params.seuil_hebdo_heures !== undefined) {
-    query.set("seuil_hebdo_heures", String(params.seuil_hebdo_heures));
   }
 
   const qs = query.toString();

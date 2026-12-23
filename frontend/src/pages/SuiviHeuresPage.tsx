@@ -9,10 +9,8 @@ import {
   Loader2,
   LogOut,
   ShieldCheck,
-  Timer,
-  Umbrella,
-  Users,
 } from "lucide-react";
+import SuiviHistogram from "../components/SuiviHistogram";
 import { useAuth } from "../context/AuthContext";
 import { ApiError, type UserRole } from "../lib/api";
 import { downloadPdfExport } from "../lib/exportApi";
@@ -88,7 +86,6 @@ export default function SuiviHeuresPage() {
   const [equipeId, setEquipeId] = useState<string>("");
   const [agentId, setAgentId] = useState<string>("");
   const [typeHoraireId, setTypeHoraireId] = useState<string>("");
-  const [seuilInput, setSeuilInput] = useState<string>("39");
 
   const [meta, setMeta] = useState<PlanningMeta | null>(null);
   const [data, setData] = useState<SuiviHeuresResponse | null>(null);
@@ -100,7 +97,6 @@ export default function SuiviHeuresPage() {
   const [exportError, setExportError] = useState<string | null>(null);
 
   const isAdmin = user?.role === "admin";
-  const isAgent = user?.role === "agent";
 
   useEffect(() => {
     let active = true;
@@ -127,14 +123,6 @@ export default function SuiviHeuresPage() {
     };
   }, []);
 
-  const parsedSeuil = useMemo(() => {
-    const val = Number(seuilInput);
-    if (!Number.isFinite(val) || val < 1 || val > 80) {
-      return undefined;
-    }
-    return val;
-  }, [seuilInput]);
-
   useEffect(() => {
     let active = true;
 
@@ -149,7 +137,7 @@ export default function SuiviHeuresPage() {
         const parsedServiceId = parseOptionalPositiveInt(serviceId);
         const parsedDepartementId = parseOptionalPositiveInt(departementId);
         const parsedEquipeId = parseOptionalPositiveInt(equipeId);
-        const parsedAgentId = isAgent && user ? user.id : parseOptionalPositiveInt(agentId);
+        const parsedAgentId = parseOptionalPositiveInt(agentId);
         const parsedTypeHoraireId = parseOptionalPositiveInt(typeHoraireId);
 
         if (isAdmin && parsedServiceId !== undefined) params.service_id = parsedServiceId;
@@ -157,7 +145,6 @@ export default function SuiviHeuresPage() {
         if (parsedEquipeId !== undefined) params.equipe_id = parsedEquipeId;
         if (parsedAgentId !== undefined) params.user_id = parsedAgentId;
         if (parsedTypeHoraireId !== undefined) params.type_horaire_id = parsedTypeHoraireId;
-        if (parsedSeuil !== undefined) params.seuil_hebdo_heures = parsedSeuil;
 
         const response = await getSuiviHeures(params);
         if (!active) return;
@@ -189,10 +176,7 @@ export default function SuiviHeuresPage() {
     equipeId,
     agentId,
     typeHoraireId,
-    parsedSeuil,
     isAdmin,
-    isAgent,
-    user,
   ]);
 
   const services = meta?.services ?? [];
@@ -260,8 +244,7 @@ export default function SuiviHeuresPage() {
         service_id: isAdmin ? parseOptionalPositiveInt(serviceId) : undefined,
         departement_id: parseOptionalPositiveInt(departementId),
         equipe_id: parseOptionalPositiveInt(equipeId),
-        user_id: isAgent && user ? user.id : parseOptionalPositiveInt(agentId),
-        seuil_hebdo_heures: parsedSeuil,
+        user_id: parseOptionalPositiveInt(agentId),
       });
     } catch (err) {
       if (err instanceof ApiError) {
@@ -289,16 +272,6 @@ export default function SuiviHeuresPage() {
       }
       return next;
     });
-  };
-
-  const totaux = data?.totaux ?? {
-    nb_agents: 0,
-    heures_travaillees: 0,
-    heures_repos: 0,
-    total_heures: 0,
-    hs_saisies: 0,
-    hs_depassement_hebdo: 0,
-    hs_total: 0,
   };
 
   return (
@@ -519,32 +492,19 @@ export default function SuiviHeuresPage() {
               <label htmlFor="suivi-agent" className="text-xs font-medium text-slate-600">
                 Agent
               </label>
-              {isAgent && user ? (
-                <select
-                  id="suivi-agent"
-                  value={String(user.id)}
-                  disabled
-                  className="h-9 rounded-md border border-slate-200 bg-slate-100 px-2.5 text-sm text-slate-700"
-                >
-                  <option value={String(user.id)}>
-                    {user.nom} {user.prenom} ({user.matricule})
+              <select
+                id="suivi-agent"
+                value={agentId}
+                onChange={(e) => setAgentId(e.target.value)}
+                className="h-9 rounded-md border border-slate-300 bg-white px-2.5 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+              >
+                <option value="">Tous les agents</option>
+                {filteredAgents.map((a) => (
+                  <option key={a.id} value={String(a.id)}>
+                    {a.nom} {a.prenom} ({a.matricule})
                   </option>
-                </select>
-              ) : (
-                <select
-                  id="suivi-agent"
-                  value={agentId}
-                  onChange={(e) => setAgentId(e.target.value)}
-                  className="h-9 rounded-md border border-slate-300 bg-white px-2.5 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
-                >
-                  <option value="">Tous les agents</option>
-                  {filteredAgents.map((a) => (
-                    <option key={a.id} value={String(a.id)}>
-                      {a.nom} {a.prenom} ({a.matricule})
-                    </option>
-                  ))}
-                </select>
-              )}
+                ))}
+              </select>
             </div>
 
             <div className="flex flex-col gap-1 min-w-[180px]">
@@ -565,75 +525,6 @@ export default function SuiviHeuresPage() {
                 ))}
               </select>
             </div>
-
-            <div className="flex flex-col gap-1 w-28">
-              <label htmlFor="suivi-seuil-hs" className="text-xs font-medium text-slate-600">
-                Seuil HS (h)
-              </label>
-              <input
-                id="suivi-seuil-hs"
-                type="number"
-                min={1}
-                max={80}
-                step={0.5}
-                value={seuilInput}
-                onChange={(e) => setSeuilInput(e.target.value)}
-                className="h-9 rounded-md border border-slate-300 bg-white px-2.5 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
-              />
-            </div>
-          </div>
-        </section>
-
-        <section
-          aria-label="Indicateurs clés"
-          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3"
-        >
-          <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-            <div className="flex items-center justify-between text-slate-500">
-              <span className="text-xs font-medium uppercase tracking-wide">
-                Heures travaillées
-              </span>
-              <Clock className="h-4 w-4 text-blue-600" aria-hidden="true" />
-            </div>
-            <p className="mt-2 text-2xl font-bold text-slate-900">
-              {formatHeures(totaux.heures_travaillees)}
-            </p>
-          </div>
-
-          <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-            <div className="flex items-center justify-between text-slate-500">
-              <span className="text-xs font-medium uppercase tracking-wide">
-                Heures sup. (HS)
-              </span>
-              <Timer className="h-4 w-4 text-amber-600" aria-hidden="true" />
-            </div>
-            <p className="mt-2 text-2xl font-bold text-slate-900">
-              {formatHeures(totaux.hs_total)}
-            </p>
-            <p className="mt-1 text-xs text-slate-500">
-              Saisies : {formatHeures(totaux.hs_saisies)} · Dépassement :{" "}
-              {formatHeures(totaux.hs_depassement_hebdo)}
-            </p>
-          </div>
-
-          <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-            <div className="flex items-center justify-between text-slate-500">
-              <span className="text-xs font-medium uppercase tracking-wide">
-                Repos &amp; absences
-              </span>
-              <Umbrella className="h-4 w-4 text-emerald-600" aria-hidden="true" />
-            </div>
-            <p className="mt-2 text-2xl font-bold text-slate-900">
-              {formatHeures(totaux.heures_repos)}
-            </p>
-          </div>
-
-          <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-            <div className="flex items-center justify-between text-slate-500">
-              <span className="text-xs font-medium uppercase tracking-wide">Agents</span>
-              <Users className="h-4 w-4 text-slate-600" aria-hidden="true" />
-            </div>
-            <p className="mt-2 text-2xl font-bold text-slate-900">{totaux.nb_agents}</p>
           </div>
         </section>
 
@@ -658,7 +549,10 @@ export default function SuiviHeuresPage() {
         )}
 
         {!isLoading && !error && data && (
-          <section className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+          <>
+            <SuiviHistogram data={data} />
+
+            <section className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
             <div
               role="tablist"
               aria-label="Vues du suivi des heures"
@@ -724,9 +618,6 @@ export default function SuiviHeuresPage() {
                           Repos
                         </th>
                         <th className="px-4 py-3 text-right" scope="col">
-                          HS (saisies / dép. / total)
-                        </th>
-                        <th className="px-4 py-3 text-right" scope="col">
                           Total
                         </th>
                         <th className="px-4 py-3 text-right" scope="col">
@@ -770,13 +661,6 @@ export default function SuiviHeuresPage() {
                               <td className="px-4 py-3 whitespace-nowrap text-right text-slate-700">
                                 {formatHeures(agent.heures_repos)}
                               </td>
-                              <td className="px-4 py-3 whitespace-nowrap text-right text-slate-700">
-                                {formatHeures(agent.hs.saisies)} /{" "}
-                                {formatHeures(agent.hs.depassement_hebdo)} /{" "}
-                                <span className="font-semibold text-amber-700">
-                                  {formatHeures(agent.hs.total)}
-                                </span>
-                              </td>
                               <td className="px-4 py-3 whitespace-nowrap text-right font-semibold text-slate-900">
                                 {formatHeures(agent.total_heures)}
                               </td>
@@ -786,7 +670,7 @@ export default function SuiviHeuresPage() {
                             </tr>
                             {isExpanded && (
                               <tr className="bg-slate-50/80">
-                                <td colSpan={8} className="px-6 py-3">
+                                <td colSpan={7} className="px-6 py-3">
                                   {agent.compteurs.length === 0 ? (
                                     <p className="text-xs text-slate-500">
                                       Aucun compteur par type horaire.
@@ -864,9 +748,6 @@ export default function SuiviHeuresPage() {
                           Repos
                         </th>
                         <th className="px-4 py-3 text-right" scope="col">
-                          HS
-                        </th>
-                        <th className="px-4 py-3 text-right" scope="col">
                           Total
                         </th>
                       </tr>
@@ -883,9 +764,6 @@ export default function SuiviHeuresPage() {
                           </td>
                           <td className="px-4 py-3 text-right text-slate-700">
                             {formatHeures(eq.heures_repos)}
-                          </td>
-                          <td className="px-4 py-3 text-right font-semibold text-amber-700">
-                            {formatHeures(eq.hs_total)}
                           </td>
                           <td className="px-4 py-3 text-right font-semibold text-slate-900">
                             {formatHeures(eq.total_heures)}
@@ -968,7 +846,8 @@ export default function SuiviHeuresPage() {
                 )}
               </div>
             )}
-          </section>
+            </section>
+          </>
         )}
       </main>
     </div>

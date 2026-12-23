@@ -1,6 +1,7 @@
 """Tests unitaires et d'intégration pour les compteurs d'heures (Bloc 5.1)."""
 import calendar
-from datetime import date, time, timedelta
+from datetime import date, datetime, time, timedelta
+import uuid
 
 import httpx
 import pytest
@@ -9,17 +10,26 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.security import create_access_token
 from app.core.seed import seed_vacant_agent
 from app.models import (
+    AffectationAgentPoste,
+    AffectationPlanPoste,
     Assignment,
     AssignmentStatut,
     DemiJournee,
     Departement,
+    EquipePoste,
+    EquipePosteJourFerie,
+    JourFerie,
+    PlanRoulement,
     PlanRoulementJournalier,
+    Poste,
     Service,
     ShiftType,
     Team,
+    TypeJourFerie,
     User,
     UserRole,
 )
+from app.services.time_utils import slice_interval_to_half_days
 
 
 def _auth_headers(user: User) -> dict[str, str]:
@@ -289,7 +299,7 @@ async def test_suivi_pause_and_rest_hours(
     assert resp.status_code == 200
     data = resp.json()
 
-    assert data["seuil_hebdo_heures"] == 39.0
+    assert "seuil_hebdo_heures" not in data
     assert len(data["agents"]) == 1
     ag = data["agents"][0]
     assert ag["user_id"] == agent.id
@@ -297,7 +307,7 @@ async def test_suivi_pause_and_rest_hours(
     assert ag["heures_repos"] == 11.0
     assert ag["total_heures"] == 34.0
     assert ag["jours_travailles"] == 2
-    assert ag["hs"] == {"saisies": 0.0, "depassement_hebdo": 0.0, "total": 0.0}
+    assert "hs" not in ag
 
     compteurs = {c["type_horaire_code"]: c for c in ag["compteurs"]}
     assert set(compteurs.keys()) == {"JT", "CP"}
@@ -315,101 +325,16 @@ async def test_suivi_pause_and_rest_hours(
 
 
 @pytest.mark.asyncio
-async def test_suivi_hs_additive_no_double_counting(
+async def test_suivi_hs_in_compteurs_without_weekly_threshold(
     api_client: httpx.AsyncClient, db_session: AsyncSession
 ) -> None:
-    """Vérifie la formule HS additive sans double comptage sur 3 semaines ISO distinctes."""
+    """Vérifie que HS apparaît directement dans compteurs et par_type_horaire sans seuil hebdo."""
     env = await _seed_suivi_env(db_session)
     agent = env["agent_a1"]
 
-    # Semaine 1 (2026-04-06 .. 2026-04-12) : 30h JT + 2h HS => saisies=2, dep=0, total=2
-    # Semaine 2 (2026-04-13 .. 2026-04-19) : 40h JT + 2h HS => saisies=2, dep=1, total=3
-    # Semaine 3 (2026-04-20 .. 2026-04-26) : 48h JT + 0h HS => saisies=0, dep=9, total=9
+    # Semaine avec 48h JT (4x12h) + 2h HS : pas de calcul de dépassement hebdo,
+    # HS est compté directement comme un type horaire travaillé classique.
     rows = [
-        # S1 : 30h JT (3x10h) + 2h HS
-        Assignment(
-            user_id=agent.id,
-            equipe_id=env["t1_a"].id,
-            date=date(2026, 4, 6),
-            demi_journee=DemiJournee.jour,
-            type_horaire_id=env["st_jt"].id,
-            heure_debut=time(7, 0),
-            heure_fin=time(17, 0),
-        ),
-        Assignment(
-            user_id=agent.id,
-            equipe_id=env["t1_a"].id,
-            date=date(2026, 4, 7),
-            demi_journee=DemiJournee.jour,
-            type_horaire_id=env["st_jt"].id,
-            heure_debut=time(7, 0),
-            heure_fin=time(17, 0),
-        ),
-        Assignment(
-            user_id=agent.id,
-            equipe_id=env["t1_a"].id,
-            date=date(2026, 4, 8),
-            demi_journee=DemiJournee.jour,
-            type_horaire_id=env["st_jt"].id,
-            heure_debut=time(7, 0),
-            heure_fin=time(17, 0),
-        ),
-        Assignment(
-            user_id=agent.id,
-            equipe_id=env["t1_a"].id,
-            date=date(2026, 4, 9),
-            demi_journee=DemiJournee.jour,
-            type_horaire_id=env["st_hs"].id,
-            heure_debut=time(7, 0),
-            heure_fin=time(9, 0),
-        ),
-        # S2 : 40h JT (4x10h) + 2h HS
-        Assignment(
-            user_id=agent.id,
-            equipe_id=env["t1_a"].id,
-            date=date(2026, 4, 13),
-            demi_journee=DemiJournee.jour,
-            type_horaire_id=env["st_jt"].id,
-            heure_debut=time(7, 0),
-            heure_fin=time(17, 0),
-        ),
-        Assignment(
-            user_id=agent.id,
-            equipe_id=env["t1_a"].id,
-            date=date(2026, 4, 14),
-            demi_journee=DemiJournee.jour,
-            type_horaire_id=env["st_jt"].id,
-            heure_debut=time(7, 0),
-            heure_fin=time(17, 0),
-        ),
-        Assignment(
-            user_id=agent.id,
-            equipe_id=env["t1_a"].id,
-            date=date(2026, 4, 15),
-            demi_journee=DemiJournee.jour,
-            type_horaire_id=env["st_jt"].id,
-            heure_debut=time(7, 0),
-            heure_fin=time(17, 0),
-        ),
-        Assignment(
-            user_id=agent.id,
-            equipe_id=env["t1_a"].id,
-            date=date(2026, 4, 16),
-            demi_journee=DemiJournee.jour,
-            type_horaire_id=env["st_jt"].id,
-            heure_debut=time(7, 0),
-            heure_fin=time(17, 0),
-        ),
-        Assignment(
-            user_id=agent.id,
-            equipe_id=env["t1_a"].id,
-            date=date(2026, 4, 17),
-            demi_journee=DemiJournee.jour,
-            type_horaire_id=env["st_hs"].id,
-            heure_debut=time(7, 0),
-            heure_fin=time(9, 0),
-        ),
-        # S3 : 48h JT (4x12h)
         Assignment(
             user_id=agent.id,
             equipe_id=env["t1_a"].id,
@@ -446,66 +371,55 @@ async def test_suivi_hs_additive_no_double_counting(
             heure_debut=time(7, 0),
             heure_fin=time(19, 0),
         ),
+        Assignment(
+            user_id=agent.id,
+            equipe_id=env["t1_a"].id,
+            date=date(2026, 4, 24),
+            demi_journee=DemiJournee.jour,
+            type_horaire_id=env["st_hs"].id,
+            heure_debut=time(7, 0),
+            heure_fin=time(9, 0),
+        ),
     ]
     db_session.add_all(rows)
     await db_session.commit()
 
-    headers = _auth_headers(env["admin"])
-
-    # Vérifie chaque semaine individuellement
-    r_s1 = await api_client.get(
-        "/api/v1/suivi/heures",
-        params={"start_date": "2026-04-06", "end_date": "2026-04-12"},
-        headers=headers,
-    )
-    assert r_s1.status_code == 200
-    assert r_s1.json()["agents"][0]["hs"] == {
-        "saisies": 2.0,
-        "depassement_hebdo": 0.0,
-        "total": 2.0,
-    }
-
-    r_s2 = await api_client.get(
-        "/api/v1/suivi/heures",
-        params={"start_date": "2026-04-13", "end_date": "2026-04-19"},
-        headers=headers,
-    )
-    assert r_s2.status_code == 200
-    assert r_s2.json()["agents"][0]["hs"] == {
-        "saisies": 2.0,
-        "depassement_hebdo": 1.0,
-        "total": 3.0,
-    }
-
-    r_s3 = await api_client.get(
-        "/api/v1/suivi/heures",
-        params={"start_date": "2026-04-20", "end_date": "2026-04-26"},
-        headers=headers,
-    )
-    assert r_s3.status_code == 200
-    assert r_s3.json()["agents"][0]["hs"] == {
-        "saisies": 0.0,
-        "depassement_hebdo": 9.0,
-        "total": 9.0,
-    }
-
-    # Vérifie la somme sur le mois complet (2+2=4 saisies, 0+1+9=10 dep, total=14)
-    r_all = await api_client.get(
+    resp = await api_client.get(
         "/api/v1/suivi/heures",
         params={"start_date": "2026-04-01", "end_date": "2026-04-30"},
-        headers=headers,
+        headers=_auth_headers(env["admin"]),
     )
-    assert r_all.status_code == 200
-    payload = r_all.json()
-    assert payload["agents"][0]["heures_travaillees"] == 122.0
-    assert payload["agents"][0]["hs"] == {
-        "saisies": 4.0,
-        "depassement_hebdo": 10.0,
-        "total": 14.0,
+    assert resp.status_code == 200
+    payload = resp.json()
+
+    assert "seuil_hebdo_heures" not in payload
+    assert payload["totaux"] == {
+        "nb_agents": 1,
+        "heures_travaillees": 50.0,
+        "heures_repos": 0.0,
+        "total_heures": 50.0,
     }
-    assert payload["totaux"]["hs_saisies"] == 4.0
-    assert payload["totaux"]["hs_depassement_hebdo"] == 10.0
-    assert payload["totaux"]["hs_total"] == 14.0
+    assert "hs_total" not in payload["par_equipe"][0]
+
+    ag = payload["agents"][0]
+    assert "hs" not in ag
+    assert ag["heures_travaillees"] == 50.0
+    assert ag["jours_travailles"] == 5
+
+    ag_compteurs = {c["type_horaire_code"]: c for c in ag["compteurs"]}
+    assert ag_compteurs["HS"]["heures"] == 2.0
+    assert ag_compteurs["HS"]["minutes"] == 120
+    assert ag_compteurs["HS"]["jours"] == 1
+    assert ag_compteurs["HS"]["creneaux"] == 1
+    assert ag_compteurs["HS"]["est_heure_repos"] is False
+    assert ag_compteurs["JT"]["heures"] == 48.0
+    assert ag_compteurs["JT"]["creneaux"] == 4
+
+    global_types = {t["type_horaire_code"]: t for t in payload["par_type_horaire"]}
+    assert global_types["HS"]["heures"] == 2.0
+    assert global_types["HS"]["creneaux"] == 1
+    assert global_types["JT"]["heures"] == 48.0
+    assert global_types["JT"]["creneaux"] == 4
 
 
 @pytest.mark.asyncio
@@ -604,7 +518,6 @@ async def test_suivi_exclusions_filters_and_aggregations(
     assert [a["matricule"] for a in data["agents"]] == ["AG_A1", "AG_B1", "AG_NT"]
     assert data["totaux"]["nb_agents"] == 3
     assert data["totaux"]["heures_travaillees"] == 30.0
-    assert data["totaux"]["hs_total"] == 2.0
 
     # par_equipe trié par equipe_nom.lower() ("Quart A", "Quart B", "Sans équipe")
     assert [e["equipe_nom"] for e in data["par_equipe"]] == [
@@ -658,25 +571,6 @@ async def test_suivi_exclusions_filters_and_aggregations(
     assert r_type.status_code == 200
     assert [a["user_id"] for a in r_type.json()["agents"]] == [env["agent_b1"].id]
     assert r_type.json()["totaux"]["heures_travaillees"] == 2.0
-
-    # Filtre seuil_hebdo_heures personnalisé (ex: 6h -> agent_a1 10h => 4h depassement)
-    r_seuil = await api_client.get(
-        "/api/v1/suivi/heures",
-        params={
-            "start_date": "2026-05-01",
-            "end_date": "2026-05-31",
-            "user_id": env["agent_a1"].id,
-            "seuil_hebdo_heures": 6.0,
-        },
-        headers=headers,
-    )
-    assert r_seuil.status_code == 200
-    assert r_seuil.json()["seuil_hebdo_heures"] == 6.0
-    assert r_seuil.json()["agents"][0]["hs"] == {
-        "saisies": 0.0,
-        "depassement_hebdo": 4.0,
-        "total": 4.0,
-    }
 
 
 @pytest.mark.asyncio
@@ -756,28 +650,14 @@ async def test_suivi_rbac(
     r_unauth = await api_client.get("/api/v1/suivi/heures", params=base_params)
     assert r_unauth.status_code == 401
 
-    # Agent : voit uniquement lui-même, 403 si autre user/équipe/service
+    # Agent : accès interdit (403 SUIVI_ACCESS_DENIED)
     r_ag = await api_client.get(
         "/api/v1/suivi/heures",
         params=base_params,
         headers=_auth_headers(env["agent_a1"]),
     )
-    assert r_ag.status_code == 200
-    assert [a["user_id"] for a in r_ag.json()["agents"]] == [env["agent_a1"].id]
-
-    r_ag_403 = await api_client.get(
-        "/api/v1/suivi/heures",
-        params={**base_params, "user_id": env["agent_b1"].id},
-        headers=_auth_headers(env["agent_a1"]),
-    )
-    assert r_ag_403.status_code == 403
-
-    r_ag_team_403 = await api_client.get(
-        "/api/v1/suivi/heures",
-        params={**base_params, "equipe_id": env["t1_b"].id},
-        headers=_auth_headers(env["agent_a1"]),
-    )
-    assert r_ag_team_403.status_code == 403
+    assert r_ag.status_code == 403
+    assert r_ag.json()["code"] == "SUIVI_ACCESS_DENIED"
 
     # Manager : mgr_a gère t1_a (equipe_id) et t1_b (manager_id), pas t1_c ni t2
     r_mgr = await api_client.get(
@@ -867,7 +747,7 @@ async def test_suivi_rbac(
 async def test_suivi_validation_422(
     api_client: httpx.AsyncClient, db_session: AsyncSession
 ) -> None:
-    """Vérifie les erreurs 422 de validation (dates inversées, > 366j, seuil invalide)."""
+    """Vérifie les erreurs 422 de validation (dates inversées, > 366j)."""
     env = await _seed_suivi_env(db_session)
     await db_session.commit()
     headers = _auth_headers(env["admin"])
@@ -892,16 +772,373 @@ async def test_suivi_validation_422(
     assert r_too_long.status_code == 422
     assert r_too_long.json()["code"] == "VALIDATION_ERROR"
 
-    # seuil <= 0 et > 80
-    for bad_seuil in [0, -5, 80.5]:
-        r_bad_seuil = await api_client.get(
-            "/api/v1/suivi/heures",
-            params={
-                "start_date": "2026-04-01",
-                "end_date": "2026-04-30",
-                "seuil_hebdo_heures": bad_seuil,
-            },
-            headers=headers,
+
+@pytest.mark.asyncio
+async def test_suivi_custom_rest_intersects_expected_plan_pe01(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Congé CP continu du 21 au 24 déc. (7 tranches = 84h brutes) avec PE01 les 21-22 et OFF les 23-24 -> 20h, 2 cr., 2 j."""
+    env = await _seed_suivi_env(db_session)
+    agent = env["agent_a1"]
+    team = env["t1_a"]
+    svc = env["s1"]
+
+    poste = Poste(nom="Chef de quart")
+    pj_pe01 = PlanRoulementJournalier(
+        nom="PE01",
+        type_horaire_id=env["st_jt"].id,
+        heure_debut=time(7, 0),
+        heure_fin=time(19, 0),
+        pause_debut=time(12, 0),
+        pause_fin=time(14, 0),
+        service_id=svc.id,
+    )
+    db_session.add_all([poste, pj_pe01])
+    await db_session.flush()
+
+    ep = EquipePoste(equipe_id=team.id, poste_id=poste.id, ordre=1)
+    plan = PlanRoulement(
+        nom="Plan PE01 2j ON 5j OFF",
+        service_id=svc.id,
+        duree_semaines=1,
+        sequence=[
+            {
+                "semaine": 1,
+                "jours": [
+                    {"jour": 1, "plan_journalier_ids": [pj_pe01.id]},
+                    {"jour": 2, "plan_journalier_ids": [pj_pe01.id]},
+                ],
+            }
+        ],
+    )
+    db_session.add_all([ep, plan])
+    await db_session.flush()
+
+    db_session.add_all(
+        [
+            AffectationAgentPoste(
+                user_id=agent.id,
+                equipe_id=team.id,
+                poste_id=poste.id,
+                date_debut=date(2026, 12, 1),
+            ),
+            AffectationPlanPoste(
+                plan_roulement_id=plan.id,
+                equipe_id=team.id,
+                poste_id=poste.id,
+                date_debut=date(2026, 12, 21),
+            ),
+        ]
+    )
+
+    group_id = str(uuid.uuid4())
+    slices = slice_interval_to_half_days(
+        datetime(2026, 12, 21, 7, 0),
+        datetime(2026, 12, 24, 19, 0),
+    )
+    assert len(slices) == 7
+    for s_date, s_dj, s_start, s_end in slices:
+        db_session.add(
+            Assignment(
+                user_id=agent.id,
+                equipe_id=team.id,
+                poste_id=poste.id,
+                date=s_date,
+                demi_journee=s_dj,
+                type_horaire_id=env["st_cp"].id,
+                plan_journalier_id=None,
+                custom_group_id=group_id,
+                heure_debut=s_start,
+                heure_fin=s_end,
+                statut=AssignmentStatut.confirme,
+            )
         )
-        assert r_bad_seuil.status_code == 422
-        assert r_bad_seuil.json()["code"] == "VALIDATION_ERROR"
+    await db_session.commit()
+
+    resp = await api_client.get(
+        "/api/v1/suivi/heures",
+        params={"start_date": "2026-12-01", "end_date": "2026-12-31"},
+        headers=_auth_headers(env["admin"]),
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+
+    assert len(data["agents"]) == 1
+    ag = data["agents"][0]
+    assert ag["heures_travaillees"] == 0.0
+    assert ag["heures_repos"] == 20.0
+    assert ag["total_heures"] == 20.0
+    assert ag["jours_travailles"] == 0
+
+    cp = ag["compteurs"][0]
+    assert cp["type_horaire_code"] == "CP"
+    assert cp["heures"] == 20.0
+    assert cp["minutes"] == 1200
+    assert cp["jours"] == 2
+    assert cp["creneaux"] == 2
+
+    assert len(data["par_type_horaire"]) == 1
+    g_cp = data["par_type_horaire"][0]
+    assert g_cp["type_horaire_code"] == "CP"
+    assert g_cp["heures"] == 20.0
+    assert g_cp["jours"] == 2
+    assert g_cp["creneaux"] == 2
+
+
+@pytest.mark.asyncio
+async def test_suivi_custom_rest_night_shift_holiday_partial_and_off_only(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Vérifie quart de nuit avec pause, exclusion JF du poste, chevauchement partiel et congé 100% OFF."""
+    env = await _seed_suivi_env(db_session)
+    agent_a = env["agent_a1"]
+    agent_b = env["agent_b1"]
+    svc = env["s1"]
+
+    poste_a = Poste(nom="Poste Nuit/Jour")
+    poste_b = Poste(nom="Poste OFF")
+    pj_jour = PlanRoulementJournalier(
+        nom="PE_JOUR",
+        type_horaire_id=env["st_jt"].id,
+        heure_debut=time(7, 0),
+        heure_fin=time(19, 0),
+        pause_debut=time(12, 0),
+        pause_fin=time(14, 0),
+        service_id=svc.id,
+    )
+    pj_nuit = PlanRoulementJournalier(
+        nom="PE_NUIT",
+        type_horaire_id=env["st_jt"].id,
+        heure_debut=time(19, 0),
+        heure_fin=time(7, 0),
+        pause_debut=time(0, 0),
+        pause_fin=time(2, 0),
+        service_id=svc.id,
+    )
+    jf_noel = JourFerie(
+        nom="Noël",
+        jour=25,
+        mois=12,
+        type=TypeJourFerie.date_annuel,
+        service_id=svc.id,
+    )
+    db_session.add_all([poste_a, poste_b, pj_jour, pj_nuit, jf_noel])
+    await db_session.flush()
+
+    ep_a = EquipePoste(equipe_id=env["t1_a"].id, poste_id=poste_a.id, ordre=1)
+    ep_b = EquipePoste(equipe_id=env["t1_b"].id, poste_id=poste_b.id, ordre=1)
+    db_session.add_all([ep_a, ep_b])
+    await db_session.flush()
+
+    # Rattacher Noël au poste A uniquement via EquipePosteJourFerie
+    db_session.add(
+        EquipePosteJourFerie(equipe_poste_id=ep_a.id, jour_ferie_id=jf_noel.id)
+    )
+
+    # Plan A (semaine du lun 2026-12-21) :
+    # - Lun 21 : Nuit (19:00-07:00, pause 00:00-02:00 -> 10h)
+    # - Mar 22 : OFF
+    # - Mer 23 : Jour (07:00-19:00, pause 12:00-14:00 -> 10h)
+    # - Ven 25 : Jour (07:00-19:00, mais férié sur poste A -> 0h attendu)
+    plan_a = PlanRoulement(
+        nom="Plan A Mixte",
+        service_id=svc.id,
+        duree_semaines=1,
+        sequence=[
+            {
+                "semaine": 1,
+                "jours": [
+                    {"jour": 1, "plan_journalier_ids": [pj_nuit.id]},
+                    {"jour": 3, "plan_journalier_ids": [pj_jour.id]},
+                    {"jour": 5, "plan_journalier_ids": [pj_jour.id]},
+                ],
+            }
+        ],
+    )
+    # Plan B : travaille uniquement le lundi (21 déc), OFF le 22 et le 23
+    plan_b = PlanRoulement(
+        nom="Plan B Lundi",
+        service_id=svc.id,
+        duree_semaines=1,
+        sequence=[
+            {
+                "semaine": 1,
+                "jours": [
+                    {"jour": 1, "plan_journalier_ids": [pj_jour.id]},
+                ],
+            }
+        ],
+    )
+    db_session.add_all([plan_a, plan_b])
+    await db_session.flush()
+
+    db_session.add_all(
+        [
+            AffectationAgentPoste(
+                user_id=agent_a.id,
+                equipe_id=env["t1_a"].id,
+                poste_id=poste_a.id,
+                date_debut=date(2026, 12, 1),
+            ),
+            AffectationPlanPoste(
+                plan_roulement_id=plan_a.id,
+                equipe_id=env["t1_a"].id,
+                poste_id=poste_a.id,
+                date_debut=date(2026, 12, 21),
+            ),
+            AffectationAgentPoste(
+                user_id=agent_b.id,
+                equipe_id=env["t1_b"].id,
+                poste_id=poste_b.id,
+                date_debut=date(2026, 12, 1),
+            ),
+            AffectationPlanPoste(
+                plan_roulement_id=plan_b.id,
+                equipe_id=env["t1_b"].id,
+                poste_id=poste_b.id,
+                date_debut=date(2026, 12, 21),
+            ),
+        ]
+    )
+
+    # Agent A :
+    # 1) CP couvrant lun 21 07:00 -> mar 22 19:00 (3 tranches 12h, à cheval sur nuit du 21-22) => 10h, 1 cr, 1 j
+    grp_nuit = str(uuid.uuid4())
+    for s_date, s_dj, s_start, s_end in slice_interval_to_half_days(
+        datetime(2026, 12, 21, 7, 0), datetime(2026, 12, 22, 19, 0)
+    ):
+        db_session.add(
+            Assignment(
+                user_id=agent_a.id,
+                equipe_id=env["t1_a"].id,
+                poste_id=poste_a.id,
+                date=s_date,
+                demi_journee=s_dj,
+                type_horaire_id=env["st_cp"].id,
+                plan_journalier_id=None,
+                custom_group_id=grp_nuit,
+                heure_debut=s_start,
+                heure_fin=s_end,
+            )
+        )
+
+    # 2) CP partiel mer 23 12:00 -> 19:00 (pause 12:00-14:00 -> 5h nettes, 1 cr, 1 j)
+    db_session.add(
+        Assignment(
+            user_id=agent_a.id,
+            equipe_id=env["t1_a"].id,
+            poste_id=poste_a.id,
+            date=date(2026, 12, 23),
+            demi_journee=DemiJournee.jour,
+            type_horaire_id=env["st_cp"].id,
+            plan_journalier_id=None,
+            heure_debut=time(12, 0),
+            heure_fin=time(19, 0),
+        )
+    )
+
+    # 3) CP le ven 25 (jour férié du poste) -> 0h, 0 cr
+    db_session.add(
+        Assignment(
+            user_id=agent_a.id,
+            equipe_id=env["t1_a"].id,
+            poste_id=poste_a.id,
+            date=date(2026, 12, 25),
+            demi_journee=DemiJournee.jour,
+            type_horaire_id=env["st_cp"].id,
+            plan_journalier_id=None,
+            heure_debut=time(7, 0),
+            heure_fin=time(19, 0),
+        )
+    )
+
+    # Agent B : CP uniquement sur mar 22 et mer 23 (jours OFF) -> 0h, totalement exclu
+    grp_off = str(uuid.uuid4())
+    for s_date, s_dj, s_start, s_end in slice_interval_to_half_days(
+        datetime(2026, 12, 22, 7, 0), datetime(2026, 12, 23, 19, 0)
+    ):
+        db_session.add(
+            Assignment(
+                user_id=agent_b.id,
+                equipe_id=env["t1_b"].id,
+                poste_id=poste_b.id,
+                date=s_date,
+                demi_journee=s_dj,
+                type_horaire_id=env["st_cp"].id,
+                plan_journalier_id=None,
+                custom_group_id=grp_off,
+                heure_debut=s_start,
+                heure_fin=s_end,
+            )
+        )
+
+    await db_session.commit()
+
+    resp = await api_client.get(
+        "/api/v1/suivi/heures",
+        params={"start_date": "2026-12-01", "end_date": "2026-12-31"},
+        headers=_auth_headers(env["admin"]),
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+
+    # Seul agent_a apparaît (agent_b a 0h -> exclu)
+    assert [a["user_id"] for a in data["agents"]] == [agent_a.id]
+    ag = data["agents"][0]
+    assert ag["heures_repos"] == 15.0  # 10h nuit + 5h partiel + 0h férié
+    assert ag["compteurs"][0]["creneaux"] == 2
+    assert ag["compteurs"][0]["jours"] == 2
+
+    # Vérifier le cas où aucun agent n'a de tranche non-nulle -> réponse vide propre
+    resp_b = await api_client.get(
+        "/api/v1/suivi/heures",
+        params={
+            "start_date": "2026-12-01",
+            "end_date": "2026-12-31",
+            "user_id": agent_b.id,
+        },
+        headers=_auth_headers(env["admin"]),
+    )
+    assert resp_b.status_code == 200
+    assert resp_b.json()["agents"] == []
+    assert resp_b.json()["par_type_horaire"] == []
+    assert resp_b.json()["totaux"]["nb_agents"] == 0
+
+
+@pytest.mark.asyncio
+async def test_suivi_custom_rest_fallback_without_active_plan(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Sans plan de roulement actif à la date, un repos sur mesure retombe sur sa durée brute."""
+    env = await _seed_suivi_env(db_session)
+    agent = env["agent_a1"]
+
+    db_session.add(
+        Assignment(
+            user_id=agent.id,
+            equipe_id=env["t1_a"].id,
+            date=date(2026, 12, 21),
+            demi_journee=DemiJournee.jour,
+            type_horaire_id=env["st_cp"].id,
+            plan_journalier_id=None,
+            heure_debut=time(7, 0),
+            heure_fin=time(19, 0),
+            statut=AssignmentStatut.confirme,
+        )
+    )
+    await db_session.commit()
+
+    resp = await api_client.get(
+        "/api/v1/suivi/heures",
+        params={"start_date": "2026-12-01", "end_date": "2026-12-31"},
+        headers=_auth_headers(env["admin"]),
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+
+    assert len(data["agents"]) == 1
+    ag = data["agents"][0]
+    assert ag["heures_repos"] == 12.0
+    assert ag["compteurs"][0]["heures"] == 12.0
+    assert ag["compteurs"][0]["jours"] == 1
+    assert ag["compteurs"][0]["creneaux"] == 1

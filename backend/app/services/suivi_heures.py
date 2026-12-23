@@ -1,38 +1,46 @@
-"""Service de calcul des compteurs d'heures et heures supplémentaires (Bloc 5.1)."""
+"""Service de calcul des compteurs d'heures (Blocs 5.1 et 5.4)."""
 from collections import defaultdict
-from datetime import date
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
 from app.core.exceptions import AppError
+from app.models.affectation_agent_poste import AffectationAgentPoste
+from app.models.affectation_plan_poste import AffectationPlanPoste
 from app.models.assignment import Assignment, AssignmentStatut
 from app.models.departement import Departement
+from app.models.equipe_poste import EquipePoste
+from app.models.equipe_poste_jour_ferie import EquipePosteJourFerie
+from app.models.jour_ferie import JourFerie
+from app.models.plan_roulement import PlanRoulement
 from app.models.plan_roulement_journalier import PlanRoulementJournalier
 from app.models.service import Service
 from app.models.shift_type import ShiftType
 from app.models.team import Team
 from app.models.user import User, UserRole
-from app.services.time_utils import compute_assignment_work_and_pause_minutes
+from app.services.planning_generator import (
+    _index_plan_sequence,
+    compute_cycle_week_and_day,
+    is_holiday_for_date,
+)
+from app.services.planning_rules import shift_interval
+from app.services.time_utils import (
+    _plan_pause_interval_for_anchor,
+    compute_assignment_work_and_pause_minutes,
+)
 
 _MAX_PERIODE_DAYS = 366
-_MAX_SEUIL_HEBDO_HEURES = 80.0
 
 
 def _minutes_to_hours(minutes: int) -> float:
     return round(minutes / 60, 2)
 
 
-def _empty_suivi_response(
-    start_date: date,
-    end_date: date,
-    seuil: float,
-) -> dict[str, Any]:
+def _empty_suivi_response(start_date: date, end_date: date) -> dict[str, Any]:
     return {
         "periode": {"start": start_date, "end": end_date},
-        "seuil_hebdo_heures": float(seuil),
         "agents": [],
         "par_equipe": [],
         "par_type_horaire": [],
@@ -41,11 +49,267 @@ def _empty_suivi_response(
             "heures_travaillees": 0.0,
             "heures_repos": 0.0,
             "total_heures": 0.0,
-            "hs_saisies": 0.0,
-            "hs_depassement_hebdo": 0.0,
-            "hs_total": 0.0,
         },
     }
+
+
+def _build_expected_work_segments(
+    day: date,
+    pj: PlanRoulementJournalier,
+) -> list[tuple[datetime, datetime]]:
+    """Construit les sous-intervalles travaillés (hors pause) d'un roulement journalier ancré sur `day`."""
+    plan_start = datetime.combine(day, pj.heure_debut)
+    plan_end_day = day + timedelta(days=1) if pj.heure_fin <= pj.heure_debut else day
+    plan_end = datetime.combine(plan_end_day, pj.heure_fin)
+    if plan_end <= plan_start:
+        return []
+
+    if pj.pause_debut is not None and pj.pause_fin is not None:
+        _ps, _pe, p_start, p_end = _plan_pause_interval_for_anchor(day, pj)
+        if p_end <= plan_start or p_start >= plan_end:
+            return [(plan_start, plan_end)]
+        segments: list[tuple[datetime, datetime]] = []
+        if plan_start < p_start:
+            segments.append((plan_start, min(plan_end, p_start)))
+        if p_end < plan_end:
+            segments.append((max(plan_start, p_end), plan_end))
+        return [(seg_start, seg_end) for seg_start, seg_end in segments if seg_start < seg_end]
+
+    return [(plan_start, plan_end)]
+
+
+async def _load_expected_working_schedule(
+    db: AsyncSession,
+    user_ids: set[int] | list[int],
+    start_date: date,
+    end_date: date,
+) -> tuple[
+    dict[int, set[date]],
+    dict[tuple[int, date], list[tuple[date, int, list[tuple[datetime, datetime]]]]],
+]:
+    """Charge en batch les créneaux travaillés attendus selon les plans de roulement des agents."""
+    target_user_ids = list(dict.fromkeys(user_ids))
+    if not target_user_ids:
+        return {}, {}
+
+    win_start = start_date - timedelta(days=1)
+    win_end = end_date + timedelta(days=1)
+
+    date_depart_by_user = dict(
+        (
+            await db.execute(
+                select(User.id, User.date_depart).where(User.id.in_(target_user_ids))
+            )
+        ).all()
+    )
+
+    aff_agent_rows = (
+        await db.execute(
+            select(AffectationAgentPoste)
+            .where(
+                AffectationAgentPoste.user_id.in_(target_user_ids),
+                AffectationAgentPoste.date_debut <= win_end,
+                or_(
+                    AffectationAgentPoste.date_fin.is_(None),
+                    AffectationAgentPoste.date_fin >= win_start,
+                ),
+            )
+            .order_by(
+                AffectationAgentPoste.date_debut.asc(),
+                AffectationAgentPoste.id.asc(),
+            )
+        )
+    ).scalars().all()
+    if not aff_agent_rows:
+        return {}, {}
+
+    affs_by_user: dict[int, list[AffectationAgentPoste]] = defaultdict(list)
+    ep_pairs: set[tuple[int, int]] = set()
+    for aff in aff_agent_rows:
+        affs_by_user[aff.user_id].append(aff)
+        ep_pairs.add((aff.equipe_id, aff.poste_id))
+
+    equipe_ids = {eq_id for eq_id, _p_id in ep_pairs}
+    poste_ids = {p_id for _eq_id, p_id in ep_pairs}
+
+    plan_rows = (
+        await db.execute(
+            select(AffectationPlanPoste, PlanRoulement)
+            .join(
+                PlanRoulement,
+                AffectationPlanPoste.plan_roulement_id == PlanRoulement.id,
+            )
+            .where(
+                AffectationPlanPoste.equipe_id.in_(equipe_ids),
+                AffectationPlanPoste.poste_id.in_(poste_ids),
+                AffectationPlanPoste.date_debut <= win_end,
+                or_(
+                    AffectationPlanPoste.date_fin.is_(None),
+                    AffectationPlanPoste.date_fin >= win_start,
+                ),
+            )
+            .order_by(
+                AffectationPlanPoste.date_debut.asc(),
+                AffectationPlanPoste.id.asc(),
+            )
+        )
+    ).all()
+
+    plans_by_slot: dict[tuple[int, int], list[tuple[AffectationPlanPoste, PlanRoulement]]] = defaultdict(list)
+    plan_sequences: dict[int, dict[tuple[int, int], list[int]]] = {}
+    referenced_pj_ids: set[int] = set()
+    for aff_plan, plan in plan_rows:
+        slot = (aff_plan.equipe_id, aff_plan.poste_id)
+        if slot not in ep_pairs:
+            continue
+        plans_by_slot[slot].append((aff_plan, plan))
+        if plan.id not in plan_sequences:
+            seq_index = _index_plan_sequence(plan.sequence)
+            plan_sequences[plan.id] = seq_index
+            for pj_list in seq_index.values():
+                referenced_pj_ids.update(pj_list)
+
+    pjs_by_id: dict[int, tuple[PlanRoulementJournalier, ShiftType]] = {}
+    if referenced_pj_ids:
+        pj_rows = (
+            await db.execute(
+                select(PlanRoulementJournalier, ShiftType)
+                .join(
+                    ShiftType,
+                    PlanRoulementJournalier.type_horaire_id == ShiftType.id,
+                )
+                .where(PlanRoulementJournalier.id.in_(referenced_pj_ids))
+            )
+        ).all()
+        for pj, st in pj_rows:
+            pjs_by_id[pj.id] = (pj, st)
+
+    ep_holiday_rows = (
+        await db.execute(
+            select(EquipePoste.equipe_id, EquipePoste.poste_id, JourFerie)
+            .join(
+                EquipePosteJourFerie,
+                EquipePosteJourFerie.equipe_poste_id == EquipePoste.id,
+            )
+            .join(JourFerie, EquipePosteJourFerie.jour_ferie_id == JourFerie.id)
+            .where(
+                EquipePoste.equipe_id.in_(equipe_ids),
+                EquipePoste.poste_id.in_(poste_ids),
+            )
+        )
+    ).all()
+    holidays_by_slot: dict[tuple[int, int], list[JourFerie]] = defaultdict(list)
+    for eq_id, p_id, jf in ep_holiday_rows:
+        if (eq_id, p_id) in ep_pairs:
+            holidays_by_slot[(eq_id, p_id)].append(jf)
+
+    active_plan_days: dict[int, set[date]] = defaultdict(set)
+    expected_shifts_by_user_day: dict[
+        tuple[int, date], list[tuple[date, int, list[tuple[datetime, datetime]]]]
+    ] = defaultdict(list)
+
+    for uid in target_user_ids:
+        user_affs = affs_by_user.get(uid)
+        if not user_affs:
+            continue
+        date_depart = date_depart_by_user.get(uid)
+        cur_day = win_start
+        while cur_day <= win_end:
+            if date_depart is not None and cur_day > date_depart:
+                cur_day += timedelta(days=1)
+                continue
+
+            active_aff: AffectationAgentPoste | None = None
+            for aff_agent in user_affs:
+                if aff_agent.date_debut <= cur_day and (
+                    aff_agent.date_fin is None or aff_agent.date_fin >= cur_day
+                ):
+                    active_aff = aff_agent
+                    break
+            if active_aff is None:
+                cur_day += timedelta(days=1)
+                continue
+
+            slot = (active_aff.equipe_id, active_aff.poste_id)
+            active_plan_pair: tuple[AffectationPlanPoste, PlanRoulement] | None = None
+            for aff_plan, plan in plans_by_slot.get(slot, []):
+                if aff_plan.date_debut <= cur_day and (
+                    aff_plan.date_fin is None or aff_plan.date_fin >= cur_day
+                ):
+                    active_plan_pair = (aff_plan, plan)
+                    break
+            if active_plan_pair is None:
+                cur_day += timedelta(days=1)
+                continue
+
+            active_plan_days[uid].add(cur_day)
+            aff_plan, plan = active_plan_pair
+
+            ep_holidays = holidays_by_slot.get(slot, [])
+            if ep_holidays and is_holiday_for_date(cur_day, ep_holidays):
+                cur_day += timedelta(days=1)
+                continue
+
+            semaine, jour_num = compute_cycle_week_and_day(
+                aff_plan.date_debut, cur_day, plan.duree_semaines
+            )
+            pj_ids = plan_sequences.get(plan.id, {}).get((semaine, jour_num), [])
+            for pj_id in pj_ids:
+                pj_pair = pjs_by_id.get(pj_id)
+                if pj_pair is None:
+                    continue
+                pj, st = pj_pair
+                if st.est_heure_repos:
+                    continue
+                work_segments = _build_expected_work_segments(cur_day, pj)
+                if work_segments:
+                    expected_shifts_by_user_day[(uid, cur_day)].append(
+                        (cur_day, pj.id, work_segments)
+                    )
+
+            cur_day += timedelta(days=1)
+
+    return active_plan_days, expected_shifts_by_user_day
+
+
+def _ensure_agent_and_compteur(
+    agents_acc: dict[int, dict[str, Any]],
+    user: User,
+    st: ShiftType,
+    team: Team | None,
+    dept: Departement | None,
+    svc: Service | None,
+    global_type_meta: dict[int, ShiftType],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Initialise à la demande les accumulateurs d'un agent et d'un type horaire."""
+    acc = agents_acc.get(user.id)
+    if acc is None:
+        acc = {
+            "user": user,
+            "service_id": svc.id if svc is not None else user.service_id,
+            "service_nom": svc.nom if svc is not None else None,
+            "departement_id": dept.id if dept is not None else user.departement_id,
+            "departement_nom": dept.nom if dept is not None else None,
+            "equipe_id": team.id if team is not None else user.equipe_id,
+            "equipe_nom": team.nom if team is not None else None,
+            "worked_min": 0,
+            "rest_min": 0,
+            "worked_dates": set(),
+            "compteurs": {},
+        }
+        agents_acc[user.id] = acc
+
+    global_type_meta[st.id] = st
+    c_acc = acc["compteurs"].get(st.id)
+    if c_acc is None:
+        c_acc = {
+            "st": st,
+            "minutes": 0,
+            "dates": set(),
+            "slot_keys": set(),
+        }
+        acc["compteurs"][st.id] = c_acc
+    return acc, c_acc
 
 
 async def _resolve_rbac_scope(
@@ -58,38 +322,14 @@ async def _resolve_rbac_scope(
     user_id: int | None,
 ) -> tuple[bool, set[int] | None, int | None]:
     """Vérifie le RBAC sur les filtres et retourne (is_empty, allowed_team_ids, scoped_service_id)."""
-    if current_user.role == UserRole.admin:
-        return False, None, None
-
     if current_user.role == UserRole.agent:
-        if user_id is not None and user_id != current_user.id:
-            raise AppError(
-                403,
-                "Accès limité à vos propres compteurs d'heures",
-                "ACCESS_DENIED",
-                field="user_id",
-            )
-        if service_id is not None and service_id != current_user.service_id:
-            raise AppError(
-                403,
-                "Accès limité à votre service de rattachement",
-                "SERVICE_ACCESS_DENIED",
-                field="service_id",
-            )
-        if departement_id is not None and departement_id != current_user.departement_id:
-            raise AppError(
-                403,
-                "Accès limité à votre département de rattachement",
-                "ACCESS_DENIED",
-                field="departement_id",
-            )
-        if equipe_id is not None and equipe_id != current_user.equipe_id:
-            raise AppError(
-                403,
-                "Accès limité à votre équipe de rattachement",
-                "TEAM_ACCESS_DENIED",
-                field="equipe_id",
-            )
+        raise AppError(
+            403,
+            "Accès réservé aux managers, cadres et administrateurs",
+            "SUIVI_ACCESS_DENIED",
+        )
+
+    if current_user.role == UserRole.admin:
         return False, None, None
 
     if current_user.role == UserRole.cadre:
@@ -213,7 +453,6 @@ async def compute_suivi_heures(
     equipe_id: int | None = None,
     user_id: int | None = None,
     type_horaire_id: int | None = None,
-    seuil_hebdo_heures: float | None = None,
 ) -> dict[str, Any]:
     """Calcule les compteurs d'heures par agent, par équipe et par type horaire sur une période."""
     if end_date < start_date:
@@ -231,19 +470,6 @@ async def compute_suivi_heures(
             field="end_date",
         )
 
-    seuil = (
-        settings.SEUIL_HEBDO_HS_HEURES
-        if seuil_hebdo_heures is None
-        else seuil_hebdo_heures
-    )
-    if not (0 < seuil <= _MAX_SEUIL_HEBDO_HEURES):
-        raise AppError(
-            422,
-            f"Le seuil hebdomadaire doit être compris entre 0 exclu et {_MAX_SEUIL_HEBDO_HEURES} heures",
-            "VALIDATION_ERROR",
-            field="seuil_hebdo_heures",
-        )
-
     is_empty, allowed_team_ids, scoped_service_id = await _resolve_rbac_scope(
         db,
         current_user,
@@ -253,7 +479,7 @@ async def compute_suivi_heures(
         user_id=user_id,
     )
     if is_empty:
-        return _empty_suivi_response(start_date, end_date, seuil)
+        return _empty_suivi_response(start_date, end_date)
 
     stmt = (
         select(
@@ -290,9 +516,7 @@ async def compute_suivi_heures(
         )
     )
 
-    if current_user.role == UserRole.agent:
-        stmt = stmt.where(User.id == current_user.id)
-    elif current_user.role == UserRole.cadre:
+    if current_user.role == UserRole.cadre:
         stmt = stmt.where(Service.id == scoped_service_id)
     elif current_user.role == UserRole.manager:
         assert allowed_team_ids is not None
@@ -311,15 +535,98 @@ async def compute_suivi_heures(
 
     rows = (await db.execute(stmt)).all()
     if not rows:
-        return _empty_suivi_response(start_date, end_date, seuil)
+        return _empty_suivi_response(start_date, end_date)
+
+    custom_rest_user_ids = {
+        user.id
+        for assign, user, st, _plan_j, _team, _dept, _svc in rows
+        if st.est_heure_repos and assign.plan_journalier_id is None
+    }
+    if custom_rest_user_ids:
+        active_plan_days, expected_shifts_by_user_day = (
+            await _load_expected_working_schedule(
+                db, custom_rest_user_ids, start_date, end_date
+            )
+        )
+    else:
+        active_plan_days, expected_shifts_by_user_day = {}, {}
 
     agents_acc: dict[int, dict[str, Any]] = {}
     global_type_meta: dict[int, ShiftType] = {}
     global_type_minutes: dict[int, int] = defaultdict(int)
-    global_type_creneaux: dict[int, int] = defaultdict(int)
+    global_type_slot_keys: dict[int, set[tuple[Any, ...]]] = defaultdict(set)
     global_type_agent_dates: dict[int, set[tuple[int, date]]] = defaultdict(set)
 
     for assign, user, st, plan_j, team, dept, svc in rows:
+        if st.est_heure_repos and assign.plan_journalier_id is None:
+            if assign.date in active_plan_days.get(user.id, set()):
+                a_start, a_end = shift_interval(
+                    assign.date,
+                    assign.demi_journee,
+                    assign.heure_debut,
+                    assign.heure_fin,
+                )
+                total_ov_min = 0
+                touched_shifts: list[tuple[date, int]] = []
+                for day_offset in (-1, 0, 1):
+                    check_day = assign.date + timedelta(days=day_offset)
+                    for shift_date, pj_id, work_segments in expected_shifts_by_user_day.get(
+                        (user.id, check_day), []
+                    ):
+                        shift_ov_min = 0
+                        for seg_start, seg_end in work_segments:
+                            ov_start = max(a_start, seg_start)
+                            ov_end = min(a_end, seg_end)
+                            if ov_start < ov_end:
+                                shift_ov_min += int(
+                                    (ov_end - ov_start).total_seconds() // 60
+                                )
+                        if shift_ov_min > 0:
+                            total_ov_min += shift_ov_min
+                            touched_shifts.append((shift_date, pj_id))
+
+                if total_ov_min <= 0:
+                    continue
+
+                acc, c_acc = _ensure_agent_and_compteur(
+                    agents_acc, user, st, team, dept, svc, global_type_meta
+                )
+                acc["rest_min"] += total_ov_min
+                c_acc["minutes"] += total_ov_min
+                global_type_minutes[st.id] += total_ov_min
+                group_tag = (
+                    ("group", assign.custom_group_id)
+                    if assign.custom_group_id
+                    else ("single", assign.id)
+                )
+                for shift_date, pj_id in touched_shifts:
+                    c_acc["dates"].add(shift_date)
+                    c_acc["slot_keys"].add((group_tag, shift_date, pj_id))
+                    global_type_agent_dates[st.id].add((user.id, shift_date))
+                    global_type_slot_keys[st.id].add(
+                        (user.id, group_tag, shift_date, pj_id)
+                    )
+            else:
+                eff_min, _pause_min = compute_assignment_work_and_pause_minutes(
+                    assign.date,
+                    assign.demi_journee,
+                    assign.heure_debut,
+                    assign.heure_fin,
+                    None,
+                    est_heure_repos=False,
+                )
+                acc, c_acc = _ensure_agent_and_compteur(
+                    agents_acc, user, st, team, dept, svc, global_type_meta
+                )
+                acc["rest_min"] += eff_min
+                c_acc["minutes"] += eff_min
+                c_acc["dates"].add(assign.date)
+                c_acc["slot_keys"].add(("raw", assign.id))
+                global_type_minutes[st.id] += eff_min
+                global_type_agent_dates[st.id].add((user.id, assign.date))
+                global_type_slot_keys[st.id].add((user.id, "raw", assign.id))
+            continue
+
         eff_min, _pause_min = compute_assignment_work_and_pause_minutes(
             assign.date,
             assign.demi_journee,
@@ -328,42 +635,15 @@ async def compute_suivi_heures(
             plan_j,
             est_heure_repos=False,
         )
-
-        acc = agents_acc.get(user.id)
-        if acc is None:
-            acc = {
-                "user": user,
-                "service_id": svc.id if svc is not None else user.service_id,
-                "service_nom": svc.nom if svc is not None else None,
-                "departement_id": dept.id if dept is not None else user.departement_id,
-                "departement_nom": dept.nom if dept is not None else None,
-                "equipe_id": team.id if team is not None else user.equipe_id,
-                "equipe_nom": team.nom if team is not None else None,
-                "worked_min": 0,
-                "rest_min": 0,
-                "worked_dates": set(),
-                "weeks": defaultdict(lambda: {"eff_min": 0, "hs_saisies_min": 0}),
-                "compteurs": {},
-            }
-            agents_acc[user.id] = acc
-
-        global_type_meta[st.id] = st
-        global_type_minutes[st.id] += eff_min
-        global_type_creneaux[st.id] += 1
-        global_type_agent_dates[st.id].add((user.id, assign.date))
-
-        c_acc = acc["compteurs"].get(st.id)
-        if c_acc is None:
-            c_acc = {
-                "st": st,
-                "minutes": 0,
-                "dates": set(),
-                "creneaux": 0,
-            }
-            acc["compteurs"][st.id] = c_acc
+        acc, c_acc = _ensure_agent_and_compteur(
+            agents_acc, user, st, team, dept, svc, global_type_meta
+        )
         c_acc["minutes"] += eff_min
         c_acc["dates"].add(assign.date)
-        c_acc["creneaux"] += 1
+        c_acc["slot_keys"].add(("raw", assign.id))
+        global_type_minutes[st.id] += eff_min
+        global_type_agent_dates[st.id].add((user.id, assign.date))
+        global_type_slot_keys[st.id].add((user.id, "raw", assign.id))
 
         if st.est_heure_repos:
             acc["rest_min"] += eff_min
@@ -371,38 +651,19 @@ async def compute_suivi_heures(
             acc["worked_min"] += eff_min
             if eff_min > 0:
                 acc["worked_dates"].add(assign.date)
-            iso_cal = assign.date.isocalendar()
-            week_bucket = acc["weeks"][(iso_cal.year, iso_cal.week)]
-            week_bucket["eff_min"] += eff_min
-            if st.code.upper() == "HS":
-                week_bucket["hs_saisies_min"] += eff_min
 
-    seuil_hebdo_min = round(seuil * 60)
+    if not agents_acc:
+        return _empty_suivi_response(start_date, end_date)
 
     agents_out: list[dict[str, Any]] = []
     equipes_acc: dict[tuple[int | None, str], dict[str, Any]] = {}
     tot_worked_min = 0
     tot_rest_min = 0
-    tot_hs_saisies_min = 0
-    tot_hs_dep_min = 0
-    tot_hs_total_min = 0
 
     for acc in agents_acc.values():
         user_obj: User = acc["user"]
         worked_min: int = acc["worked_min"]
         rest_min: int = acc["rest_min"]
-
-        agent_hs_saisies_min = 0
-        agent_hs_dep_min = 0
-        agent_hs_total_min = 0
-        for week_bucket in acc["weeks"].values():
-            w_eff = week_bucket["eff_min"]
-            w_saisies = week_bucket["hs_saisies_min"]
-            w_total = max(w_saisies, max(0, w_eff - seuil_hebdo_min))
-            w_dep = max(0, w_total - w_saisies)
-            agent_hs_saisies_min += w_saisies
-            agent_hs_dep_min += w_dep
-            agent_hs_total_min += w_total
 
         compteurs_out = [
             {
@@ -414,7 +675,7 @@ async def compute_suivi_heures(
                 "heures": _minutes_to_hours(c["minutes"]),
                 "minutes": c["minutes"],
                 "jours": len(c["dates"]),
-                "creneaux": c["creneaux"],
+                "creneaux": len(c["slot_keys"]),
             }
             for c in sorted(
                 acc["compteurs"].values(),
@@ -441,11 +702,6 @@ async def compute_suivi_heures(
             "heures_repos": _minutes_to_hours(rest_min),
             "total_heures": _minutes_to_hours(worked_min + rest_min),
             "jours_travailles": len(acc["worked_dates"]),
-            "hs": {
-                "saisies": _minutes_to_hours(agent_hs_saisies_min),
-                "depassement_hebdo": _minutes_to_hours(agent_hs_dep_min),
-                "total": _minutes_to_hours(agent_hs_total_min),
-            },
             "compteurs": compteurs_out,
         }
         agents_out.append(agent_dict)
@@ -459,19 +715,14 @@ async def compute_suivi_heures(
                 "nb_agents": 0,
                 "worked_min": 0,
                 "rest_min": 0,
-                "hs_total_min": 0,
             }
             equipes_acc[eq_key] = eq_acc
         eq_acc["nb_agents"] += 1
         eq_acc["worked_min"] += worked_min
         eq_acc["rest_min"] += rest_min
-        eq_acc["hs_total_min"] += agent_hs_total_min
 
         tot_worked_min += worked_min
         tot_rest_min += rest_min
-        tot_hs_saisies_min += agent_hs_saisies_min
-        tot_hs_dep_min += agent_hs_dep_min
-        tot_hs_total_min += agent_hs_total_min
 
     agents_out.sort(key=lambda a: (a["nom"].lower(), a["prenom"].lower(), a["user_id"]))
 
@@ -483,7 +734,6 @@ async def compute_suivi_heures(
             "heures_travaillees": _minutes_to_hours(eq["worked_min"]),
             "heures_repos": _minutes_to_hours(eq["rest_min"]),
             "total_heures": _minutes_to_hours(eq["worked_min"] + eq["rest_min"]),
-            "hs_total": _minutes_to_hours(eq["hs_total_min"]),
         }
         for eq in sorted(
             equipes_acc.values(),
@@ -501,7 +751,7 @@ async def compute_suivi_heures(
             "heures": _minutes_to_hours(global_type_minutes[st.id]),
             "minutes": global_type_minutes[st.id],
             "jours": len(global_type_agent_dates[st.id]),
-            "creneaux": global_type_creneaux[st.id],
+            "creneaux": len(global_type_slot_keys[st.id]),
         }
         for st in sorted(
             global_type_meta.values(),
@@ -511,7 +761,6 @@ async def compute_suivi_heures(
 
     return {
         "periode": {"start": start_date, "end": end_date},
-        "seuil_hebdo_heures": float(seuil),
         "agents": agents_out,
         "par_equipe": par_equipe_out,
         "par_type_horaire": par_type_horaire_out,
@@ -520,8 +769,5 @@ async def compute_suivi_heures(
             "heures_travaillees": _minutes_to_hours(tot_worked_min),
             "heures_repos": _minutes_to_hours(tot_rest_min),
             "total_heures": _minutes_to_hours(tot_worked_min + tot_rest_min),
-            "hs_saisies": _minutes_to_hours(tot_hs_saisies_min),
-            "hs_depassement_hebdo": _minutes_to_hours(tot_hs_dep_min),
-            "hs_total": _minutes_to_hours(tot_hs_total_min),
         },
     }

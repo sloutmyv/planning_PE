@@ -55,6 +55,17 @@ async def require_admin(current_user: User = Depends(get_current_user)) -> User:
     return current_user
 
 
+async def require_suivi_access(current_user: User = Depends(get_current_user)) -> User:
+    """Vérifie que l'utilisateur authentifié a accès au suivi des heures."""
+    if current_user.role not in (UserRole.manager, UserRole.cadre, UserRole.admin):
+        raise AppError(
+            403,
+            "Accès réservé aux managers, cadres et administrateurs",
+            "SUIVI_ACCESS_DENIED",
+        )
+    return current_user
+
+
 def assert_service_access(current_user: User, service_id: int) -> None:
     """Vérifie que l'utilisateur a accès au service demandé."""
     if current_user.role == UserRole.admin:

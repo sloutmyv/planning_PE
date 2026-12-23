@@ -585,13 +585,15 @@ export default function PlanningPage() {
             </div>
           )}
 
-          <Link
-            to="/suivi"
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors"
-          >
-            <BarChart3 className="h-4 w-4" aria-hidden="true" />
-            <span>Suivi heures</span>
-          </Link>
+          {user && user.role !== "agent" && (
+            <Link
+              to="/suivi"
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors"
+            >
+              <BarChart3 className="h-4 w-4" aria-hidden="true" />
+              <span>Suivi heures</span>
+            </Link>
+          )}
 
           <div ref={exportMenuRef} className="relative">
             <button

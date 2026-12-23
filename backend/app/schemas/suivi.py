@@ -1,4 +1,4 @@
-"""Schémas Pydantic pour le suivi et les compteurs d'heures (Bloc 5.1)."""
+"""Schémas Pydantic pour le suivi et les compteurs d'heures (Blocs 5.1 et 5.4)."""
 import datetime
 
 from pydantic import BaseModel
@@ -21,12 +21,6 @@ class SuiviTypeHoraireCompteurOut(BaseModel):
     creneaux: int
 
 
-class SuiviHsDetailOut(BaseModel):
-    saisies: float
-    depassement_hebdo: float
-    total: float
-
-
 class SuiviAgentHeuresOut(BaseModel):
     user_id: int
     matricule: str
@@ -42,7 +36,6 @@ class SuiviAgentHeuresOut(BaseModel):
     heures_repos: float
     total_heures: float
     jours_travailles: int
-    hs: SuiviHsDetailOut
     compteurs: list[SuiviTypeHoraireCompteurOut]
 
 
@@ -53,7 +46,6 @@ class SuiviEquipeHeuresOut(BaseModel):
     heures_travaillees: float
     heures_repos: float
     total_heures: float
-    hs_total: float
 
 
 class SuiviTotauxOut(BaseModel):
@@ -61,14 +53,10 @@ class SuiviTotauxOut(BaseModel):
     heures_travaillees: float
     heures_repos: float
     total_heures: float
-    hs_saisies: float
-    hs_depassement_hebdo: float
-    hs_total: float
 
 
 class SuiviHeuresOut(BaseModel):
     periode: SuiviPeriodeOut
-    seuil_hebdo_heures: float
     agents: list[SuiviAgentHeuresOut]
     par_equipe: list[SuiviEquipeHeuresOut]
     par_type_horaire: list[SuiviTypeHoraireCompteurOut]

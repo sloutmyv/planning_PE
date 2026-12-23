@@ -589,15 +589,10 @@ def render_suivi_pdf(suivi_data: dict[str, Any]) -> bytes:
     start_date = _to_date(periode["start"])
     end_date = _to_date(periode["end"])
     period_str = _format_period(start_date, end_date, font_regular)
-    seuil = float(suivi_data.get("seuil_hebdo_heures") or 0.0)
-    seuil_str = f"{seuil:g} h"
 
     story: list[Any] = [
-        _p("Suivi des heures et heures supplémentaires", styles["title"]),
-        _p(
-            f"Période : {period_str} | Seuil hebdo HS : {seuil_str}",
-            styles["subtitle"],
-        ),
+        _p("Suivi des heures", styles["title"]),
+        _p(f"Période : {period_str}", styles["subtitle"]),
     ]
 
     agents: list[dict[str, Any]] = list(suivi_data.get("agents") or [])
@@ -624,21 +619,20 @@ def render_suivi_pdf(suivi_data: dict[str, Any]) -> bytes:
             _p("Équipe", styles["header"]),
             _p("Travaillées (h)", num_hdr_style),
             _p("Repos (h)", num_hdr_style),
-            _p("HS saisies (h)", num_hdr_style),
-            _p("HS dép. (h)", num_hdr_style),
-            _p("HS total (h)", num_hdr_style),
             _p("Total (h)", num_hdr_style),
             _p("Détail types", styles["header"]),
         ]
     ]
 
     for ag in agents:
-        hs = ag.get("hs") or {}
         compteurs = ag.get("compteurs") or []
-        detail_str = ", ".join(
-            f"{c['type_horaire_code']}: {float(c['heures']):.2f}h"
-            for c in compteurs
-        ) or "-"
+        detail_str = (
+            ", ".join(
+                f"{c['type_horaire_code']}: {float(c['heures']):.2f}h ({int(c.get('creneaux') or 0)} cr.)"
+                for c in compteurs
+            )
+            or "-"
+        )
         table_data.append(
             [
                 _p(f"{ag.get('nom', '')} {ag.get('prenom', '')}".strip(), styles["cell_bold"]),
@@ -646,9 +640,6 @@ def render_suivi_pdf(suivi_data: dict[str, Any]) -> bytes:
                 _p(ag.get("equipe_nom") or "Sans équipe", styles["cell"]),
                 _p(f"{float(ag.get('heures_travaillees') or 0.0):.2f}", num_cell_style),
                 _p(f"{float(ag.get('heures_repos') or 0.0):.2f}", num_cell_style),
-                _p(f"{float(hs.get('saisies') or 0.0):.2f}", num_cell_style),
-                _p(f"{float(hs.get('depassement_hebdo') or 0.0):.2f}", num_cell_style),
-                _p(f"{float(hs.get('total') or 0.0):.2f}", num_bold_style),
                 _p(f"{float(ag.get('total_heures') or 0.0):.2f}", num_bold_style),
                 _p(detail_str, styles["cell"]),
             ]
@@ -656,9 +647,13 @@ def render_suivi_pdf(suivi_data: dict[str, Any]) -> bytes:
 
     totaux = suivi_data.get("totaux") or {}
     par_type = suivi_data.get("par_type_horaire") or []
-    tot_detail = ", ".join(
-        f"{t['type_horaire_code']}: {float(t['heures']):.2f}h" for t in par_type
-    ) or "-"
+    tot_detail = (
+        ", ".join(
+            f"{t['type_horaire_code']}: {float(t['heures']):.2f}h ({int(t.get('creneaux') or 0)} cr.)"
+            for t in par_type
+        )
+        or "-"
+    )
     tot_row_idx = len(table_data)
     table_data.append(
         [
@@ -667,9 +662,6 @@ def render_suivi_pdf(suivi_data: dict[str, Any]) -> bytes:
             _p("", styles["cell_bold"]),
             _p(f"{float(totaux.get('heures_travaillees') or 0.0):.2f}", num_bold_style),
             _p(f"{float(totaux.get('heures_repos') or 0.0):.2f}", num_bold_style),
-            _p(f"{float(totaux.get('hs_saisies') or 0.0):.2f}", num_bold_style),
-            _p(f"{float(totaux.get('hs_depassement_hebdo') or 0.0):.2f}", num_bold_style),
-            _p(f"{float(totaux.get('hs_total') or 0.0):.2f}", num_bold_style),
             _p(f"{float(totaux.get('total_heures') or 0.0):.2f}", num_bold_style),
             _p(tot_detail, styles["cell_bold"]),
         ]
@@ -680,7 +672,7 @@ def render_suivi_pdf(suivi_data: dict[str, Any]) -> bytes:
     style.add("FONTNAME", (0, tot_row_idx), (-1, tot_row_idx), font_bold)
     style.add("LINEABOVE", (0, tot_row_idx), (-1, tot_row_idx), 1.0, _COLOR_HEADER_BG)
 
-    col_widths = [105, 62, 85, 60, 52, 55, 52, 52, 52, 210]
+    col_widths = [120, 68, 95, 68, 56, 58, 320]
     table = Table(table_data, colWidths=col_widths, repeatRows=1)
     table.setStyle(style)
     story.append(table)

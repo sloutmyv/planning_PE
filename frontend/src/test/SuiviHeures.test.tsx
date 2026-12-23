@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppRoutes } from "../App";
 import { AuthProvider } from "../context/AuthContext";
 import type { AuthUser, TokenResponse } from "../lib/api";
-import type { PlanningMeta } from "../lib/planningApi";
+import type { PlanningGrid, PlanningMeta } from "../lib/planningApi";
 import type { SuiviHeuresResponse } from "../lib/suiviApi";
 
 function makeUser(overrides: Partial<AuthUser> = {}): AuthUser {
@@ -51,10 +51,10 @@ function makeMeta(): PlanningMeta {
     shift_types: [
       {
         id: 2,
-        code: "N",
-        nom: "Nuit",
-        couleur: "#1e293b",
-        utilisable_dans_roulement: true,
+        code: "HS",
+        nom: "Heures supplémentaires",
+        couleur: "#f59e0b",
+        utilisable_dans_roulement: false,
         est_heure_repos: false,
       },
       {
@@ -85,16 +85,38 @@ function makeMeta(): PlanningMeta {
         equipe_id: 1,
         can_edit: true,
       },
+      {
+        id: 2,
+        matricule: "E1002",
+        nom: "Martin",
+        prenom: "Claire",
+        service_id: 1,
+        departement_id: 1,
+        equipe_id: 2,
+        can_edit: true,
+      },
     ],
     default_service_id: 1,
     default_departement_id: 1,
   };
 }
 
+function makeGrid(): PlanningGrid {
+  return {
+    period: "1m",
+    reference_date: "2026-12-01",
+    period_start: "2026-12-01",
+    period_end: "2026-12-03",
+    service: { id: 1, code: "PROD", nom: "Production" },
+    departement: { id: 1, code: "CENTRALE", nom: "Centrale", service_id: 1, ordre: 1 },
+    rows: [],
+    deviations: [],
+  };
+}
+
 function makeSuiviResponse(): SuiviHeuresResponse {
   return {
     periode: { start: "2026-12-01", end: "2026-12-31" },
-    seuil_hebdo_heures: 39,
     agents: [
       {
         user_id: 1,
@@ -107,27 +129,11 @@ function makeSuiviResponse(): SuiviHeuresResponse {
         departement_nom: "Centrale",
         equipe_id: 1,
         equipe_nom: "Équipe A",
-        heures_travaillees: 156,
+        heures_travaillees: 160,
         heures_repos: 12,
-        total_heures: 168,
+        total_heures: 172,
         jours_travailles: 13,
-        hs: {
-          saisies: 4,
-          depassement_hebdo: 2.5,
-          total: 6.5,
-        },
         compteurs: [
-          {
-            type_horaire_id: 1,
-            type_horaire_code: "JT",
-            type_horaire_nom: "Jour Terrain",
-            type_horaire_couleur: "#0ea5e9",
-            est_heure_repos: false,
-            heures: 156,
-            minutes: 9360,
-            jours: 13,
-            creneaux: 13,
-          },
           {
             type_horaire_id: 3,
             type_horaire_code: "CA",
@@ -139,6 +145,28 @@ function makeSuiviResponse(): SuiviHeuresResponse {
             jours: 1,
             creneaux: 1,
           },
+          {
+            type_horaire_id: 2,
+            type_horaire_code: "HS",
+            type_horaire_nom: "Heures supplémentaires",
+            type_horaire_couleur: "#f59e0b",
+            est_heure_repos: false,
+            heures: 4,
+            minutes: 240,
+            jours: 1,
+            creneaux: 2,
+          },
+          {
+            type_horaire_id: 1,
+            type_horaire_code: "JT",
+            type_horaire_nom: "Jour Terrain",
+            type_horaire_couleur: "#0ea5e9",
+            est_heure_repos: false,
+            heures: 156,
+            minutes: 9360,
+            jours: 13,
+            creneaux: 13,
+          },
         ],
       },
     ],
@@ -147,24 +175,12 @@ function makeSuiviResponse(): SuiviHeuresResponse {
         equipe_id: 1,
         equipe_nom: "Équipe A",
         nb_agents: 1,
-        heures_travaillees: 156,
+        heures_travaillees: 160,
         heures_repos: 12,
-        total_heures: 168,
-        hs_total: 6.5,
+        total_heures: 172,
       },
     ],
     par_type_horaire: [
-      {
-        type_horaire_id: 1,
-        type_horaire_code: "JT",
-        type_horaire_nom: "Jour Terrain",
-        type_horaire_couleur: "#0ea5e9",
-        est_heure_repos: false,
-        heures: 156,
-        minutes: 9360,
-        jours: 13,
-        creneaux: 13,
-      },
       {
         type_horaire_id: 3,
         type_horaire_code: "CA",
@@ -176,15 +192,181 @@ function makeSuiviResponse(): SuiviHeuresResponse {
         jours: 1,
         creneaux: 1,
       },
+      {
+        type_horaire_id: 2,
+        type_horaire_code: "HS",
+        type_horaire_nom: "Heures supplémentaires",
+        type_horaire_couleur: "#f59e0b",
+        est_heure_repos: false,
+        heures: 4,
+        minutes: 240,
+        jours: 1,
+        creneaux: 2,
+      },
+      {
+        type_horaire_id: 1,
+        type_horaire_code: "JT",
+        type_horaire_nom: "Jour Terrain",
+        type_horaire_couleur: "#0ea5e9",
+        est_heure_repos: false,
+        heures: 156,
+        minutes: 9360,
+        jours: 13,
+        creneaux: 13,
+      },
     ],
     totaux: {
       nb_agents: 1,
-      heures_travaillees: 156,
+      heures_travaillees: 160,
       heures_repos: 12,
-      total_heures: 168,
-      hs_saisies: 4,
-      hs_depassement_hebdo: 2.5,
-      hs_total: 6.5,
+      total_heures: 172,
+    },
+  };
+}
+
+function makeMultiAgentSuiviResponse(): SuiviHeuresResponse {
+  return {
+    periode: { start: "2026-12-01", end: "2026-12-31" },
+    agents: [
+      {
+        user_id: 1,
+        matricule: "E1001",
+        nom: "Dupont",
+        prenom: "Jean",
+        service_id: 1,
+        service_nom: "Production",
+        departement_id: 1,
+        departement_nom: "Centrale",
+        equipe_id: 1,
+        equipe_nom: "Équipe A",
+        heures_travaillees: 160,
+        heures_repos: 0,
+        total_heures: 160,
+        jours_travailles: 13,
+        compteurs: [
+          {
+            type_horaire_id: 2,
+            type_horaire_code: "HS",
+            type_horaire_nom: "Heures supplémentaires",
+            type_horaire_couleur: "#f59e0b",
+            est_heure_repos: false,
+            heures: 4,
+            minutes: 240,
+            jours: 1,
+            creneaux: 2,
+          },
+          {
+            type_horaire_id: 1,
+            type_horaire_code: "JT",
+            type_horaire_nom: "Jour Terrain",
+            type_horaire_couleur: "#0ea5e9",
+            est_heure_repos: false,
+            heures: 156,
+            minutes: 9360,
+            jours: 13,
+            creneaux: 13,
+          },
+        ],
+      },
+      {
+        user_id: 2,
+        matricule: "E1002",
+        nom: "Martin",
+        prenom: "Claire",
+        service_id: 1,
+        service_nom: "Production",
+        departement_id: 1,
+        departement_nom: "Centrale",
+        equipe_id: 2,
+        equipe_nom: "Équipe B",
+        heures_travaillees: 120,
+        heures_repos: 12,
+        total_heures: 132,
+        jours_travailles: 10,
+        compteurs: [
+          {
+            type_horaire_id: 3,
+            type_horaire_code: "CA",
+            type_horaire_nom: "Congé annuel",
+            type_horaire_couleur: "#10b981",
+            est_heure_repos: true,
+            heures: 12,
+            minutes: 720,
+            jours: 1,
+            creneaux: 1,
+          },
+          {
+            type_horaire_id: 1,
+            type_horaire_code: "JT",
+            type_horaire_nom: "Jour Terrain",
+            type_horaire_couleur: "#0ea5e9",
+            est_heure_repos: false,
+            heures: 120,
+            minutes: 7200,
+            jours: 10,
+            creneaux: 10,
+          },
+        ],
+      },
+    ],
+    par_equipe: [
+      {
+        equipe_id: 1,
+        equipe_nom: "Équipe A",
+        nb_agents: 1,
+        heures_travaillees: 160,
+        heures_repos: 0,
+        total_heures: 160,
+      },
+      {
+        equipe_id: 2,
+        equipe_nom: "Équipe B",
+        nb_agents: 1,
+        heures_travaillees: 120,
+        heures_repos: 12,
+        total_heures: 132,
+      },
+    ],
+    par_type_horaire: [
+      {
+        type_horaire_id: 3,
+        type_horaire_code: "CA",
+        type_horaire_nom: "Congé annuel",
+        type_horaire_couleur: "#10b981",
+        est_heure_repos: true,
+        heures: 12,
+        minutes: 720,
+        jours: 1,
+        creneaux: 1,
+      },
+      {
+        type_horaire_id: 2,
+        type_horaire_code: "HS",
+        type_horaire_nom: "Heures supplémentaires",
+        type_horaire_couleur: "#f59e0b",
+        est_heure_repos: false,
+        heures: 4,
+        minutes: 240,
+        jours: 1,
+        creneaux: 2,
+      },
+      {
+        type_horaire_id: 1,
+        type_horaire_code: "JT",
+        type_horaire_nom: "Jour Terrain",
+        type_horaire_couleur: "#0ea5e9",
+        est_heure_repos: false,
+        heures: 276,
+        minutes: 16560,
+        jours: 23,
+        creneaux: 23,
+      },
+    ],
+    totaux: {
+      nb_agents: 2,
+      heures_travaillees: 280,
+      heures_repos: 12,
+      total_heures: 292,
     },
   };
 }
@@ -196,7 +378,10 @@ function mockJsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-function setupFetchMock(user = makeUser()) {
+function setupFetchMock(
+  user = makeUser(),
+  suiviResponse: SuiviHeuresResponse = makeSuiviResponse(),
+) {
   const suiviUrls: string[] = [];
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = typeof input === "string" ? input : input.toString();
@@ -212,9 +397,12 @@ function setupFetchMock(user = makeUser()) {
     if (url.includes("/planning/meta")) {
       return mockJsonResponse(makeMeta());
     }
+    if (url.includes("/planning/departement")) {
+      return mockJsonResponse(makeGrid());
+    }
     if (url.includes("/suivi/heures")) {
       suiviUrls.push(url);
-      return mockJsonResponse(makeSuiviResponse());
+      return mockJsonResponse(suiviResponse);
     }
     return mockJsonResponse({ detail: `Unhandled ${url}` }, 404);
   });
@@ -223,9 +411,9 @@ function setupFetchMock(user = makeUser()) {
   return { fetchMock, suiviUrls };
 }
 
-function renderSuiviPage() {
+function renderRoute(initialEntry = "/suivi") {
   return render(
-    <MemoryRouter initialEntries={["/suivi"]}>
+    <MemoryRouter initialEntries={[initialEntry]}>
       <AuthProvider>
         <AppRoutes />
       </AuthProvider>
@@ -238,58 +426,171 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("SuiviHeuresPage", () => {
-  it("charge /suivi, affiche les KPI et permet de basculer entre les 3 onglets", async () => {
+describe("SuiviHeuresPage — contrôle d'accès", () => {
+  it("refuse l'accès à /suivi pour un agent (403)", async () => {
+    setupFetchMock(makeUser({ role: "agent", acces_planning: "lecture_seul" }));
+    renderRoute("/suivi");
+
+    expect(await screen.findByText("Accès non autorisé")).toBeInTheDocument();
+    expect(screen.getByText("Erreur 403")).toBeInTheDocument();
+  });
+
+  it("masque le lien Suivi heures sur /planning pour un agent", async () => {
+    setupFetchMock(makeUser({ role: "agent", acces_planning: "lecture_seul" }));
+    renderRoute("/planning");
+
+    expect(await screen.findByText("Jean Dupont")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Suivi heures/i })).not.toBeInTheDocument();
+  });
+
+  it.each(["manager", "cadre", "admin"] as const)(
+    "affiche le lien Suivi heures sur /planning et autorise /suivi pour %s",
+    async (role) => {
+      setupFetchMock(makeUser({ role }));
+      const { unmount } = renderRoute("/planning");
+
+      expect(await screen.findByRole("link", { name: /Suivi heures/i })).toHaveAttribute(
+        "href",
+        "/suivi",
+      );
+      unmount();
+
+      renderRoute("/suivi");
+      expect(await screen.findByRole("heading", { name: "Suivi des heures" })).toBeInTheDocument();
+    },
+  );
+});
+
+describe("SuiviHeuresPage — histogramme et onglets", () => {
+  it("n'affiche plus le bandeau KPI ni le champ Seuil HS (h)", async () => {
     setupFetchMock();
-    renderSuiviPage();
+    renderRoute("/suivi");
 
     expect(await screen.findByRole("heading", { name: "Suivi des heures" })).toBeInTheDocument();
-    expect(await screen.findByText("Saisies : 4 h · Dépassement : 2,5 h")).toBeInTheDocument();
-    expect(screen.getAllByText("156 h").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText("6,5 h").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText("12 h").length).toBeGreaterThanOrEqual(1);
+    await screen.findByText("Dupont Jean");
 
-    // Tab 1: Par agent (default)
-    expect(screen.getByText("Dupont Jean")).toBeInTheDocument();
-    expect(screen.getByText("E1001")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Indicateurs clés" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Heures sup. (HS)")).not.toBeInTheDocument();
+    expect(screen.queryByText("Repos & absences")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Seuil HS (h)")).not.toBeInTheDocument();
+  });
+
+  it("affiche l'histogramme en Heures par défaut (avec HS) et bascule vers Créneaux", async () => {
+    setupFetchMock();
+    renderRoute("/suivi");
+
+    const histogram = await screen.findByRole("region", {
+      name: "Répartition par type d'horaire",
+    });
+    expect(histogram).toBeInTheDocument();
+
+    const heuresBtn = within(histogram).getByRole("button", { name: "Heures" });
+    const creneauxBtn = within(histogram).getByRole("button", { name: "Créneaux" });
+    expect(heuresBtn).toHaveAttribute("aria-pressed", "true");
+    expect(creneauxBtn).toHaveAttribute("aria-pressed", "false");
+
+    // Catégories présentes dont HS
+    expect(within(histogram).getByText("CA")).toBeInTheDocument();
+    expect(within(histogram).getByText("HS")).toBeInTheDocument();
+    expect(within(histogram).getByText("JT")).toBeInTheDocument();
+
+    // Barres mode Heures
+    expect(
+      within(histogram).getByRole("img", { name: /Dupont Jean — JT.*156 h/i }),
+    ).toBeInTheDocument();
+    expect(
+      within(histogram).getByRole("img", { name: /Dupont Jean — HS.*4 h/i }),
+    ).toBeInTheDocument();
+    expect(
+      within(histogram).getByRole("img", { name: /Dupont Jean — CA.*12 h/i }),
+    ).toBeInTheDocument();
+
+    // Bascule vers Créneaux
+    fireEvent.click(creneauxBtn);
+    expect(heuresBtn).toHaveAttribute("aria-pressed", "false");
+    expect(creneauxBtn).toHaveAttribute("aria-pressed", "true");
+
+    expect(
+      within(histogram).getByRole("img", { name: /Dupont Jean — JT.*: 13 \(/i }),
+    ).toBeInTheDocument();
+    expect(
+      within(histogram).getByRole("img", { name: /Dupont Jean — HS.*: 2 \(/i }),
+    ).toBeInTheDocument();
+    expect(
+      within(histogram).getByRole("img", { name: /Dupont Jean — CA.*: 1 \(/i }),
+    ).toBeInTheDocument();
+  });
+
+  it("affiche des barres groupées et une légende des agents en mode multi-agents", async () => {
+    setupFetchMock(makeUser(), makeMultiAgentSuiviResponse());
+    renderRoute("/suivi");
+
+    const histogram = await screen.findByRole("region", {
+      name: "Répartition par type d'horaire",
+    });
+
+    const legend = within(histogram).getByLabelText("Légende des agents");
+    expect(within(legend).getByRole("button", { name: "Dupont Jean" })).toBeInTheDocument();
+    expect(within(legend).getByRole("button", { name: "Martin Claire" })).toBeInTheDocument();
+
+    // Deux barres dans la catégorie JT (Dupont + Martin)
+    expect(
+      within(histogram).getByRole("img", { name: /Dupont Jean — JT.*156 h/i }),
+    ).toBeInTheDocument();
+    expect(
+      within(histogram).getByRole("img", { name: /Martin Claire — JT.*120 h/i }),
+    ).toBeInTheDocument();
+
+    // Une barre pour HS (Dupont) et une pour CA (Martin)
+    expect(
+      within(histogram).getByRole("img", { name: /Dupont Jean — HS.*4 h/i }),
+    ).toBeInTheDocument();
+    expect(
+      within(histogram).getByRole("img", { name: /Martin Claire — CA.*12 h/i }),
+    ).toBeInTheDocument();
+  });
+
+  it("permet de basculer entre les 3 onglets allégés sans colonnes HS dédiées", async () => {
+    setupFetchMock();
+    renderRoute("/suivi");
+
+    await screen.findByText("Dupont Jean");
+
+    // Tab 1: Par agent
+    const agentPanel = screen.getByRole("tabpanel", { name: "Par agent" });
+    expect(
+      within(agentPanel).queryByRole("columnheader", { name: /HS/i }),
+    ).not.toBeInTheDocument();
+
+    // Déplier pour voir les compteurs dont HS
+    const expandButton = screen.getByRole("button", {
+      name: /Afficher le détail de Jean Dupont/i,
+    });
+    fireEvent.click(expandButton);
+    expect(within(agentPanel).getByText("HS — Heures supplémentaires")).toBeInTheDocument();
+    expect(within(agentPanel).getByText("JT — Jour Terrain")).toBeInTheDocument();
+    const caPillLabel = within(agentPanel).getByText("CA — Congé annuel");
+    expect(within(caPillLabel.parentElement!).getByText("Repos")).toBeInTheDocument();
 
     // Tab 2: Par équipe
     fireEvent.click(screen.getByRole("tab", { name: "Par équipe" }));
-    expect(screen.getByRole("tabpanel", { name: "Par équipe" })).toBeInTheDocument();
-    expect(screen.getByRole("cell", { name: "Équipe A" })).toBeInTheDocument();
+    const teamPanel = screen.getByRole("tabpanel", { name: "Par équipe" });
+    expect(within(teamPanel).getByRole("cell", { name: "Équipe A" })).toBeInTheDocument();
+    expect(
+      within(teamPanel).queryByRole("columnheader", { name: /^HS$/i }),
+    ).not.toBeInTheDocument();
 
     // Tab 3: Par type horaire
     fireEvent.click(screen.getByRole("tab", { name: "Par type horaire" }));
     const typePanel = screen.getByRole("tabpanel", { name: "Par type horaire" });
-    expect(typePanel).toBeInTheDocument();
+    expect(within(typePanel).getByText("HS — Heures supplémentaires")).toBeInTheDocument();
     expect(within(typePanel).getByText("JT — Jour Terrain")).toBeInTheDocument();
     expect(within(typePanel).getByText("CA — Congé annuel")).toBeInTheDocument();
-    expect(within(typePanel).getByText("Travail")).toBeInTheDocument();
-    expect(within(typePanel).getByText("Repos")).toBeInTheDocument();
   });
 
-  it("déplie une ligne agent pour afficher les compteurs par type horaire", async () => {
-    setupFetchMock();
-    renderSuiviPage();
-
-    const expandButton = await screen.findByRole("button", {
-      name: /Afficher le détail de Jean Dupont/i,
-    });
-    expect(expandButton).toHaveAttribute("aria-expanded", "false");
-
-    fireEvent.click(expandButton);
-
-    expect(expandButton).toHaveAttribute("aria-expanded", "true");
-    const agentPanel = screen.getByRole("tabpanel", { name: "Par agent" });
-    expect(within(agentPanel).getByText("JT — Jour Terrain")).toBeInTheDocument();
-    const caPillLabel = within(agentPanel).getByText("CA — Congé annuel");
-    expect(caPillLabel).toBeInTheDocument();
-    expect(within(caPillLabel.parentElement!).getByText("Repos")).toBeInTheDocument();
-  });
-
-  it("relance la requête API avec les query params attendus lors du changement de filtres", async () => {
+  it("relance la requête API avec les query params attendus sans seuil_hebdo_heures", async () => {
     const { suiviUrls } = setupFetchMock();
-    renderSuiviPage();
+    renderRoute("/suivi");
 
     await screen.findByText("Dupont Jean");
     await waitFor(() => {
@@ -310,15 +611,10 @@ describe("SuiviHeuresPage", () => {
       expect(suiviUrls.some((u) => u.includes("type_horaire_id=1"))).toBe(true);
     });
 
-    const seuilInput = screen.getByLabelText("Seuil HS (h)");
-    fireEvent.change(seuilInput, { target: { value: "35" } });
-
-    await waitFor(() => {
-      expect(suiviUrls.some((u) => u.includes("seuil_hebdo_heures=35"))).toBe(true);
-    });
+    expect(suiviUrls.every((u) => !u.includes("seuil_hebdo_heures"))).toBe(true);
   });
 
-  it("déclenche le téléchargement PDF du suivi des heures au clic sur Exporter PDF", async () => {
+  it("déclenche le téléchargement PDF du suivi sans seuil_hebdo_heures", async () => {
     const originalCreateObjectURL = URL.createObjectURL;
     const originalRevokeObjectURL = URL.revokeObjectURL;
     const createObjectURLMock = vi.fn(() => "blob:mock-suivi-pdf");
@@ -366,7 +662,7 @@ describe("SuiviHeuresPage", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     try {
-      renderSuiviPage();
+      renderRoute("/suivi");
       await screen.findByText("Dupont Jean");
 
       const exportButton = screen.getByRole("button", { name: /Exporter PDF/i });
@@ -376,11 +672,11 @@ describe("SuiviHeuresPage", () => {
         const calledUrls = fetchMock.mock.calls.map(([input]) =>
           typeof input === "string" ? input : input.toString(),
         );
-        expect(
-          calledUrls.some(
-            (url) => url.includes("/api/v1/export/pdf") && url.includes("type=suivi"),
-          ),
-        ).toBe(true);
+        const exportUrl = calledUrls.find(
+          (url) => url.includes("/api/v1/export/pdf") && url.includes("type=suivi"),
+        );
+        expect(exportUrl).toBeDefined();
+        expect(exportUrl).not.toContain("seuil_hebdo_heures");
         expect(createObjectURLMock).toHaveBeenCalledTimes(1);
         expect(clickSpy).toHaveBeenCalledTimes(1);
       });

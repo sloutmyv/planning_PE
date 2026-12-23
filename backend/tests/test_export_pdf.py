@@ -383,6 +383,39 @@ async def test_export_rbac_enforcement(
     )
     assert r_ag_403.status_code == 403
 
+    # Agent 1 pour lui-même sur type=planning -> 200
+    r_ag_planning_200 = await api_client.get(
+        "/api/v1/export/pdf",
+        params={**base_params, "user_id": env["agent_1"].id},
+        headers=_auth_headers(env["agent_1"]),
+    )
+    assert r_ag_planning_200.status_code == 200
+    assert r_ag_planning_200.content.startswith(b"%PDF-")
+
+    # Agent 1 sur type=suivi -> 403 SUIVI_ACCESS_DENIED
+    suivi_params = {
+        "type": "suivi",
+        "start_date": "2026-04-01",
+        "end_date": "2026-04-14",
+    }
+    r_ag_suivi_403 = await api_client.get(
+        "/api/v1/export/pdf",
+        params=suivi_params,
+        headers=_auth_headers(env["agent_1"]),
+    )
+    assert r_ag_suivi_403.status_code == 403
+    assert r_ag_suivi_403.json()["code"] == "SUIVI_ACCESS_DENIED"
+
+    # Manager, cadre et admin sur type=suivi -> 200
+    for user in (env["mgr_t1"], env["cadre_s1"], env["admin"]):
+        r_suivi_200 = await api_client.get(
+            "/api/v1/export/pdf",
+            params=suivi_params,
+            headers=_auth_headers(user),
+        )
+        assert r_suivi_200.status_code == 200
+        assert r_suivi_200.content.startswith(b"%PDF-")
+
 
 @pytest.mark.asyncio
 async def test_export_validation_errors(

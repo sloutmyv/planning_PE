@@ -721,7 +721,6 @@ async def export_pdf(
     user_id: int | None = Query(None),
     start_date: datetime.date | None = Query(None),
     end_date: datetime.date | None = Query(None),
-    seuil_hebdo_heures: float | None = Query(None),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
@@ -805,7 +804,6 @@ async def export_pdf(
             departement_id=departement_id,
             equipe_id=equipe_id,
             user_id=user_id,
-            seuil_hebdo_heures=seuil_hebdo_heures,
         )
         pdf_bytes = render_suivi_pdf(suivi_data)
 

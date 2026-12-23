@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.deps import get_current_user
+from app.core.deps import require_suivi_access
 from app.models.user import User
 from app.schemas.suivi import SuiviHeuresOut
 from app.services.suivi_heures import compute_suivi_heures
@@ -23,11 +23,10 @@ async def get_suivi_heures(
     equipe_id: int | None = Query(None),
     user_id: int | None = Query(None),
     type_horaire_id: int | None = Query(None),
-    seuil_hebdo_heures: float | None = Query(None),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_suivi_access),
     db: AsyncSession = Depends(get_db),
 ) -> SuiviHeuresOut:
-    """Retourne les compteurs d'heures travaillées, de repos et heures supplémentaires."""
+    """Retourne les compteurs d'heures travaillées et de repos."""
     today = datetime.date.today()
     resolved_start = start_date if start_date is not None else today.replace(day=1)
     if end_date is not None:
@@ -46,6 +45,5 @@ async def get_suivi_heures(
         equipe_id=equipe_id,
         user_id=user_id,
         type_horaire_id=type_horaire_id,
-        seuil_hebdo_heures=seuil_hebdo_heures,
     )
     return SuiviHeuresOut(**result)

@@ -55,6 +55,25 @@ function RequireAuth({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
+function RequireSuiviAccess({ children }: { children: ReactNode }) {
+  const { user, isLoading } = useAuth();
+  const location = useLocation();
+
+  if (isLoading) {
+    return <LoadingScreen />;
+  }
+
+  if (!user) {
+    return <Navigate to="/login" state={{ from: location }} replace />;
+  }
+
+  if (user.role !== "admin" && user.role !== "cadre" && user.role !== "manager") {
+    return <ForbiddenPage />;
+  }
+
+  return <>{children}</>;
+}
+
 function RequireAdmin({ children }: { children: ReactNode }) {
   const { user, isLoading } = useAuth();
   const location = useLocation();
@@ -115,9 +134,9 @@ export function AppRoutes() {
       <Route
         path="/suivi"
         element={
-          <RequireAuth>
+          <RequireSuiviAccess>
             <SuiviHeuresPage />
-          </RequireAuth>
+          </RequireSuiviAccess>
         }
       />
       <Route
