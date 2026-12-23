@@ -317,4 +317,85 @@ describe("SuiviHeuresPage", () => {
       expect(suiviUrls.some((u) => u.includes("seuil_hebdo_heures=35"))).toBe(true);
     });
   });
+
+  it("déclenche le téléchargement PDF du suivi des heures au clic sur Exporter PDF", async () => {
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    const createObjectURLMock = vi.fn(() => "blob:mock-suivi-pdf");
+    const revokeObjectURLMock = vi.fn();
+    Object.defineProperty(URL, "createObjectURL", {
+      value: createObjectURLMock,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(URL, "revokeObjectURL", {
+      value: revokeObjectURLMock,
+      configurable: true,
+      writable: true,
+    });
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/auth/refresh")) {
+        const token: TokenResponse = {
+          access_token: "test-token",
+          token_type: "bearer",
+          expires_in: 3600,
+          user: makeUser(),
+        };
+        return mockJsonResponse(token);
+      }
+      if (url.includes("/planning/meta")) {
+        return mockJsonResponse(makeMeta());
+      }
+      if (url.includes("/suivi/heures")) {
+        return mockJsonResponse(makeSuiviResponse());
+      }
+      if (url.includes("/api/v1/export/pdf")) {
+        return new Response(new Blob(["%PDF-1.4"], { type: "application/pdf" }), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/pdf",
+            "Content-Disposition": 'attachment; filename="suivi_test.pdf"',
+          },
+        });
+      }
+      return mockJsonResponse({ detail: `Unhandled ${url}` }, 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      renderSuiviPage();
+      await screen.findByText("Dupont Jean");
+
+      const exportButton = screen.getByRole("button", { name: /Exporter PDF/i });
+      fireEvent.click(exportButton);
+
+      await waitFor(() => {
+        const calledUrls = fetchMock.mock.calls.map(([input]) =>
+          typeof input === "string" ? input : input.toString(),
+        );
+        expect(
+          calledUrls.some(
+            (url) => url.includes("/api/v1/export/pdf") && url.includes("type=suivi"),
+          ),
+        ).toBe(true);
+        expect(createObjectURLMock).toHaveBeenCalledTimes(1);
+        expect(clickSpy).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      Object.defineProperty(URL, "createObjectURL", {
+        value: originalCreateObjectURL,
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(URL, "revokeObjectURL", {
+        value: originalRevokeObjectURL,
+        configurable: true,
+        writable: true,
+      });
+      clickSpy.mockRestore();
+    }
+  });
 });

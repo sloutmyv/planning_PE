@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   BarChart3,
   CalendarClock,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  FileDown,
   Loader2,
   LogOut,
   ShieldCheck,
@@ -17,6 +19,7 @@ import CalendarGrid from "../components/planning/CalendarGrid";
 import PlanningToolbar from "../components/planning/PlanningToolbar";
 import { useAuth } from "../context/AuthContext";
 import { ApiError, type UserRole } from "../lib/api";
+import { downloadPdfExport, type PdfExportType } from "../lib/exportApi";
 import {
   getPlanningGrid,
   getPlanningMeta,
@@ -159,6 +162,58 @@ export default function PlanningPage() {
   const [selectedCell, setSelectedCell] = useState<SelectedCellState | null>(null);
   const [isAddSlotOpen, setIsAddSlotOpen] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!isExportMenuOpen) return;
+
+    const handleMouseDown = (event: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(event.target as Node)) {
+        setIsExportMenuOpen(false);
+      }
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setIsExportMenuOpen(false);
+      }
+    };
+
+    document.addEventListener("mousedown", handleMouseDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleMouseDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [isExportMenuOpen]);
+
+  const handleExportPdf = async (type: PdfExportType) => {
+    setIsExportMenuOpen(false);
+    setIsExporting(true);
+    setExportError(null);
+    try {
+      await downloadPdfExport({
+        type,
+        start_date: grid?.period_start,
+        end_date: grid?.period_end,
+        service_id: serviceFilter,
+        departement_id: departementFilter,
+        equipe_id: equipeFilter,
+        poste_id: posteFilter,
+      });
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setExportError(err.message);
+      } else {
+        setExportError("Impossible d'exporter le PDF. Veuillez réessayer.");
+      }
+    } finally {
+      setIsExporting(false);
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -538,6 +593,58 @@ export default function PlanningPage() {
             <span>Suivi heures</span>
           </Link>
 
+          <div ref={exportMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setIsExportMenuOpen((prev) => !prev)}
+              disabled={isExporting}
+              aria-haspopup="menu"
+              aria-expanded={isExportMenuOpen}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
+            >
+              {isExporting ? (
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <FileDown className="h-4 w-4" aria-hidden="true" />
+              )}
+              <span>Export PDF</span>
+              <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+
+            {isExportMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Options d'export PDF"
+                className="absolute right-0 mt-1.5 w-52 rounded-lg border border-slate-200 bg-white py-1 shadow-lg z-40"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void handleExportPdf("planning")}
+                  className="w-full px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-50 hover:text-slate-900 focus:bg-slate-50 focus:outline-none"
+                >
+                  Planning (PDF)
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void handleExportPdf("transport")}
+                  className="w-full px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-50 hover:text-slate-900 focus:bg-slate-50 focus:outline-none"
+                >
+                  Listing transport (PDF)
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void handleExportPdf("base-vie")}
+                  className="w-full px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-50 hover:text-slate-900 focus:bg-slate-50 focus:outline-none"
+                >
+                  Listing base vie (PDF)
+                </button>
+              </div>
+            )}
+          </div>
+
           {user?.role === "admin" && (
             <Link
               to="/admin"
@@ -560,6 +667,22 @@ export default function PlanningPage() {
       </header>
 
       <main className="flex-1 w-full px-4 sm:px-6 py-4 space-y-3">
+        {exportError && (
+          <div
+            role="alert"
+            className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 flex items-center justify-between gap-3"
+          >
+            <span>{exportError}</span>
+            <button
+              type="button"
+              onClick={() => setExportError(null)}
+              className="text-xs font-medium text-red-800 underline hover:text-red-950"
+            >
+              Fermer
+            </button>
+          </div>
+        )}
+
         <PlanningToolbar
           period={period}
           periodStart={grid?.period_start ?? null}

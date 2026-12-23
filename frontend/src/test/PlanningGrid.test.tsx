@@ -1624,4 +1624,89 @@ describe("Planning PE — Grille planning basique", () => {
     const tooltip = screen.getByRole("tooltip");
     expect(tooltip.textContent).toContain("Formation incendie bâtiment B");
   });
+
+  it("ouvre le menu Export PDF et télécharge le planning en PDF", async () => {
+    const adminUser = makeUser({ role: "admin" });
+    const tokenPayload: TokenResponse = {
+      access_token: "token-admin",
+      token_type: "bearer",
+      expires_in: 900,
+      user: adminUser,
+    };
+
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    const createObjectURLMock = vi.fn(() => "blob:mock-pdf");
+    const revokeObjectURLMock = vi.fn();
+    Object.defineProperty(URL, "createObjectURL", {
+      value: createObjectURLMock,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(URL, "revokeObjectURL", {
+      value: revokeObjectURLMock,
+      configurable: true,
+      writable: true,
+    });
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    try {
+      const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.endsWith("/api/v1/auth/refresh")) {
+          return jsonResponse(tokenPayload, 200);
+        }
+        if (url.endsWith("/api/v1/planning/meta")) {
+          return jsonResponse(makeMeta(), 200);
+        }
+        if (url.includes("/api/v1/planning/departement")) {
+          return jsonResponse(makeGrid(), 200);
+        }
+        if (url.includes("/api/v1/export/pdf")) {
+          return new Response(new Blob(["%PDF-1.4"], { type: "application/pdf" }), {
+            status: 200,
+            headers: {
+              "Content-Type": "application/pdf",
+              "Content-Disposition": 'attachment; filename="planning_test.pdf"',
+            },
+          });
+        }
+        return jsonResponse({ detail: `Unexpected URL: ${url}` }, 500);
+      });
+
+      renderPlanning();
+
+      const exportTrigger = await screen.findByRole("button", { name: /Export PDF/i });
+      await screen.findByText("Mar 01/12/26");
+
+      fireEvent.click(exportTrigger);
+      const planningItem = await screen.findByRole("menuitem", { name: "Planning (PDF)" });
+      fireEvent.click(planningItem);
+
+      await waitFor(() => {
+        const calledUrls = fetchMock.mock.calls.map(([input]) =>
+          typeof input === "string" ? input : input.toString(),
+        );
+        expect(
+          calledUrls.some(
+            (url) => url.includes("/api/v1/export/pdf") && url.includes("type=planning"),
+          ),
+        ).toBe(true);
+        expect(createObjectURLMock).toHaveBeenCalledTimes(1);
+        expect(clickSpy).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      Object.defineProperty(URL, "createObjectURL", {
+        value: originalCreateObjectURL,
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(URL, "revokeObjectURL", {
+        value: originalRevokeObjectURL,
+        configurable: true,
+        writable: true,
+      });
+      clickSpy.mockRestore();
+    }
+  });
 });

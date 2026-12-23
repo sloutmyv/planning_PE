@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  FileDown,
   Loader2,
   LogOut,
   ShieldCheck,
@@ -14,6 +15,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { ApiError, type UserRole } from "../lib/api";
+import { downloadPdfExport } from "../lib/exportApi";
 import { getPlanningMeta, type PlanningMeta } from "../lib/planningApi";
 import {
   getSuiviHeures,
@@ -94,6 +96,8 @@ export default function SuiviHeuresPage() {
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<SuiviTab>("agents");
   const [expandedUserIds, setExpandedUserIds] = useState<Set<number>>(() => new Set());
+  const [isExporting, setIsExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   const isAdmin = user?.role === "admin";
   const isAgent = user?.role === "agent";
@@ -245,6 +249,31 @@ export default function SuiviHeuresPage() {
     navigate("/login", { replace: true });
   };
 
+  const handleExportPdf = async () => {
+    setIsExporting(true);
+    setExportError(null);
+    try {
+      await downloadPdfExport({
+        type: "suivi",
+        start_date: startDate || undefined,
+        end_date: endDate || undefined,
+        service_id: isAdmin ? parseOptionalPositiveInt(serviceId) : undefined,
+        departement_id: parseOptionalPositiveInt(departementId),
+        equipe_id: parseOptionalPositiveInt(equipeId),
+        user_id: isAgent && user ? user.id : parseOptionalPositiveInt(agentId),
+        seuil_hebdo_heures: parsedSeuil,
+      });
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setExportError(err.message);
+      } else {
+        setExportError("Impossible d'exporter le PDF. Veuillez réessayer.");
+      }
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
   const applyRange = (range: { start: string; end: string }) => {
     setStartDate(range.start);
     setEndDate(range.end);
@@ -306,6 +335,20 @@ export default function SuiviHeuresPage() {
             </div>
           )}
 
+          <button
+            type="button"
+            onClick={() => void handleExportPdf()}
+            disabled={isExporting}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
+          >
+            {isExporting ? (
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <FileDown className="h-4 w-4" aria-hidden="true" />
+            )}
+            <span>Exporter PDF</span>
+          </button>
+
           {isAdmin && (
             <Link
               to="/admin"
@@ -328,6 +371,22 @@ export default function SuiviHeuresPage() {
       </header>
 
       <main className="flex-1 w-full px-4 sm:px-6 py-4 space-y-4">
+        {exportError && (
+          <div
+            role="alert"
+            className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 flex items-center justify-between gap-3"
+          >
+            <span>{exportError}</span>
+            <button
+              type="button"
+              onClick={() => setExportError(null)}
+              className="text-xs font-medium text-red-800 underline hover:text-red-950"
+            >
+              Fermer
+            </button>
+          </div>
+        )}
+
         <section
           aria-label="Filtres"
           className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-3"
