@@ -455,8 +455,7 @@ La page d'administration `/admin/affectations` regroupe **3 onglets** :
 | Affectations | Admin | /admin/affectations |
 | Jours fériés | Admin | /admin/jours-feries |
 | Exports & Sauvegarde | Admin | /admin/sauvegarde |
-| Arrêts navette | Admin | /admin/arrets-navette |
-| Trajets | Admin | /admin/trajets |
+| Arrêts navette / Transport | Admin | /admin/transport |
 | Chambres | Admin | /admin/chambres |
 | Paramètres | Admin | /admin/settings |
 | Journal | Admin | /admin/journal |

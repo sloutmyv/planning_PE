@@ -923,11 +923,16 @@ Modifier les dates (`date_debut`, `date_fin`) d'une affectation plan→poste exi
 
 Supprimer une affectation plan→poste (`204 No Content`).
 
-### POST /admin/affectations/agent-arret
+### CRUD /admin/affectations/agent-arret
 
-Affecter agent à arrêt navette *(Phase 6)*.
+Affectation périodique agent → arrêt navette (table `affectations_agent_arret`, contrainte d'exclusion GiST `ex_aff_agent_arret_user_period`). Réservé à `admin`. Rejette `POSTE_VACANT` (`422 VACANT_AGENT_NOT_ALLOWED`), `date_fin < date_debut` (`422 VALIDATION_ERROR`) et tout chevauchement pour un agent (`409 CONFLICT_OVERLAP`).
 
-**Request**
+- `GET /admin/affectations/agent-arret` (filtres `service_id`, `user_id`, `arret_navette_id`, `status`: `active`/`upcoming`/`past`, `search`, `page`, `page_size`)
+- `POST /admin/affectations/agent-arret` (`201 Created`)
+- `PUT /admin/affectations/agent-arret/{id}` (`arret_navette_id`, `date_debut`, `date_fin`)
+- `DELETE /admin/affectations/agent-arret/{id}` (`204 No Content`)
+
+**Request (`POST`)**
 ```json
 {
   "user_id": 1,
@@ -974,15 +979,19 @@ Gestion du référentiel des jours fériés (table `jours_feries`), répartis en
 
 ### CRUD /admin/arrets-navette
 
-Gestion arrêts.
+Gestion des arrêts navette (table `arrets_navette`, unicité `(service_id, nom)`, `admin` uniquement). Garde `409 CONFLICT_IN_USE` si référencé par une affectation agent→arrêt ou un trajet.
 
-**Champs** : nom, adresse, service_id, actif
+**Champs** : `nom`, `adresse`, `service_id`, `actif` (réponse inclut `service_nom`, `service_code`).
 
 ### CRUD /admin/trajets
 
-Gestion trajets.
+Gestion des trajets navette (table `trajets`, unicité `(service_id, nom)`, `admin` uniquement). Chaque ID de `arrets_ordonnes` doit exister (`404`), être unique (`422`) et appartenir au même `service_id` (`422 ARRET_SERVICE_MISMATCH`).
 
-**Champs** : nom, direction, arrets_ordonnes, service_id
+**Champs** : `nom`, `direction` (`vers_centrale` / `vers_domicile`), `arrets_ordonnes` (`list[int]`), `heure_depart` (`time | null`), `service_id`, `actif` (réponse inclut `arrets_details`: `{id, nom, actif}[]`).
+
+### GET /admin/transport/config & PUT /admin/transport/config/{service_id}
+
+Configuration e-mails transport par service (table `transport_configs`, `admin` uniquement). `GET` accepte `?service_id=` et retourne les valeurs par défaut non persistées si le service n'est pas encore configuré ; `PUT` effectue un upsert (`email_transporteur`, `email_interne`, `actif`).
 
 ### GET /transport
 

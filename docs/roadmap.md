@@ -743,10 +743,18 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Objectif** : Arrêts, trajets, affectations.
 
 **Livrables** :
-- [ ] CRUD arrêts navette
-- [ ] CRUD trajets (direction, arrêts ordonnés)
-- [ ] Affectation agent→arrêt période
-- [ ] Config emails transporteur/interne
+- [x] CRUD arrêts navette (`ArretNavette`, table `arrets_navette`, `/api/v1/admin/arrets-navette`, `409 CONFLICT_IN_USE`)
+- [x] CRUD trajets (`Trajet`, table `trajets`, `direction`, `arrets_ordonnes` même service sans doublon, `heure_depart`, `/api/v1/admin/trajets`)
+- [x] Affectation agent→arrêt période (`AffectationAgentArret`, contrainte GiST `ex_aff_agent_arret_user_period`, rejet `POSTE_VACANT`, `/api/v1/admin/affectations/agent-arret`)
+- [x] Config emails transporteur/interne (`TransportConfig`, `/api/v1/admin/transport/config`, `PUT /api/v1/admin/transport/config/{service_id}`)
+- [x] Migration Alembic `0014_transport_referentiels`, garde-fous suppression (`admin_services.py`, `admin_agents.py`), nettoyage `_run_replace_import` (`json_export.py`), page admin `/admin/transport` à 4 onglets
+
+**Validation (2026-12-23)** :
+- Revue de code Bloc 6.1 (`Gemini Helium Low`) : 2 écarts de contrat API détectés et corrigés (`arret_navette_nom`, `TrajetArretDetail`, + 3 alignements mineurs)
+- Build Docker `planning-pe:dev` (`tsc && vite build`) : OK
+- Vitest (`frontend-test`) : 13 fichiers / 75 tests passés (`6.52s`, +5 nouveaux tests `TransportAdmin.test.tsx`)
+- Alembic `0014_transport_referentiels` : roundtrip `0001→…→0014→0013→0014` OK sur `planning_pe_test`
+- Pytest (`planning_pe_test`, Redis `/1`) : 160/160 passés en `110.25s` (5 warnings préexistants ; +7 nouveaux tests `test_transport_referentiels.py`)
 
 ---
 
@@ -876,7 +884,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 5 | 5.2 Export PDF | Validé | 2026-12-23 | 2026-12-23 | 9851592 |
 | 5 | 5.3 Export JSON | Validé | 2026-12-23 | 2026-12-23 | 58e6030 |
 | 5 | 5.4 Raffinements suivi | Validé | 2026-12-23 | 2026-12-23 | a7a5894 |
-| 6 | 6.1 Transport ref | À faire | — | — | — |
+| 6 | 6.1 Transport ref | Validé | 2026-12-23 | 2026-12-23 | 478acf9 |
 | 6 | 6.2 Transport gen | À faire | — | — | — |
 | 6 | 6.3 Base Vie | À faire | — | — | — |
 | 7 | 7.1 Échanges | À faire | — | — | — |
