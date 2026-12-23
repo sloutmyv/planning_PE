@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { CalendarClock, Loader2, LogOut, ShieldCheck } from "lucide-react";
+import { CalendarClock, ChevronLeft, ChevronRight, Loader2, LogOut, ShieldCheck } from "lucide-react";
 import AddSlotModal from "../components/planning/AddSlotModal";
 import AssignmentEditModal from "../components/planning/AssignmentEditModal";
 import CalendarGrid from "../components/planning/CalendarGrid";
@@ -10,7 +10,6 @@ import { ApiError, type UserRole } from "../lib/api";
 import {
   getPlanningGrid,
   getPlanningMeta,
-  getUserDeviations,
   type AssignmentOut,
   type DemiJournee,
   type GetPlanningGridParams,
@@ -174,7 +173,7 @@ export default function PlanningPage() {
       setIsLoading(true);
       setError(null);
       try {
-        const params: GetPlanningGridParams = { period };
+        const params: GetPlanningGridParams = { period, include_deviations: false };
         if (dateParam !== null) params.date = dateParam;
         if (serviceFilter !== null) params.service_id = serviceFilter;
         if (departementFilter !== null) params.departement_id = departementFilter;
@@ -295,35 +294,11 @@ export default function PlanningPage() {
     setSelectedCell({ row, date, demiJournee, assignment, existingCellAssignments });
   };
 
-  const refreshAgentDeviations = async (
-    userId: number,
-    periodStart: string,
-    periodEnd: string,
+  const handleCellSaved = (
+    targetRow: PlanningGridRow,
+    saved: AssignmentOut,
+    originalAssignmentId?: number,
   ) => {
-    try {
-      const updated = await getUserDeviations({
-        user_id: userId,
-        date_debut: periodStart,
-        date_fin: periodEnd,
-      });
-      setGrid((prev) => {
-        if (!prev) return prev;
-        if (prev.period_start !== periodStart || prev.period_end !== periodEnd) {
-          return prev;
-        }
-        return {
-          ...prev,
-          deviations: prev.deviations
-            .filter((dev) => dev.user_id !== userId)
-            .concat(updated),
-        };
-      });
-    } catch (err) {
-      console.warn("Impossible de rafraîchir les déviations de l'agent.", err);
-    }
-  };
-
-  const handleCellSaved = (targetRow: PlanningGridRow, saved: AssignmentOut) => {
     const savedCell: PlanningCellAssignment = {
       id: saved.id,
       date: saved.date,
@@ -334,12 +309,22 @@ export default function PlanningPage() {
       type_horaire_couleur: saved.type_horaire_couleur,
       heure_debut: saved.heure_debut,
       heure_fin: saved.heure_fin,
+      duree_travail_minutes: saved.duree_travail_minutes,
+      duree_pause_minutes: saved.duree_pause_minutes,
       statut: saved.statut,
       is_manual: saved.is_manual,
       override_reason: saved.override_reason,
       poste_id: saved.poste_id,
       equipe_id: saved.equipe_id,
     };
+
+    const items = saved.affected_assignments ?? saved.cell_assignments ?? [savedCell];
+    const touchedCells = new Set<string>(
+      items.map((item) => `${item.date}|${item.demi_journee}`),
+    );
+    if (selectedCell) {
+      touchedCells.add(`${selectedCell.date}|${selectedCell.demiJournee}`);
+    }
 
     setGrid((prev) => {
       if (!prev) return prev;
@@ -350,23 +335,30 @@ export default function PlanningPage() {
             return row;
           }
 
-          let nextAssignments: PlanningCellAssignment[];
-          if (Array.isArray(saved.cell_assignments)) {
-            const withoutCell = row.assignments.filter(
-              (item) => !(item.date === saved.date && item.demi_journee === saved.demi_journee),
+          let nextAssignments = row.assignments;
+          if (originalAssignmentId !== undefined) {
+            nextAssignments = nextAssignments.filter(
+              (item) => item.id !== originalAssignmentId,
             );
-            nextAssignments = [...withoutCell, ...saved.cell_assignments];
-          } else {
-            const filtered = row.assignments.filter((item) => item.id !== savedCell.id);
-            nextAssignments = [...filtered, savedCell];
           }
+
+          nextAssignments = nextAssignments.filter(
+            (item) => !touchedCells.has(`${item.date}|${item.demi_journee}`),
+          );
+
+          const inPeriod = items.filter(
+            (item) => prev.period_start <= item.date && item.date <= prev.period_end,
+          );
+          nextAssignments = [...nextAssignments, ...inPeriod];
 
           nextAssignments.sort((a, b) => {
             const byDate = a.date.localeCompare(b.date);
             if (byDate !== 0) return byDate;
             const bySlot = a.demi_journee.localeCompare(b.demi_journee);
             if (bySlot !== 0) return bySlot;
-            return (a.heure_debut ?? "").localeCompare(b.heure_debut ?? "");
+            const byStart = (a.heure_debut ?? "").localeCompare(b.heure_debut ?? "");
+            if (byStart !== 0) return byStart;
+            return a.id - b.id;
           });
 
           return {
@@ -376,10 +368,6 @@ export default function PlanningPage() {
         }),
       };
     });
-
-    if (grid) {
-      void refreshAgentDeviations(targetRow.user_id, grid.period_start, grid.period_end);
-    }
   };
 
   const handleCellDeleted = (
@@ -403,10 +391,16 @@ export default function PlanningPage() {
         }),
       };
     });
+  };
 
-    if (grid) {
-      void refreshAgentDeviations(targetRow.user_id, grid.period_start, grid.period_end);
-    }
+  const services = meta?.services ?? [];
+
+  const cycleService = (direction: -1 | 1) => {
+    const options: (number | null)[] = [null, ...services.map((s) => s.id)];
+    const currentIndex = options.indexOf(serviceFilter);
+    const safeIndex = currentIndex === -1 ? 0 : currentIndex;
+    const nextIndex = (safeIndex + direction + options.length) % options.length;
+    handleServiceChange(options[nextIndex]);
   };
 
   const displayedService =
@@ -425,10 +419,44 @@ export default function PlanningPage() {
             <h1 className="text-base sm:text-lg font-semibold tracking-tight">Planning</h1>
           </div>
 
-          {displayedService && (
-            <span className="hidden sm:inline-flex items-center rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700 truncate">
-              {displayedService.nom}
-            </span>
+          {user?.role === "admin" && (
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                aria-label="Service précédent"
+                onClick={() => cycleService(-1)}
+                className="inline-flex h-8 w-7 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              >
+                <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+              </button>
+              <select
+                aria-label="Service"
+                value={serviceFilter !== null ? String(serviceFilter) : ""}
+                onChange={(event) => {
+                  const val = event.target.value;
+                  const parsed = val ? Number(val) : null;
+                  handleServiceChange(
+                    parsed !== null && Number.isInteger(parsed) && parsed > 0 ? parsed : null,
+                  );
+                }}
+                className="h-8 min-w-[150px] rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+              >
+                <option value="">Tous les services</option>
+                {services.map((service) => (
+                  <option key={service.id} value={String(service.id)}>
+                    {service.nom}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                aria-label="Service suivant"
+                onClick={() => cycleService(1)}
+                className="inline-flex h-8 w-7 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              >
+                <ChevronRight className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
           )}
         </div>
 
@@ -485,7 +513,6 @@ export default function PlanningPage() {
           onPrev={() => handleNavigatePeriod(-1)}
           onNext={() => handleNavigatePeriod(1)}
           onAddSlot={() => setIsAddSlotOpen(true)}
-          onServiceChange={handleServiceChange}
           onDepartementChange={handleDepartementChange}
           onEquipeChange={handleEquipeChange}
           onPosteChange={handlePosteChange}

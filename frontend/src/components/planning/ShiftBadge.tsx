@@ -1,5 +1,10 @@
-import type { CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { AssignmentStatut, PlanningCellAssignment } from "../../lib/planningApi";
+import {
+  canCodeFitInWidth,
+  computeHalfDayGeometry,
+  formatDurationHours,
+} from "./slotGeometry";
 
 const FALLBACK_COLOR = "#64748b";
 const HEX_COLOR_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
@@ -49,14 +54,36 @@ function getStatutClasses(statut: AssignmentStatut): string {
 export interface ShiftBadgeProps {
   assignment: PlanningCellAssignment;
   dimmed?: boolean;
-  compact?: boolean;
+  widthPercent?: number;
 }
 
 export default function ShiftBadge({
   assignment,
   dimmed = false,
-  compact = false,
+  widthPercent = 100,
 }: ShiftBadgeProps) {
+  const badgeRef = useRef<HTMLSpanElement | null>(null);
+  const [measuredWidthPx, setMeasuredWidthPx] = useState<number | null>(null);
+
+  useEffect(() => {
+    const el = badgeRef.current;
+    if (!el || typeof ResizeObserver === "undefined") {
+      return;
+    }
+
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry) {
+        setMeasuredWidthPx(entry.contentRect.width);
+      }
+    });
+    observer.observe(el);
+
+    return () => {
+      observer.disconnect();
+    };
+  }, []);
+
   const bgColor = normalizeHexColor(assignment.type_horaire_couleur);
   const textColor = getContrastTextColor(bgColor);
 
@@ -75,22 +102,41 @@ export default function ShiftBadge({
     assignment.heure_debut && assignment.heure_fin
       ? ` (${assignment.heure_debut.slice(0, 5)}–${assignment.heure_fin.slice(0, 5)})`
       : "";
-  const tooltip = `${assignment.type_horaire_nom}${timeRange} — ${assignment.statut}`;
+  const workMin =
+    assignment.duree_travail_minutes ??
+    computeHalfDayGeometry(
+      assignment.demi_journee,
+      assignment.heure_debut,
+      assignment.heure_fin,
+    ).durationMinutes;
+  const pauseMin = assignment.duree_pause_minutes ?? 0;
+  const durationPart =
+    pauseMin > 0
+      ? ` · Travail : ${formatDurationHours(workMin)} (pause ${formatDurationHours(pauseMin)})`
+      : ` · Travail : ${formatDurationHours(workMin)}`;
+  const tooltip = `${assignment.type_horaire_code} — ${assignment.type_horaire_nom}${timeRange}${durationPart}`;
+
+  const availablePx =
+    measuredWidthPx !== null && measuredWidthPx > 0
+      ? measuredWidthPx
+      : (widthPercent / 100) * 42;
+  const showLabel = canCodeFitInWidth(assignment.type_horaire_code, availablePx);
 
   return (
     <span
+      ref={badgeRef}
       title={tooltip}
+      data-label-hidden={showLabel ? undefined : "true"}
       style={style}
       className={[
-        "relative inline-flex items-center justify-center rounded py-0 text-[10px] font-semibold leading-[18px] tracking-tight select-none transition-opacity",
-        compact ? "min-w-[24px] px-0.5 flex-1" : "w-full min-w-[26px] px-1",
+        "relative flex h-full w-full items-center justify-center rounded px-0.5 text-[10px] font-semibold leading-none tracking-tight select-none transition-opacity overflow-hidden",
         getStatutClasses(assignment.statut),
         dimmed ? "opacity-25" : "",
       ]
         .filter(Boolean)
         .join(" ")}
     >
-      <span className="truncate">{assignment.type_horaire_code}</span>
+      {showLabel && <span className="truncate">{assignment.type_horaire_code}</span>}
       {assignment.is_manual && (
         <span
           title="Modification manuelle"

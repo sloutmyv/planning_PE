@@ -400,7 +400,7 @@ describe("Planning PE — Filtres et navigation", () => {
     expect(screen.queryByLabelText("Type de planning")).not.toBeInTheDocument();
   });
 
-  it("permet à l'admin de faire défiler les services avec Service précédent / suivant", async () => {
+  it("permet à l'admin de faire défiler les services avec Service précédent / suivant dans le header et affiche l'indicateur dans la toolbar", async () => {
     const { gridUrls } = mockPlanningApi(makeUser({ role: "admin" }));
 
     renderAt("/planning");
@@ -408,25 +408,38 @@ describe("Planning PE — Filtres et navigation", () => {
     const serviceSelect = await screen.findByLabelText("Service");
     expect(serviceSelect).toHaveValue("");
 
+    const header = screen.getByRole("banner");
+    expect(header).toContainElement(serviceSelect);
+    expect(header).toContainElement(screen.getByRole("button", { name: "Service précédent" }));
+    expect(header).toContainElement(screen.getByRole("button", { name: "Service suivant" }));
+
+    const toolbar = screen.getByRole("region", { name: "Navigation et filtres du planning" });
+    const indicator = screen.getByTestId("service-indicator");
+    expect(toolbar).toContainElement(indicator);
+    expect(indicator).toHaveTextContent("Tous les services");
+
     fireEvent.click(screen.getByRole("button", { name: "Service suivant" }));
     await waitFor(() => {
       expect(serviceSelect).toHaveValue("1");
+      expect(indicator).toHaveTextContent("Production");
       expect(gridUrls[gridUrls.length - 1].searchParams.get("service_id")).toBe("1");
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Service suivant" }));
     await waitFor(() => {
       expect(serviceSelect).toHaveValue("2");
+      expect(indicator).toHaveTextContent("Maintenance");
       expect(gridUrls[gridUrls.length - 1].searchParams.get("service_id")).toBe("2");
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Service précédent" }));
     await waitFor(() => {
       expect(serviceSelect).toHaveValue("1");
+      expect(indicator).toHaveTextContent("Production");
     });
   });
 
-  it("ouvre AddSlotModal via Ajouter un créneau (POST /assignments/bulk) et masque le bouton pour agent", async () => {
+  it("ouvre AddSlotModal via Ajouter un créneau (POST /assignments/bulk mode continuous) et masque le bouton pour agent", async () => {
     const tokenPayload: TokenResponse = {
       access_token: "token-admin",
       token_type: "bearer",
@@ -463,8 +476,15 @@ describe("Planning PE — Filtres et navigation", () => {
     fireEvent.click(addBtn);
 
     expect(await screen.findByRole("dialog", { name: "Ajouter un créneau" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("Demi-journée")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Heure début")).toHaveValue("07:00");
+    expect(screen.getByLabelText("Heure fin")).toHaveValue("19:00");
 
     fireEvent.change(screen.getByLabelText("Agent"), { target: { value: "1" } });
+    fireEvent.change(screen.getByLabelText("Date début"), { target: { value: "2026-12-21" } });
+    fireEvent.change(screen.getByLabelText("Heure début"), { target: { value: "08:00" } });
+    fireEvent.change(screen.getByLabelText("Date fin"), { target: { value: "2026-12-22" } });
+    fireEvent.change(screen.getByLabelText("Heure fin"), { target: { value: "18:00" } });
     fireEvent.change(screen.getByLabelText("Type d'horaire"), { target: { value: "1" } });
     fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }));
 
@@ -474,9 +494,13 @@ describe("Planning PE — Filtres et navigation", () => {
 
     expect(bulkBody).toMatchObject({
       user_id: 1,
+      date_debut: "2026-12-21",
+      date_fin: "2026-12-22",
+      heure_debut: "08:00",
+      heure_fin: "18:00",
       type_horaire_id: 1,
-      demi_journees: ["07-19"],
       ecraser_existants: false,
+      mode: "continuous",
     });
     expect(gridCalls).toBeGreaterThanOrEqual(2);
 
@@ -495,7 +519,7 @@ describe("Planning PE — Filtres et navigation", () => {
     expect(screen.queryByRole("button", { name: "Ajouter un créneau" })).not.toBeInTheDocument();
   });
 
-  it("affiche Service en badge lecture seule pour un non-admin", async () => {
+  it("affiche Service en indicateur lecture seule dans la toolbar pour un non-admin", async () => {
     mockPlanningApi(
       makeUser({
         id: 2,
@@ -512,6 +536,6 @@ describe("Planning PE — Filtres et navigation", () => {
 
     expect(await screen.findByLabelText("Département")).toBeInTheDocument();
     expect(screen.queryByLabelText("Service")).not.toBeInTheDocument();
-    expect(screen.getAllByText("Production").length).toBeGreaterThan(0);
+    expect(screen.getByTestId("service-indicator")).toHaveTextContent("Production");
   });
 });

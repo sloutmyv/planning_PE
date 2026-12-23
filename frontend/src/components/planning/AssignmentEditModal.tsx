@@ -1,13 +1,11 @@
 import { useEffect, useId, useState, type FormEvent } from "react";
-import { AlertTriangle, Loader2, Trash2 } from "lucide-react";
+import { Loader2, Trash2 } from "lucide-react";
 import Modal from "../admin/Modal";
 import { ApiError } from "../../lib/api";
 import {
-  checkAssignmentConflicts,
   createAssignment,
   deleteAssignment,
   updateAssignment,
-  type AssignmentConflict,
   type AssignmentOut,
   type AssignmentStatut,
   type DemiJournee,
@@ -15,6 +13,7 @@ import {
   type PlanningGridRow,
   type PlanningMetaShiftType,
 } from "../../lib/planningApi";
+import { assignmentToDateTimeRange } from "./slotGeometry";
 
 export interface AssignmentEditModalProps {
   isOpen: boolean;
@@ -25,7 +24,7 @@ export interface AssignmentEditModalProps {
   existingCellAssignments?: PlanningCellAssignment[];
   shiftTypes: PlanningMetaShiftType[];
   onClose: () => void;
-  onSaved: (row: PlanningGridRow, saved: AssignmentOut) => void;
+  onSaved: (row: PlanningGridRow, saved: AssignmentOut, originalAssignmentId?: number) => void;
   onDeleted: (
     row: PlanningGridRow,
     date: string,
@@ -96,36 +95,6 @@ function formatIsoDateFrLong(iso: string): string {
   }).format(parsed);
 }
 
-function extractConflictsFromApiError(error: ApiError): AssignmentConflict[] {
-  const rawConflicts = error.context?.conflicts;
-  if (Array.isArray(rawConflicts) && rawConflicts.length > 0) {
-    const normalized: AssignmentConflict[] = [];
-    for (const item of rawConflicts) {
-      if (item && typeof item === "object") {
-        const record = item as Record<string, unknown>;
-        const code = typeof record.code === "string" ? record.code : error.code;
-        const detail = typeof record.detail === "string" ? record.detail : error.message;
-        const context =
-          record.context && typeof record.context === "object" && !Array.isArray(record.context)
-            ? (record.context as Record<string, unknown>)
-            : {};
-        normalized.push({ code, detail, context });
-      }
-    }
-    if (normalized.length > 0) {
-      return normalized;
-    }
-  }
-
-  return [
-    {
-      code: error.code,
-      detail: error.message,
-      context: error.context ?? {},
-    },
-  ];
-}
-
 export default function AssignmentEditModal({
   isOpen,
   row,
@@ -139,105 +108,54 @@ export default function AssignmentEditModal({
   onDeleted,
 }: AssignmentEditModalProps) {
   const typeHoraireFieldId = useId();
+  const dateDebutFieldId = useId();
   const heureDebutFieldId = useId();
+  const dateFinFieldId = useId();
   const heureFinFieldId = useId();
-  const overrideCheckboxId = useId();
-  const overrideReasonFieldId = useId();
 
   const [typeHoraireId, setTypeHoraireId] = useState<string>("");
+  const [dateDebut, setDateDebut] = useState<string>("");
   const [heureDebut, setHeureDebut] = useState<string>("07:00");
+  const [dateFin, setDateFin] = useState<string>("");
   const [heureFin, setHeureFin] = useState<string>("19:00");
-  const [conflicts, setConflicts] = useState<AssignmentConflict[]>([]);
-  const [isCheckingConflicts, setIsCheckingConflicts] = useState(false);
-  const [override, setOverride] = useState(false);
-  const [overrideReason, setOverrideReason] = useState("");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
 
   const rowUserId = row?.user_id ?? null;
   const rowEquipeId = row?.equipe_id ?? null;
-  const rowCanEdit = row?.can_edit ?? false;
   const assignmentId = assignment?.id ?? null;
-  const effectiveStatut: AssignmentStatut = assignment?.statut ?? "planifie";
 
   useEffect(() => {
     if (!isOpen || !row || !date || !demiJournee) {
       return;
     }
 
-    const defaults =
-      !assignment && existingCellAssignments.length > 0
-        ? smartTimesForOccupiedSlot(demiJournee, existingCellAssignments)
-        : defaultTimesForSlot(demiJournee);
+    const initialRange = assignment
+      ? assignmentToDateTimeRange(
+          assignment.date,
+          assignment.demi_journee,
+          assignment.heure_debut,
+          assignment.heure_fin,
+        )
+      : existingCellAssignments.length > 0
+        ? (() => {
+            const smart = smartTimesForOccupiedSlot(demiJournee, existingCellAssignments);
+            return assignmentToDateTimeRange(date, demiJournee, smart.start, smart.end);
+          })()
+        : assignmentToDateTimeRange(date, demiJournee, null, null);
+
     setTypeHoraireId(assignment ? String(assignment.type_horaire_id) : "");
-    setHeureDebut(assignment?.heure_debut ?? defaults.start);
-    setHeureFin(assignment?.heure_fin ?? defaults.end);
-    setConflicts([]);
-    setIsCheckingConflicts(false);
-    setOverride(false);
-    setOverrideReason(assignment?.override_reason ?? "");
+    setDateDebut(initialRange.dateDebut);
+    setHeureDebut(initialRange.heureDebut);
+    setDateFin(initialRange.dateFin);
+    setHeureFin(initialRange.heureFin);
     setErrorMessage(null);
     setIsSubmitting(false);
     setIsDeleting(false);
     // Reset uniquement lors de l'ouverture ou du changement de cellule cible
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, rowUserId, rowEquipeId, date, demiJournee, assignmentId]);
-
-  useEffect(() => {
-    if (!isOpen || !rowCanEdit || rowUserId === null || !date || !demiJournee || !typeHoraireId) {
-      setConflicts([]);
-      return;
-    }
-
-    const parsedTypeId = Number(typeHoraireId);
-    if (!Number.isInteger(parsedTypeId) || parsedTypeId <= 0) {
-      setConflicts([]);
-      return;
-    }
-
-    let active = true;
-    setIsCheckingConflicts(true);
-
-    void checkAssignmentConflicts({
-      user_id: rowUserId,
-      date,
-      demi_journee: demiJournee,
-      type_horaire_id: parsedTypeId,
-      statut: effectiveStatut,
-      heure_debut: heureDebut || null,
-      heure_fin: heureFin || null,
-      assignment_id: assignmentId,
-      replace_mode: "auto",
-    })
-      .then((result) => {
-        if (!active) return;
-        setConflicts(result.has_conflicts ? result.conflicts : []);
-      })
-      .catch(() => {
-        if (!active) return;
-      })
-      .finally(() => {
-        if (active) {
-          setIsCheckingConflicts(false);
-        }
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [
-    isOpen,
-    rowCanEdit,
-    rowUserId,
-    date,
-    demiJournee,
-    assignmentId,
-    typeHoraireId,
-    effectiveStatut,
-    heureDebut,
-    heureFin,
-  ]);
 
   if (!row || !date || !demiJournee) {
     return null;
@@ -248,11 +166,14 @@ export default function AssignmentEditModal({
   const selectedShiftType =
     shiftTypes.find((st) => String(st.id) === typeHoraireId) ?? null;
 
-  const hasConflicts = conflicts.length > 0;
-  const trimmedReason = overrideReason.trim();
-  const isBlockedByConflict = hasConflicts && (!override || trimmedReason.length === 0);
   const isSaveDisabled =
-    isSubmitting || isDeleting || typeHoraireId === "" || isBlockedByConflict;
+    isSubmitting ||
+    isDeleting ||
+    typeHoraireId === "" ||
+    !dateDebut ||
+    !dateFin ||
+    !heureDebut ||
+    !heureFin;
 
   const modalTitle = row.can_edit
     ? assignment
@@ -272,6 +193,13 @@ export default function AssignmentEditModal({
       return;
     }
 
+    if (`${dateDebut}T${heureDebut}` >= `${dateFin}T${heureFin}`) {
+      setErrorMessage(
+        "La date et l'heure de fin doivent être strictement postérieures au début.",
+      );
+      return;
+    }
+
     setErrorMessage(null);
     setIsSubmitting(true);
 
@@ -281,35 +209,33 @@ export default function AssignmentEditModal({
         saved = await updateAssignment(assignment.id, {
           type_horaire_id: parsedTypeId,
           statut: assignment.statut,
-          heure_debut: heureDebut || null,
-          heure_fin: heureFin || null,
-          override: hasConflicts ? override : undefined,
-          override_reason: hasConflicts && override ? trimmedReason : undefined,
+          date_debut: dateDebut,
+          date_fin: dateFin,
+          heure_debut: heureDebut,
+          heure_fin: heureFin,
+          check_conflicts: false,
         });
       } else {
         saved = await createAssignment({
           user_id: row.user_id,
-          date,
+          date: dateDebut,
+          date_fin: dateFin,
           demi_journee: demiJournee,
           type_horaire_id: parsedTypeId,
           equipe_id: row.equipe_id,
           poste_id: row.poste_id,
-          heure_debut: heureDebut || null,
-          heure_fin: heureFin || null,
+          heure_debut: heureDebut,
+          heure_fin: heureFin,
           statut: "planifie",
           replace_existing: false,
-          override: hasConflicts ? override : undefined,
-          override_reason: hasConflicts && override ? trimmedReason : undefined,
+          check_conflicts: false,
         });
       }
 
-      onSaved(row, saved);
+      onSaved(row, saved, assignment?.id);
       onClose();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
-        setConflicts(extractConflictsFromApiError(err));
-        setErrorMessage(null);
-      } else if (err instanceof ApiError) {
+      if (err instanceof ApiError) {
         setErrorMessage(err.message);
       } else {
         setErrorMessage("Impossible d'enregistrer le créneau. Veuillez réessayer.");
@@ -489,102 +415,88 @@ export default function AssignmentEditModal({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <label
-                htmlFor={heureDebutFieldId}
-                className="block text-sm font-medium text-slate-700"
-              >
-                Heure début
-              </label>
-              <input
-                id={heureDebutFieldId}
-                type="time"
-                value={heureDebut}
-                onChange={(event) => setHeureDebut(event.target.value)}
-                className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label
-                htmlFor={heureFinFieldId}
-                className="block text-sm font-medium text-slate-700"
-              >
-                Heure fin
-              </label>
-              <input
-                id={heureFinFieldId}
-                type="time"
-                value={heureFin}
-                onChange={(event) => setHeureFin(event.target.value)}
-                className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-              />
-            </div>
-          </div>
-
-          {isCheckingConflicts && (
-            <div className="flex items-center gap-2 text-xs text-slate-500" role="status">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              <span>Vérification des conflits…</span>
-            </div>
-          )}
-
-          {hasConflicts && (
-            <div
-              role="alert"
-              className="space-y-3 rounded-lg border border-amber-300 bg-amber-50 p-3.5 text-sm text-amber-950"
-            >
-              <div className="flex items-start gap-2">
-                <AlertTriangle
-                  className="mt-0.5 h-4 w-4 shrink-0 text-amber-600"
-                  aria-hidden="true"
+          <div className="space-y-2">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <label
+                  htmlFor={dateDebutFieldId}
+                  className="block text-sm font-medium text-slate-700"
+                >
+                  Date début
+                </label>
+                <input
+                  id={dateDebutFieldId}
+                  type="date"
+                  value={dateDebut}
+                  onChange={(event) => {
+                    const next = event.target.value;
+                    setDateDebut(next);
+                    if (dateFin < next) {
+                      setDateFin(next);
+                    }
+                  }}
+                  required
+                  className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
                 />
-                <div className="space-y-1">
-                  <p className="font-semibold text-amber-900">Conflit détecté</p>
-                  <ul className="list-disc pl-4 space-y-1 text-xs text-amber-900">
-                    {conflicts.map((conflict, index) => (
-                      <li key={`${conflict.code}-${index}`}>{conflict.detail}</li>
-                    ))}
-                  </ul>
-                </div>
               </div>
 
-              <label
-                htmlFor={overrideCheckboxId}
-                className="flex items-center gap-2 text-sm font-medium text-amber-950 cursor-pointer"
-              >
+              <div className="space-y-1.5">
+                <label
+                  htmlFor={heureDebutFieldId}
+                  className="block text-sm font-medium text-slate-700"
+                >
+                  Heure début
+                </label>
                 <input
-                  id={overrideCheckboxId}
-                  type="checkbox"
-                  checked={override}
-                  onChange={(event) => setOverride(event.target.checked)}
-                  className="h-4 w-4 rounded border-amber-400 text-amber-600 focus:ring-amber-600"
+                  id={heureDebutFieldId}
+                  type="time"
+                  value={heureDebut}
+                  onChange={(event) => setHeureDebut(event.target.value)}
+                  required
+                  className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
                 />
-                <span>Forcer l&apos;affectation</span>
-              </label>
+              </div>
 
-              {override && (
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor={overrideReasonFieldId}
-                    className="block text-xs font-medium text-amber-950"
-                  >
-                    Justification <span className="text-red-600">*</span>
-                  </label>
-                  <textarea
-                    id={overrideReasonFieldId}
-                    value={overrideReason}
-                    onChange={(event) => setOverrideReason(event.target.value)}
-                    required
-                    rows={2}
-                    placeholder="Motif obligatoire du forçage…"
-                    className="w-full rounded-md border border-amber-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-amber-600 focus:outline-none focus:ring-2 focus:ring-amber-600/20"
-                  />
-                </div>
-              )}
+              <div className="space-y-1.5">
+                <label
+                  htmlFor={dateFinFieldId}
+                  className="block text-sm font-medium text-slate-700"
+                >
+                  Date fin
+                </label>
+                <input
+                  id={dateFinFieldId}
+                  type="date"
+                  value={dateFin}
+                  min={dateDebut}
+                  onChange={(event) => setDateFin(event.target.value)}
+                  required
+                  className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor={heureFinFieldId}
+                  className="block text-sm font-medium text-slate-700"
+                >
+                  Heure fin
+                </label>
+                <input
+                  id={heureFinFieldId}
+                  type="time"
+                  value={heureFin}
+                  onChange={(event) => setHeureFin(event.target.value)}
+                  required
+                  className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                />
+              </div>
             </div>
-          )}
+            <p className="text-xs text-slate-500">
+              Un créneau dépassant 07:00 ou 19:00 ou couvrant plusieurs jours est automatiquement
+              découpé par demi-journée de 12h.
+            </p>
+          </div>
 
           {errorMessage && (
             <div

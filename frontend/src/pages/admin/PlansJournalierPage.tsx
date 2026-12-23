@@ -5,6 +5,7 @@ import { DeleteIconButton, EditIconButton } from "../../components/admin/ActionI
 import ConfirmDialog from "../../components/admin/ConfirmDialog";
 import Modal from "../../components/admin/Modal";
 import Pagination from "../../components/admin/Pagination";
+import { formatDurationHours } from "../../components/planning/slotGeometry";
 import {
   createPlanJournalier,
   deletePlanJournalier,
@@ -31,6 +32,8 @@ interface PlanJournalierFormState {
   type_horaire_id: string;
   heure_debut: string;
   heure_fin: string;
+  pause_debut: string;
+  pause_fin: string;
   description: string;
 }
 
@@ -40,11 +43,100 @@ const INITIAL_FORM_STATE: PlanJournalierFormState = {
   type_horaire_id: "",
   heure_debut: DEFAULT_HEURE_DEBUT,
   heure_fin: DEFAULT_HEURE_FIN,
+  pause_debut: "",
+  pause_fin: "",
   description: "",
 };
 
 function formatTime(value: string): string {
   return value.slice(0, 5);
+}
+
+function parseMinutes(value: string): number | null {
+  const hhmm = formatTime(value.trim());
+  const match = /^(\d{2}):(\d{2})$/.exec(hhmm);
+  if (!match) return null;
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  if (!Number.isInteger(h) || !Number.isInteger(m) || h < 0 || h > 23 || m < 0 || m > 59) {
+    return null;
+  }
+  return h * 60 + m;
+}
+
+interface DurationComputation {
+  workMinutes: number;
+  pauseMinutes: number;
+  error: string | null;
+}
+
+function computePlanDurations(
+  heureDebut: string,
+  heureFin: string,
+  pauseDebut: string | null | undefined,
+  pauseFin: string | null | undefined,
+): DurationComputation {
+  const startMin = parseMinutes(heureDebut);
+  const endMin = parseMinutes(heureFin);
+  if (startMin === null || endMin === null) {
+    return { workMinutes: 0, pauseMinutes: 0, error: "Veuillez renseigner les heures de début et de fin." };
+  }
+  if (startMin === endMin) {
+    return { workMinutes: 0, pauseMinutes: 0, error: "L'heure de fin ne peut pas être identique à l'heure de début." };
+  }
+
+  const totalShiftMinutes = (endMin - startMin + 1440) % 1440;
+
+  const pStartStr = (pauseDebut ?? "").trim();
+  const pEndStr = (pauseFin ?? "").trim();
+
+  if (!pStartStr && !pEndStr) {
+    return { workMinutes: totalShiftMinutes, pauseMinutes: 0, error: null };
+  }
+  if (!pStartStr || !pEndStr) {
+    return {
+      workMinutes: totalShiftMinutes,
+      pauseMinutes: 0,
+      error: "Veuillez renseigner à la fois le début et la fin de la pause, ou laisser les deux vides.",
+    };
+  }
+
+  const pStartMin = parseMinutes(pStartStr);
+  const pEndMin = parseMinutes(pEndStr);
+  if (pStartMin === null || pEndMin === null) {
+    return {
+      workMinutes: totalShiftMinutes,
+      pauseMinutes: 0,
+      error: "Les horaires de pause ne sont pas valides.",
+    };
+  }
+
+  const offsetPauseStart = (pStartMin - startMin + 1440) % 1440;
+  const offsetPauseEnd = (pEndMin - startMin + 1440) % 1440;
+
+  if (
+    offsetPauseStart >= totalShiftMinutes ||
+    offsetPauseEnd > totalShiftMinutes ||
+    offsetPauseEnd <= offsetPauseStart
+  ) {
+    return {
+      workMinutes: totalShiftMinutes,
+      pauseMinutes: 0,
+      error: "La pause doit être entièrement comprise dans la plage horaire du roulement.",
+    };
+  }
+
+  const pauseMinutes = offsetPauseEnd - offsetPauseStart;
+  const workMinutes = totalShiftMinutes - pauseMinutes;
+  if (workMinutes <= 0) {
+    return {
+      workMinutes: 0,
+      pauseMinutes,
+      error: "La durée totale de travail doit être strictement positive.",
+    };
+  }
+
+  return { workMinutes, pauseMinutes, error: null };
 }
 
 function isNightShift(heureDebut: string, heureFin: string): boolean {
@@ -189,6 +281,8 @@ export default function PlansJournalierPage() {
       type_horaire_id: String(plan.type_horaire_id),
       heure_debut: formatTime(plan.heure_debut),
       heure_fin: formatTime(plan.heure_fin),
+      pause_debut: plan.pause_debut ? formatTime(plan.pause_debut) : "",
+      pause_fin: plan.pause_fin ? formatTime(plan.pause_fin) : "",
       description: plan.description ?? "",
     });
     setFormError(null);
@@ -224,13 +318,17 @@ export default function PlansJournalierPage() {
       return;
     }
 
+    const pauseDebut = form.pause_debut.trim() ? formatTime(form.pause_debut.trim()) : null;
+    const pauseFin = form.pause_fin.trim() ? formatTime(form.pause_fin.trim()) : null;
+
     if (!heureDebut || !heureFin) {
       setFormError("Veuillez renseigner les heures de début et de fin.");
       return;
     }
 
-    if (heureFin === heureDebut) {
-      setFormError("L'heure de fin ne peut pas être identique à l'heure de début.");
+    const durationCheck = computePlanDurations(heureDebut, heureFin, pauseDebut, pauseFin);
+    if (durationCheck.error) {
+      setFormError(durationCheck.error);
       return;
     }
 
@@ -240,6 +338,8 @@ export default function PlansJournalierPage() {
       type_horaire_id: typeHoraireId,
       heure_debut: heureDebut,
       heure_fin: heureFin,
+      pause_debut: pauseDebut,
+      pause_fin: pauseFin,
       service_id: serviceId,
     };
 
@@ -441,7 +541,7 @@ export default function PlansJournalierPage() {
                   scope="col"
                   className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
                 >
-                  Description
+                  Travail / Pause
                 </th>
                 <th
                   scope="col"
@@ -472,6 +572,24 @@ export default function PlansJournalierPage() {
                   const start = formatTime(plan.heure_debut);
                   const end = formatTime(plan.heure_fin);
                   const night = isNightShift(start, end);
+                  const computed = computePlanDurations(
+                    plan.heure_debut,
+                    plan.heure_fin,
+                    plan.pause_debut,
+                    plan.pause_fin,
+                  );
+                  const workMin = plan.duree_travail_minutes ?? computed.workMinutes;
+                  const pauseMin = plan.duree_pause_minutes ?? computed.pauseMinutes;
+                  const titleParts: string[] = [];
+                  if (plan.pause_debut && plan.pause_fin) {
+                    titleParts.push(
+                      `Pause : ${formatTime(plan.pause_debut)} – ${formatTime(plan.pause_fin)}`,
+                    );
+                  }
+                  if (plan.description) {
+                    titleParts.push(plan.description);
+                  }
+                  const workPauseTitle = titleParts.length > 0 ? titleParts.join(" · ") : undefined;
                   return (
                     <tr key={plan.id} className="hover:bg-slate-50/80 transition-colors">
                       <td className="px-4 py-3 font-medium text-slate-900 whitespace-nowrap">
@@ -511,8 +629,11 @@ export default function PlansJournalierPage() {
                           )}
                         </span>
                       </td>
-                      <td className="px-4 py-3 text-slate-600 max-w-xs truncate">
-                        {plan.description ?? "—"}
+                      <td
+                        className="px-4 py-3 font-mono text-xs text-slate-700 whitespace-nowrap"
+                        title={workPauseTitle}
+                      >
+                        {formatDurationHours(workMin)} / {formatDurationHours(pauseMin)}
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
@@ -652,6 +773,84 @@ export default function PlansJournalierPage() {
               Quart de nuit détecté (l&apos;heure de fin se termine le lendemain).
             </p>
           )}
+
+          <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-medium text-slate-700">Pause</span>
+              {(form.pause_debut || form.pause_fin) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setForm((prev) => ({ ...prev, pause_debut: "", pause_fin: "" }))
+                  }
+                  className="text-xs font-medium text-slate-500 hover:text-slate-800 underline"
+                >
+                  Effacer
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="plan-pause-debut"
+                  className="block text-sm font-medium text-slate-700"
+                >
+                  Début pause
+                </label>
+                <input
+                  id="plan-pause-debut"
+                  type="time"
+                  value={form.pause_debut}
+                  onChange={(event) =>
+                    setForm((prev) => ({ ...prev, pause_debut: event.target.value }))
+                  }
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="plan-pause-fin"
+                  className="block text-sm font-medium text-slate-700"
+                >
+                  Fin pause
+                </label>
+                <input
+                  id="plan-pause-fin"
+                  type="time"
+                  value={form.pause_fin}
+                  onChange={(event) =>
+                    setForm((prev) => ({ ...prev, pause_fin: event.target.value }))
+                  }
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                />
+              </div>
+            </div>
+
+            {(() => {
+              const live = computePlanDurations(
+                form.heure_debut,
+                form.heure_fin,
+                form.pause_debut,
+                form.pause_fin,
+              );
+              if (live.error) {
+                return (
+                  <p className="text-xs font-medium text-red-700" role="alert">
+                    {live.error}
+                  </p>
+                );
+              }
+              return (
+                <p className="text-xs font-medium text-slate-700">
+                  {live.pauseMinutes > 0
+                    ? `Durée totale de travail : ${formatDurationHours(live.workMinutes)} (pause : ${formatDurationHours(live.pauseMinutes)})`
+                    : `Durée totale de travail : ${formatDurationHours(live.workMinutes)}`}
+                </p>
+              );
+            })()}
+          </div>
 
           <div className="space-y-1.5">
             <label htmlFor="plan-description" className="block text-sm font-medium text-slate-700">

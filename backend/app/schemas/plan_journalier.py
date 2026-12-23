@@ -4,6 +4,7 @@ from datetime import datetime, time
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.schemas.common import normalize_optional_str
+from app.services.time_utils import compute_plan_journalier_durations
 
 
 def _validate_non_empty_str(value: str, field_label: str) -> str:
@@ -21,6 +22,8 @@ class PlanJournalierBase(BaseModel):
     type_horaire_id: int
     heure_debut: time = time(7, 0)
     heure_fin: time = time(19, 0)
+    pause_debut: time | None = None
+    pause_fin: time | None = None
     service_id: int
 
     @field_validator("nom", mode="before")
@@ -35,10 +38,12 @@ class PlanJournalierBase(BaseModel):
 
     @model_validator(mode="after")
     def validate_hours_distinct(self) -> "PlanJournalierBase":
-        if self.heure_fin == self.heure_debut:
-            raise ValueError(
-                "L'heure de fin doit être différente de l'heure de début"
-            )
+        compute_plan_journalier_durations(
+            self.heure_debut,
+            self.heure_fin,
+            self.pause_debut,
+            self.pause_fin,
+        )
         return self
 
 
@@ -52,6 +57,8 @@ class PlanJournalierUpdate(BaseModel):
     type_horaire_id: int | None = None
     heure_debut: time | None = None
     heure_fin: time | None = None
+    pause_debut: time | None = None
+    pause_fin: time | None = None
     service_id: int | None = None
 
     @field_validator("nom", mode="before")
@@ -101,6 +108,10 @@ class PlanJournalierOut(BaseModel):
     type_horaire_utilisable_dans_roulement: bool
     heure_debut: time
     heure_fin: time
+    pause_debut: time | None = None
+    pause_fin: time | None = None
+    duree_pause_minutes: int
+    duree_travail_minutes: int
     service_id: int
     service_code: str
     service_nom: str

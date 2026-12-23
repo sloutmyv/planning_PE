@@ -193,6 +193,10 @@ describe("Planning PE — CRUD Types horaire et Plans journalier", () => {
       type_horaire_utilisable_dans_roulement: true,
       heure_debut: "19:00:00",
       heure_fin: "07:00:00",
+      pause_debut: "01:00:00",
+      pause_fin: "01:30:00",
+      duree_pause_minutes: 30,
+      duree_travail_minutes: 690,
       service_id: 1,
       service_code: "DON",
       service_nom: "Centrale Nouméa",
@@ -258,6 +262,8 @@ describe("Planning PE — CRUD Types horaire et Plans journalier", () => {
     expect(
       await screen.findByRole("heading", { name: "Roulements journaliers" }),
     ).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "Travail / Pause" })).toBeInTheDocument();
+    expect(screen.queryByRole("columnheader", { name: "Description" })).not.toBeInTheDocument();
     expect(await screen.findByText("Aucun roulement journalier trouvé.")).toBeInTheDocument();
 
     await waitFor(() => {
@@ -286,6 +292,13 @@ describe("Planning PE — CRUD Types horaire et Plans journalier", () => {
     await user.selectOptions(within(dialog).getByLabelText(/^Type horaire/i), "10");
     fireEvent.change(debutInput, { target: { value: "19:00" } });
     fireEvent.change(finInput, { target: { value: "07:00" } });
+    const pauseDebutInput = within(dialog).getByLabelText(/Début pause/i) as HTMLInputElement;
+    const pauseFinInput = within(dialog).getByLabelText(/Fin pause/i) as HTMLInputElement;
+    fireEvent.change(pauseDebutInput, { target: { value: "01:00" } });
+    fireEvent.change(pauseFinInput, { target: { value: "01:30" } });
+    expect(
+      within(dialog).getByText("Durée totale de travail : 11h30 (pause : 0h30)"),
+    ).toBeInTheDocument();
     await user.type(within(dialog).getByLabelText(/Description/i), "Service de nuit");
 
     await user.click(within(dialog).getByRole("button", { name: "Créer" }));
@@ -294,6 +307,7 @@ describe("Planning PE — CRUD Types horaire et Plans journalier", () => {
     expect(screen.getByText("DON")).toBeInTheDocument();
     expect(screen.getByText("19:00 – 07:00")).toBeInTheDocument();
     expect(screen.getByText("Nuit")).toBeInTheDocument();
+    expect(screen.getByText("11h30 / 0h30")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Modifier" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Supprimer" })).toBeInTheDocument();
 
@@ -309,6 +323,8 @@ describe("Planning PE — CRUD Types horaire et Plans journalier", () => {
             type_horaire_id: 10,
             heure_debut: "19:00",
             heure_fin: "07:00",
+            pause_debut: "01:00",
+            pause_fin: "01:30",
             service_id: 1,
           }),
         }),

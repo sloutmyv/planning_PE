@@ -385,6 +385,10 @@ export interface PlanJournalier {
   type_horaire_utilisable_dans_roulement: boolean;
   heure_debut: string;
   heure_fin: string;
+  pause_debut?: string | null;
+  pause_fin?: string | null;
+  duree_pause_minutes?: number;
+  duree_travail_minutes?: number;
   service_id: number;
   service_code: string | null;
   service_nom: string | null;
@@ -398,6 +402,8 @@ export interface PlanJournalierPayload {
   type_horaire_id: number;
   heure_debut: string;
   heure_fin: string;
+  pause_debut: string | null;
+  pause_fin: string | null;
   service_id: number;
 }
 

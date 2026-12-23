@@ -18,6 +18,7 @@ from app.schemas.plan_journalier import (
     PlanJournalierUpdate,
 )
 from app.services.deletion_guard import build_link_group, raise_conflict_in_use
+from app.services.time_utils import compute_plan_journalier_durations
 
 router = APIRouter(
     prefix="/plans-journalier",
@@ -32,6 +33,12 @@ def _to_out(
     service_code: str,
     service_nom: str,
 ) -> PlanJournalierOut:
+    work_min, pause_min = compute_plan_journalier_durations(
+        plan.heure_debut,
+        plan.heure_fin,
+        plan.pause_debut,
+        plan.pause_fin,
+    )
     return PlanJournalierOut(
         id=plan.id,
         nom=plan.nom,
@@ -43,6 +50,10 @@ def _to_out(
         type_horaire_utilisable_dans_roulement=shift_type.utilisable_dans_roulement,
         heure_debut=plan.heure_debut,
         heure_fin=plan.heure_fin,
+        pause_debut=plan.pause_debut,
+        pause_fin=plan.pause_fin,
+        duree_pause_minutes=pause_min,
+        duree_travail_minutes=work_min,
         service_id=plan.service_id,
         service_code=service_code,
         service_nom=service_nom,
@@ -228,13 +239,24 @@ async def update_plan_journalier(
 
     new_heure_debut = updates.get("heure_debut", plan.heure_debut)
     new_heure_fin = updates.get("heure_fin", plan.heure_fin)
-    if new_heure_fin == new_heure_debut:
+    new_pause_debut = (
+        updates["pause_debut"] if "pause_debut" in updates else plan.pause_debut
+    )
+    new_pause_fin = updates["pause_fin"] if "pause_fin" in updates else plan.pause_fin
+    try:
+        compute_plan_journalier_durations(
+            new_heure_debut,
+            new_heure_fin,
+            new_pause_debut,
+            new_pause_fin,
+        )
+    except ValueError as exc:
         raise AppError(
             422,
-            "L'heure de fin doit être différente de l'heure de début",
+            str(exc),
             "VALIDATION_ERROR",
-            field="heure_fin",
-        )
+            field="pause_debut",
+        ) from exc
 
     for field_name, value in updates.items():
         setattr(plan, field_name, value)

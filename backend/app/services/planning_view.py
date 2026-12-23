@@ -12,12 +12,14 @@ from app.models.assignment import Assignment
 from app.models.departement import Departement
 from app.models.equipe_poste import EquipePoste
 from app.models.jour_ferie import JourFerie, TypeJourFerie
+from app.models.plan_roulement_journalier import PlanRoulementJournalier
 from app.models.poste import Poste
 from app.models.service import Service
 from app.models.shift_type import ShiftType
 from app.models.team import Team
 from app.models.user import User, UserRole
 from app.services.planning_rules import compute_deviations_for_users
+from app.services.time_utils import compute_assignment_work_and_pause_minutes
 
 _MISSING_POSTE_ORDER = 999999
 
@@ -317,6 +319,7 @@ async def get_planning_grid(
     equipe_id: int | None = None,
     poste_id: int | None = None,
     type_horaire_id: int | None = None,
+    include_deviations: bool = True,
 ) -> dict[str, Any]:
     """Construit la grille planning pour la période et les filtres demandés."""
     period_start, period_end = compute_period_bounds(reference_date, period)
@@ -417,10 +420,14 @@ async def get_planning_grid(
 
     assign_rows = (
         await db.execute(
-            select(Assignment, ShiftType, User, Poste)
+            select(Assignment, ShiftType, User, Poste, PlanRoulementJournalier)
             .join(ShiftType, Assignment.type_horaire_id == ShiftType.id)
             .join(User, Assignment.user_id == User.id)
             .outerjoin(Poste, Assignment.poste_id == Poste.id)
+            .outerjoin(
+                PlanRoulementJournalier,
+                Assignment.plan_journalier_id == PlanRoulementJournalier.id,
+            )
             .where(
                 Assignment.equipe_id.in_(team_ids),
                 Assignment.date >= period_start,
@@ -450,7 +457,7 @@ async def get_planning_grid(
             }
 
     assign_poste_fallback: dict[tuple[int, int], tuple[int, str]] = {}
-    for assign, st, user, poste in assign_rows:
+    for assign, st, user, poste, plan_j in assign_rows:
         if assign.equipe_id is None:
             continue
         teams_with_activity.add(assign.equipe_id)
@@ -464,6 +471,13 @@ async def get_planning_grid(
             }
         if rows_by_key[key]["poste_id"] is None and poste is not None:
             assign_poste_fallback[key] = (poste.id, poste.nom)
+        work_min, pause_min = compute_assignment_work_and_pause_minutes(
+            assign.date,
+            assign.demi_journee,
+            assign.heure_debut,
+            assign.heure_fin,
+            plan_j,
+        )
         rows_by_key[key]["assignments"].append(
             {
                 "id": assign.id,
@@ -475,6 +489,8 @@ async def get_planning_grid(
                 "type_horaire_couleur": st.couleur,
                 "heure_debut": assign.heure_debut,
                 "heure_fin": assign.heure_fin,
+                "duree_travail_minutes": work_min,
+                "duree_pause_minutes": pause_min,
                 "statut": assign.statut,
                 "is_manual": assign.is_manual,
                 "override_reason": assign.override_reason,
@@ -586,11 +602,15 @@ async def get_planning_grid(
             )
         )
 
-    deviations = await compute_deviations_for_users(
-        db,
-        [r["user_id"] for r in rows],
-        period_start,
-        period_end,
+    deviations = (
+        await compute_deviations_for_users(
+            db,
+            [r["user_id"] for r in rows],
+            period_start,
+            period_end,
+        )
+        if include_deviations
+        else []
     )
 
     target_service_ids = sorted({svc.id for _team, _dept, svc in target_teams})

@@ -1,0 +1,141 @@
+import type { DemiJournee } from "../../lib/planningApi";
+
+const HALF_DAY_MINUTES = 720;
+
+export interface HalfDayGeometry {
+  leftPercent: number;
+  widthPercent: number;
+  durationMinutes: number;
+}
+
+export interface AssignmentDateTimeRange {
+  dateDebut: string;
+  heureDebut: string;
+  dateFin: string;
+  heureFin: string;
+}
+
+function parseTimeToMinutes(value: string): number | null {
+  const hhmm = value.slice(0, 5);
+  const match = /^(\d{2}):(\d{2})$/.exec(hhmm);
+  if (!match) return null;
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  if (!Number.isInteger(h) || !Number.isInteger(m) || h < 0 || h > 23 || m < 0 || m > 59) {
+    return null;
+  }
+  return h * 60 + m;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+function toHalfDayOffset(demiJournee: DemiJournee, minutes: number, isEnd: boolean): number {
+  if (demiJournee === "07-19") {
+    return minutes - 420;
+  }
+  // 19-07 : 19:00..23:59 -> 0..299, 00:00..07:00 -> 300..720
+  if (minutes >= 1140) {
+    return minutes - 1140;
+  }
+  if (isEnd && minutes === 0) {
+    return 300;
+  }
+  return minutes + 300;
+}
+
+export function computeHalfDayGeometry(
+  demiJournee: DemiJournee,
+  heureDebut: string | null,
+  heureFin: string | null,
+): HalfDayGeometry {
+  if (!heureDebut || !heureFin) {
+    return { leftPercent: 0, widthPercent: 100, durationMinutes: HALF_DAY_MINUTES };
+  }
+
+  const startMin = parseTimeToMinutes(heureDebut);
+  const endMin = parseTimeToMinutes(heureFin);
+  if (startMin === null || endMin === null) {
+    return { leftPercent: 0, widthPercent: 100, durationMinutes: HALF_DAY_MINUTES };
+  }
+
+  let startOffset = toHalfDayOffset(demiJournee, startMin, false);
+  let endOffset = toHalfDayOffset(demiJournee, endMin, true);
+
+  const isExactEndBound =
+    (demiJournee === "07-19" && endMin === 1140) ||
+    (demiJournee === "19-07" && endMin === 420);
+  if (isExactEndBound && endOffset === 0 && startOffset >= 0) {
+    endOffset = HALF_DAY_MINUTES;
+  }
+
+  const clampedStart = clamp(startOffset, 0, HALF_DAY_MINUTES);
+  const clampedEnd = clamp(endOffset, clampedStart, HALF_DAY_MINUTES);
+  const durationMinutes = clampedEnd - clampedStart;
+
+  return {
+    leftPercent: (clampedStart / HALF_DAY_MINUTES) * 100,
+    widthPercent: (durationMinutes / HALF_DAY_MINUTES) * 100,
+    durationMinutes,
+  };
+}
+
+export function formatDurationHours(minutes: number): string {
+  const safe = Math.max(0, Math.round(minutes));
+  const hours = Math.floor(safe / 60);
+  const mins = safe % 60;
+  if (mins === 0) {
+    return `${hours}h`;
+  }
+  return `${hours}h${String(mins).padStart(2, "0")}`;
+}
+
+export function canCodeFitInWidth(code: string, availableWidthPx: number): boolean {
+  return availableWidthPx >= code.length * 6 + 4;
+}
+
+export function addDaysIso(iso: string, days: number): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!match) return iso;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(Date.UTC(year, month - 1, day + days));
+  const y = date.getUTCFullYear();
+  const m = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(date.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+export function assignmentToDateTimeRange(
+  date: string,
+  demiJournee: DemiJournee,
+  heureDebut: string | null,
+  heureFin: string | null,
+): AssignmentDateTimeRange {
+  const defaultStart = demiJournee === "19-07" ? "19:00" : "07:00";
+  const defaultEnd = demiJournee === "19-07" ? "07:00" : "19:00";
+
+  if (!heureDebut || !heureFin) {
+    return {
+      dateDebut: date,
+      heureDebut: defaultStart,
+      dateFin: demiJournee === "19-07" ? addDaysIso(date, 1) : date,
+      heureFin: defaultEnd,
+    };
+  }
+
+  const start = heureDebut.slice(0, 5);
+  const end = heureFin.slice(0, 5);
+
+  if (demiJournee === "19-07") {
+    const dateDebut = start < "07:00" ? addDaysIso(date, 1) : date;
+    const dateFin = end <= start ? addDaysIso(dateDebut, 1) : dateDebut;
+    return { dateDebut, heureDebut: start, dateFin, heureFin: end };
+  }
+
+  const dateDebut = date;
+  const dateFin = end <= start ? addDaysIso(dateDebut, 1) : dateDebut;
+  return { dateDebut, heureDebut: start, dateFin, heureFin: end };
+}

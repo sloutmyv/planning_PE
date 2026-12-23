@@ -14,6 +14,7 @@ from app.models import (
     Departement,
     EquipePoste,
     JourFerie,
+    PlanRoulementJournalier,
     Poste,
     Service,
     ShiftType,
@@ -804,3 +805,80 @@ async def test_planning_grid_holidays_and_multi_slot_ordering(
     assert res_2024.json()["holidays"] == [
         {"date": "2024-02-29", "nom": "Jour bissextile"}
     ]
+
+
+@pytest.mark.asyncio
+async def test_planning_grid_durations_pause_trim_and_include_deviations_false(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Vérifie duree_travail_minutes / duree_pause_minutes (dont rognage hors pause) et include_deviations=false."""
+    env = await _seed_view_env(db_session)
+    headers = _auth_headers(env["admin"])
+
+    plan_jour = PlanRoulementJournalier(
+        nom="Jour pause 1h",
+        type_horaire_id=env["st_jt"].id,
+        service_id=env["s1"].id,
+        heure_debut=time(7, 0),
+        heure_fin=time(19, 0),
+        pause_debut=time(12, 0),
+        pause_fin=time(13, 0),
+    )
+    db_session.add(plan_jour)
+    await db_session.flush()
+
+    # Créneau plein 07:00-19:00 rattaché au plan -> work=660, pause=60
+    asg_full = Assignment(
+        user_id=env["agent_a2"].id,
+        equipe_id=env["t1_a"].id,
+        poste_id=env["p_rondier"].id,
+        date=date(2026, 4, 10),
+        demi_journee=DemiJournee.jour,
+        type_horaire_id=env["st_jt"].id,
+        plan_journalier_id=plan_jour.id,
+    )
+    # Créneau rogné 07:00-11:00 (hors pause 12:00-13:00) rattaché au même plan -> work=240, pause=0
+    asg_trimmed = Assignment(
+        user_id=env["agent_a2"].id,
+        equipe_id=env["t1_a"].id,
+        poste_id=env["p_rondier"].id,
+        date=date(2026, 4, 11),
+        demi_journee=DemiJournee.jour,
+        type_horaire_id=env["st_jt"].id,
+        plan_journalier_id=plan_jour.id,
+        heure_debut=time(7, 0),
+        heure_fin=time(11, 0),
+    )
+    db_session.add_all([asg_full, asg_trimmed])
+    await db_session.commit()
+
+    res_grid = await api_client.get(
+        "/api/v1/planning/departement",
+        params={"date": "2026-04-16", "period": "1m", "service_id": env["s1"].id},
+        headers=headers,
+    )
+    assert res_grid.status_code == 200
+    grid = res_grid.json()
+    assert len(grid["deviations"]) > 0
+
+    a2_row = next(r for r in grid["rows"] if r["user_id"] == env["agent_a2"].id)
+    assert [
+        (a["date"], a["duree_travail_minutes"], a["duree_pause_minutes"])
+        for a in a2_row["assignments"]
+    ] == [
+        ("2026-04-10", 660, 60),
+        ("2026-04-11", 240, 0),
+    ]
+
+    res_no_dev = await api_client.get(
+        "/api/v1/planning/departement",
+        params={
+            "date": "2026-04-16",
+            "period": "1m",
+            "service_id": env["s1"].id,
+            "include_deviations": "false",
+        },
+        headers=headers,
+    )
+    assert res_no_dev.status_code == 200
+    assert res_no_dev.json()["deviations"] == []

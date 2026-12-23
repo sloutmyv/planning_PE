@@ -32,6 +32,8 @@ class PlanRoulementJournalier(TimestampMixin, Base):
     heure_fin: Mapped[time] = mapped_column(
         Time, nullable=False, default=time(19, 0)
     )
+    pause_debut: Mapped[time | None] = mapped_column(Time, nullable=True)
+    pause_fin: Mapped[time | None] = mapped_column(Time, nullable=True)
     service_id: Mapped[int] = mapped_column(
         ForeignKey("services.id", ondelete="RESTRICT"),
         nullable=False,

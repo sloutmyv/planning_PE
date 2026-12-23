@@ -222,6 +222,10 @@ async def test_plans_journalier_crud_night_shift_and_constraints(
     p_jour = c_default.json()
     assert p_jour["heure_debut"] == "07:00:00"
     assert p_jour["heure_fin"] == "19:00:00"
+    assert p_jour["pause_debut"] is None
+    assert p_jour["pause_fin"] is None
+    assert p_jour["duree_pause_minutes"] == 0
+    assert p_jour["duree_travail_minutes"] == 720
     assert p_jour["service_code"] == "DON"
     assert p_jour["service_nom"] == "Doniambo"
     assert p_jour["type_horaire_code"] == "JTC"
@@ -340,3 +344,130 @@ async def test_types_and_plans_rbac_non_admin_403(
         resp = await api_client.get(path, headers=headers)
         assert resp.status_code == 403
         assert resp.json()["code"] == "ADMIN_REQUIRED"
+
+
+async def test_plans_journalier_pause_and_durations(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+) -> None:
+    """Vérifie le calcul des durées travail/pause (jour, nuit, effacement) et les rejets 422."""
+    service = (
+        await api_client.post(
+            "/api/v1/admin/services",
+            headers=admin_auth_headers,
+            json={"code": "PAU", "nom": "Service Pause"},
+        )
+    ).json()
+    t_jour = (
+        await api_client.post(
+            "/api/v1/admin/types-horaire",
+            headers=admin_auth_headers,
+            json={
+                "code": "JTP",
+                "nom": "Jour avec pause",
+                "couleur": "#2563EB",
+                "utilisable_dans_roulement": True,
+            },
+        )
+    ).json()
+
+    # 1. Pause jour 07:00–19:00, pause 12:00–13:00 -> work=660, pause=60
+    r_jour = await api_client.post(
+        "/api/v1/admin/plans-journalier",
+        headers=admin_auth_headers,
+        json={
+            "nom": "Jour pause 1h",
+            "type_horaire_id": t_jour["id"],
+            "service_id": service["id"],
+            "heure_debut": "07:00:00",
+            "heure_fin": "19:00:00",
+            "pause_debut": "12:00:00",
+            "pause_fin": "13:00:00",
+        },
+    )
+    assert r_jour.status_code == 201
+    p_jour = r_jour.json()
+    assert p_jour["pause_debut"] == "12:00:00"
+    assert p_jour["pause_fin"] == "13:00:00"
+    assert p_jour["duree_pause_minutes"] == 60
+    assert p_jour["duree_travail_minutes"] == 660
+
+    # 2. Pause nuit 19:00–07:00 passant minuit (23:30–00:30) -> work=660, pause=60
+    r_nuit_mid = await api_client.post(
+        "/api/v1/admin/plans-journalier",
+        headers=admin_auth_headers,
+        json={
+            "nom": "Nuit pause minuit",
+            "type_horaire_id": t_jour["id"],
+            "service_id": service["id"],
+            "heure_debut": "19:00:00",
+            "heure_fin": "07:00:00",
+            "pause_debut": "23:30:00",
+            "pause_fin": "00:30:00",
+        },
+    )
+    assert r_nuit_mid.status_code == 201
+    assert r_nuit_mid.json()["duree_pause_minutes"] == 60
+    assert r_nuit_mid.json()["duree_travail_minutes"] == 660
+
+    # 3. Pause nuit après minuit (01:00–01:30) -> work=690, pause=30
+    r_nuit_after = await api_client.post(
+        "/api/v1/admin/plans-journalier",
+        headers=admin_auth_headers,
+        json={
+            "nom": "Nuit pause 01h",
+            "type_horaire_id": t_jour["id"],
+            "service_id": service["id"],
+            "heure_debut": "19:00:00",
+            "heure_fin": "07:00:00",
+            "pause_debut": "01:00:00",
+            "pause_fin": "01:30:00",
+        },
+    )
+    assert r_nuit_after.status_code == 201
+    assert r_nuit_after.json()["duree_pause_minutes"] == 30
+    assert r_nuit_after.json()["duree_travail_minutes"] == 690
+
+    # 4. Effacement de la pause via PUT (None / None) -> work=720, pause=0
+    r_clear = await api_client.put(
+        f"/api/v1/admin/plans-journalier/{p_jour['id']}",
+        headers=admin_auth_headers,
+        json={"pause_debut": None, "pause_fin": None},
+    )
+    assert r_clear.status_code == 200
+    assert r_clear.json()["pause_debut"] is None
+    assert r_clear.json()["pause_fin"] is None
+    assert r_clear.json()["duree_pause_minutes"] == 0
+    assert r_clear.json()["duree_travail_minutes"] == 720
+
+    # 5. Rejets 422 : une seule borne, pause égale, hors quart, 100% du quart
+    invalid_pauses = [
+        {"pause_debut": "12:00:00", "pause_fin": None},
+        {"pause_debut": None, "pause_fin": "13:00:00"},
+        {"pause_debut": "12:00:00", "pause_fin": "12:00:00"},
+        {"pause_debut": "06:00:00", "pause_fin": "07:30:00"},
+        {"pause_debut": "20:00:00", "pause_fin": "21:00:00"},
+        {"pause_debut": "07:00:00", "pause_fin": "19:00:00"},
+    ]
+    for idx, pause_payload in enumerate(invalid_pauses):
+        bad = await api_client.post(
+            "/api/v1/admin/plans-journalier",
+            headers=admin_auth_headers,
+            json={
+                "nom": f"Plan invalide {idx}",
+                "type_horaire_id": t_jour["id"],
+                "service_id": service["id"],
+                "heure_debut": "07:00:00",
+                "heure_fin": "19:00:00",
+                **pause_payload,
+            },
+        )
+        assert bad.status_code == 422
+
+    # PUT avec une seule borne -> 422
+    bad_put = await api_client.put(
+        f"/api/v1/admin/plans-journalier/{p_jour['id']}",
+        headers=admin_auth_headers,
+        json={"pause_debut": "12:00:00"},
+    )
+    assert bad_put.status_code == 422

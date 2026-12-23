@@ -78,6 +78,8 @@ export interface PlanningCellAssignment {
   type_horaire_couleur: string;
   heure_debut: string | null;
   heure_fin: string | null;
+  duree_travail_minutes?: number | null;
+  duree_pause_minutes?: number | null;
   statut: AssignmentStatut;
   is_manual: boolean;
   override_reason: string | null;
@@ -135,6 +137,7 @@ export interface GetPlanningGridParams {
   equipe_id?: number;
   poste_id?: number;
   type_horaire_id?: number;
+  include_deviations?: boolean;
 }
 
 export async function getPlanningMeta(): Promise<PlanningMeta> {
@@ -167,6 +170,7 @@ export interface AssignmentCheckPayload {
 export interface CreateAssignmentPayload {
   user_id: number;
   date: string;
+  date_fin?: string | null;
   demi_journee: DemiJournee;
   type_horaire_id: number;
   equipe_id?: number | null;
@@ -175,6 +179,7 @@ export interface CreateAssignmentPayload {
   heure_fin?: string | null;
   statut?: AssignmentStatut;
   replace_existing?: boolean;
+  check_conflicts?: boolean;
   override?: boolean;
   override_reason?: string | null;
 }
@@ -182,8 +187,11 @@ export interface CreateAssignmentPayload {
 export interface UpdateAssignmentPayload {
   type_horaire_id?: number;
   statut?: AssignmentStatut;
+  date_debut?: string | null;
+  date_fin?: string | null;
   heure_debut?: string | null;
   heure_fin?: string | null;
+  check_conflicts?: boolean;
   override?: boolean;
   override_reason?: string | null;
 }
@@ -191,17 +199,19 @@ export interface UpdateAssignmentPayload {
 export interface AssignmentOut extends PlanningCellAssignment {
   user_id: number;
   cell_assignments?: PlanningCellAssignment[] | null;
+  affected_assignments?: PlanningCellAssignment[] | null;
 }
 
 export interface BulkCreateAssignmentPayload {
   user_id: number;
   date_debut: string;
   date_fin: string;
-  demi_journees: DemiJournee[];
+  demi_journees?: DemiJournee[];
   type_horaire_id: number;
   heure_debut?: string | null;
   heure_fin?: string | null;
   ecraser_existants: boolean;
+  mode?: "per_day" | "continuous";
 }
 
 export interface BulkCreateAssignmentResult {
@@ -226,6 +236,9 @@ export async function getPlanningGrid(
   if (params.poste_id !== undefined) query.set("poste_id", String(params.poste_id));
   if (params.type_horaire_id !== undefined) {
     query.set("type_horaire_id", String(params.type_horaire_id));
+  }
+  if (params.include_deviations !== undefined) {
+    query.set("include_deviations", String(params.include_deviations));
   }
 
   const qs = query.toString();

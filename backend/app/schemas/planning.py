@@ -157,12 +157,15 @@ class AssignmentOut(BaseModel):
     plan_journalier_id: int | None
     heure_debut: datetime.time | None
     heure_fin: datetime.time | None
+    duree_travail_minutes: int | None = None
+    duree_pause_minutes: int | None = None
     statut: AssignmentStatut
     is_manual: bool
     override_reason: str | None
     created_at: datetime.datetime
     updated_at: datetime.datetime
     cell_assignments: list["AssignmentOut"] | None = None
+    affected_assignments: list["AssignmentOut"] | None = None
 
 
 AssignmentOut.model_rebuild()
@@ -239,6 +242,8 @@ class PlanningCellAssignmentOut(BaseModel):
     type_horaire_couleur: str
     heure_debut: datetime.time | None
     heure_fin: datetime.time | None
+    duree_travail_minutes: int | None = None
+    duree_pause_minutes: int | None = None
     statut: AssignmentStatut
     is_manual: bool
     override_reason: str | None

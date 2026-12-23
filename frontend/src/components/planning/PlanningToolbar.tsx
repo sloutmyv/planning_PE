@@ -72,7 +72,6 @@ export interface PlanningToolbarProps {
   onPrev: () => void;
   onNext: () => void;
   onAddSlot: () => void;
-  onServiceChange: (serviceId: number | null) => void;
   onDepartementChange: (departementId: number | null) => void;
   onEquipeChange: (equipeId: number | null) => void;
   onPosteChange: (posteId: number | null) => void;
@@ -105,7 +104,6 @@ export default function PlanningToolbar({
   onPrev,
   onNext,
   onAddSlot,
-  onServiceChange,
   onDepartementChange,
   onEquipeChange,
   onPosteChange,
@@ -115,14 +113,6 @@ export default function PlanningToolbar({
   const [filtersOpen, setFiltersOpen] = useState(false);
 
   const services = meta?.services ?? [];
-
-  const cycleService = (direction: -1 | 1) => {
-    const options: (number | null)[] = [null, ...services.map((s) => s.id)];
-    const currentIndex = options.indexOf(serviceId);
-    const safeIndex = currentIndex === -1 ? 0 : currentIndex;
-    const nextIndex = (safeIndex + direction + options.length) % options.length;
-    onServiceChange(options[nextIndex]);
-  };
 
   const filteredDepartements = useMemo(() => {
     const list = meta?.departements ?? [];
@@ -149,13 +139,14 @@ export default function PlanningToolbar({
 
   const periodLabel = formatPeriodLabel(period, periodStart, periodEnd);
 
-  const readOnlyServiceName =
-    (serviceId !== null
-      ? services.find((service) => service.id === serviceId)?.nom
-      : null) ??
-    fallbackServiceName ??
-    (services.length > 0 ? services[0].nom : null) ??
-    "—";
+  const serviceIndicatorLabel =
+    serviceId !== null
+      ? (services.find((service) => service.id === serviceId)?.nom ??
+        fallbackServiceName ??
+        "—")
+      : isAdmin
+        ? "Tous les services"
+        : (fallbackServiceName ?? services[0]?.nom ?? "—");
 
   return (
     <section
@@ -164,43 +155,12 @@ export default function PlanningToolbar({
     >
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
         <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-          {isAdmin ? (
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                aria-label="Service précédent"
-                onClick={() => cycleService(-1)}
-                className="inline-flex h-8 w-7 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
-              >
-                <ChevronLeft className="h-4 w-4" aria-hidden="true" />
-              </button>
-              <select
-                aria-label="Service"
-                value={serviceId !== null ? String(serviceId) : ""}
-                onChange={(event) => onServiceChange(parseOptionalSelectId(event.target.value))}
-                className="h-8 min-w-[150px] rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
-              >
-                <option value="">Tous les services</option>
-                {services.map((service) => (
-                  <option key={service.id} value={String(service.id)}>
-                    {service.nom}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                aria-label="Service suivant"
-                onClick={() => cycleService(1)}
-                className="inline-flex h-8 w-7 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
-              >
-                <ChevronRight className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </div>
-          ) : (
-            <span className="inline-flex h-8 items-center rounded-md border border-slate-200 bg-slate-100 px-2.5 text-xs font-medium text-slate-700">
-              {readOnlyServiceName}
-            </span>
-          )}
+          <span
+            data-testid="service-indicator"
+            className="inline-flex h-8 items-center rounded-md border border-slate-200 bg-slate-100 px-2.5 text-xs font-medium text-slate-700 whitespace-nowrap"
+          >
+            {serviceIndicatorLabel}
+          </span>
 
           <div
             role="group"

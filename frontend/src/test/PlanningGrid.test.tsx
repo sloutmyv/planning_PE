@@ -271,7 +271,7 @@ describe("Planning PE — Grille planning basique", () => {
     expect(screen.queryByRole("columnheader", { name: "Département" })).not.toBeInTheDocument();
   });
 
-  it("détecte un conflit CONFLICT_REST_MIN, permet le forçage justifié et met à jour le badge sans recharger la grille", async () => {
+  it("modifie un créneau sans vérification de conflit (check_conflicts: false), met à jour multi-cellules via affected_assignments et n'appelle ni /assignments/check ni /planning/deviations", async () => {
     const managerUser = makeUser({
       role: "manager",
       acces_planning: "ecriture_equipe",
@@ -285,6 +285,7 @@ describe("Planning PE — Grille planning basique", () => {
 
     let gridCallCount = 0;
     let putBody: Record<string, unknown> | null = null;
+    let gridUrl = "";
 
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -298,49 +299,52 @@ describe("Planning PE — Grille planning basique", () => {
       }
       if (url.includes("/api/v1/planning/departement")) {
         gridCallCount += 1;
+        gridUrl = url;
         return jsonResponse(makeGrid(), 200);
-      }
-      if (url.endsWith("/api/v1/assignments/check") && method === "POST") {
-        const body = JSON.parse(String(init?.body ?? "{}")) as { type_horaire_id?: number };
-        if (body.type_horaire_id === 2) {
-          return jsonResponse(
-            {
-              has_conflicts: true,
-              conflicts: [
-                {
-                  code: "CONFLICT_REST_MIN",
-                  detail: "Repos minimum de 11h non respecté",
-                  context: { min_rest_hours: 11 },
-                },
-              ],
-            },
-            200,
-          );
-        }
-        return jsonResponse({ has_conflicts: false, conflicts: [] }, 200);
-      }
-      if (url.includes("/api/v1/planning/deviations") && method === "GET") {
-        return jsonResponse([], 200);
       }
       if (url.endsWith("/api/v1/assignments/101") && method === "PUT") {
         putBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        const seg1 = {
+          id: 101,
+          date: "2026-12-01",
+          demi_journee: "07-19" as const,
+          type_horaire_id: 2,
+          type_horaire_code: "NUIT",
+          type_horaire_nom: "Nuit",
+          type_horaire_couleur: "#1e293b",
+          heure_debut: "07:00",
+          heure_fin: "19:00",
+          duree_travail_minutes: 720,
+          duree_pause_minutes: 0,
+          statut: "planifie" as const,
+          is_manual: true,
+          override_reason: null,
+          poste_id: 1,
+          equipe_id: 1,
+        };
+        const seg2 = {
+          id: 199,
+          date: "2026-12-01",
+          demi_journee: "19-07" as const,
+          type_horaire_id: 2,
+          type_horaire_code: "NUIT",
+          type_horaire_nom: "Nuit",
+          type_horaire_couleur: "#1e293b",
+          heure_debut: "19:00",
+          heure_fin: "21:00",
+          duree_travail_minutes: 120,
+          duree_pause_minutes: 0,
+          statut: "planifie" as const,
+          is_manual: true,
+          override_reason: null,
+          poste_id: 1,
+          equipe_id: 1,
+        };
         return jsonResponse(
           {
-            id: 101,
+            ...seg1,
             user_id: 1,
-            date: "2026-12-01",
-            demi_journee: "07-19",
-            type_horaire_id: 2,
-            type_horaire_code: "NUIT",
-            type_horaire_nom: "Nuit",
-            type_horaire_couleur: "#1e293b",
-            heure_debut: "07:00",
-            heure_fin: "19:00",
-            statut: "planifie",
-            is_manual: true,
-            override_reason: "Besoin opérationnel urgent",
-            poste_id: 1,
-            equipe_id: 1,
+            affected_assignments: [seg1, seg2],
           },
           200,
         );
@@ -354,28 +358,27 @@ describe("Planning PE — Grille planning basique", () => {
       name: "Jean Dupont - 01/12/2026 - 07-19 - JT",
     });
     expect(gridCallCount).toBe(1);
+    expect(gridUrl).toContain("include_deviations=false");
 
     fireEvent.click(cellButton);
 
-    expect(await screen.findByRole("dialog", { name: "Modifier le créneau" })).toBeInTheDocument();
-    expect(screen.queryByLabelText("Statut")).not.toBeInTheDocument();
+    const dialog = await screen.findByRole("dialog", { name: "Modifier le créneau" });
+    expect(within(dialog).getByLabelText("Date début")).toHaveValue("2026-12-01");
+    expect(within(dialog).getByLabelText("Heure début")).toHaveValue("07:00");
+    expect(within(dialog).getByLabelText("Date fin")).toHaveValue("2026-12-01");
+    expect(within(dialog).getByLabelText("Heure fin")).toHaveValue("19:00");
+    expect(within(dialog).queryByLabelText("Statut")).not.toBeInTheDocument();
+    expect(within(dialog).queryByText(/Vérification des conflits/i)).not.toBeInTheDocument();
+    expect(within(dialog).queryByLabelText(/Forcer l'affectation/i)).not.toBeInTheDocument();
 
-    const typeSelect = screen.getByLabelText("Type d'horaire");
-    fireEvent.change(typeSelect, { target: { value: "2" } });
+    fireEvent.change(within(dialog).getByLabelText("Type d'horaire"), {
+      target: { value: "2" },
+    });
+    fireEvent.change(within(dialog).getByLabelText("Heure fin"), {
+      target: { value: "21:00" },
+    });
 
-    expect(await screen.findByText("Repos minimum de 11h non respecté")).toBeInTheDocument();
-
-    const saveButton = screen.getByRole("button", { name: "Enregistrer" });
-    expect(saveButton).toBeDisabled();
-
-    fireEvent.click(screen.getByLabelText("Forcer l'affectation"));
-    expect(saveButton).toBeDisabled();
-
-    const reasonInput = screen.getByLabelText(/Justification/i);
-    fireEvent.change(reasonInput, { target: { value: "Besoin opérationnel urgent" } });
-    expect(saveButton).not.toBeDisabled();
-
-    fireEvent.click(saveButton);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Enregistrer" }));
 
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -383,20 +386,26 @@ describe("Planning PE — Grille planning basique", () => {
 
     expect(putBody).toMatchObject({
       type_horaire_id: 2,
-      override: true,
-      override_reason: "Besoin opérationnel urgent",
+      date_debut: "2026-12-01",
+      date_fin: "2026-12-01",
+      heure_debut: "07:00",
+      heure_fin: "21:00",
+      check_conflicts: false,
     });
 
     expect(
       screen.getByRole("button", { name: "Jean Dupont - 01/12/2026 - 07-19 - NUIT" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Jean Dupont - 01/12/2026 - 19-07 - NUIT" }),
     ).toBeInTheDocument();
     expect(gridCallCount).toBe(1);
 
     const calledUrls = fetchMock.mock.calls.map(([input]) =>
       typeof input === "string" ? input : input.toString(),
     );
-    expect(calledUrls.some((url) => url.endsWith("/api/v1/assignments/check"))).toBe(true);
-    expect(calledUrls.some((url) => url.endsWith("/api/v1/assignments/101"))).toBe(true);
+    expect(calledUrls.some((url) => url.includes("/api/v1/assignments/check"))).toBe(false);
+    expect(calledUrls.some((url) => url.includes("/api/v1/planning/deviations"))).toBe(false);
   });
 
   it("supprime un créneau existant et vide immédiatement la cellule", async () => {
@@ -424,12 +433,6 @@ describe("Planning PE — Grille planning basique", () => {
       if (url.includes("/api/v1/planning/departement")) {
         gridCallCount += 1;
         return jsonResponse(makeGrid(), 200);
-      }
-      if (url.endsWith("/api/v1/assignments/check") && method === "POST") {
-        return jsonResponse({ has_conflicts: false, conflicts: [] }, 200);
-      }
-      if (url.includes("/api/v1/planning/deviations") && method === "GET") {
-        return jsonResponse([], 200);
       }
       if (url.endsWith("/api/v1/assignments/101") && method === "DELETE") {
         deleteCalled = true;
@@ -512,7 +515,7 @@ describe("Planning PE — Grille planning basique", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("affiche les indicateurs rouges sur l'agent et les journées impactées (jour et semaine)", async () => {
+  it("positionne les créneaux proportionnellement sur 720 min, masque le code trop large, affiche le tooltip sans statut et ne rend aucun DeviationIndicator", async () => {
     const adminUser = makeUser({ role: "admin" });
     const tokenPayload: TokenResponse = {
       access_token: "token-admin",
@@ -521,73 +524,7 @@ describe("Planning PE — Grille planning basique", () => {
       user: adminUser,
     };
 
-    const gridWithDeviations = makeGrid({
-      deviations: [
-        {
-          user_id: 1,
-          date: "2026-12-01",
-          regle: "REST_MIN",
-          libelle: "Repos minimum",
-          detail: "Repos de 8h au lieu de 11h minimum",
-          scope: "jour",
-          week_start: null,
-          week_end: null,
-        },
-        {
-          user_id: 1,
-          date: "2026-12-02",
-          regle: "MAX_HOURS_WEEK",
-          libelle: "Plafond hebdomadaire",
-          detail: "48h planifiées sur la semaine (max 44h)",
-          scope: "semaine",
-          week_start: "2026-12-02",
-          week_end: "2026-12-03",
-        },
-      ],
-    });
-
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (url.endsWith("/api/v1/auth/refresh")) {
-        return jsonResponse(tokenPayload, 200);
-      }
-      if (url.endsWith("/api/v1/planning/meta")) {
-        return jsonResponse(makeMeta(), 200);
-      }
-      if (url.includes("/api/v1/planning/departement")) {
-        return jsonResponse(gridWithDeviations, 200);
-      }
-      return jsonResponse({ detail: `Unexpected URL: ${url}` }, 500);
-    });
-
-    renderPlanning();
-
-    const agentIndicator = await screen.findByRole("button", {
-      name: "Alertes pour Jean Dupont",
-    });
-    expect(agentIndicator).toBeInTheDocument();
-
-    expect(
-      screen.getByRole("button", { name: "Alertes du 01/12/2026 pour Jean Dupont" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Alertes du 02/12/2026 pour Jean Dupont" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Alertes du 03/12/2026 pour Jean Dupont" }),
-    ).toBeInTheDocument();
-  });
-
-  it("affiche le détail des déviations au survol et au clic puis ferme avec Escape", async () => {
-    const adminUser = makeUser({ role: "admin" });
-    const tokenPayload: TokenResponse = {
-      access_token: "token-admin",
-      token_type: "bearer",
-      expires_in: 900,
-      user: adminUser,
-    };
-
-    const gridWithDeviations = makeGrid({
+    const proportionalGrid = makeGrid({
       deviations: [
         {
           user_id: 1,
@@ -600,156 +537,126 @@ describe("Planning PE — Grille planning basique", () => {
           week_end: null,
         },
       ],
-    });
-
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (url.endsWith("/api/v1/auth/refresh")) {
-        return jsonResponse(tokenPayload, 200);
-      }
-      if (url.endsWith("/api/v1/planning/meta")) {
-        return jsonResponse(makeMeta(), 200);
-      }
-      if (url.includes("/api/v1/planning/departement")) {
-        return jsonResponse(gridWithDeviations, 200);
-      }
-      return jsonResponse({ detail: `Unexpected URL: ${url}` }, 500);
-    });
-
-    renderPlanning();
-
-    const dayIndicator = await screen.findByRole("button", {
-      name: "Alertes du 01/12/2026 pour Jean Dupont",
-    });
-
-    // Survol
-    fireEvent.mouseEnter(dayIndicator);
-    const hoverTooltip = screen.getByRole("tooltip");
-    expect(within(hoverTooltip).getByText("Repos minimum")).toBeInTheDocument();
-    expect(
-      within(hoverTooltip).getByText("Repos de 8h au lieu de 11h minimum"),
-    ).toBeInTheDocument();
-
-    fireEvent.mouseLeave(dayIndicator);
-    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
-
-    // Clic persistant + fermeture avec Escape
-    fireEvent.click(dayIndicator);
-    expect(dayIndicator).toHaveAttribute("aria-expanded", "true");
-    const clickTooltip = screen.getByRole("tooltip");
-    expect(within(clickTooltip).getByText("Repos minimum")).toBeInTheDocument();
-
-    fireEvent.keyDown(document, { key: "Escape" });
-    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
-    expect(dayIndicator).toHaveAttribute("aria-expanded", "false");
-  });
-
-  it("met à jour immédiatement les indicateurs via /planning/deviations après sauvegarde sans recharger la grille", async () => {
-    const adminUser = makeUser({ role: "admin" });
-    const tokenPayload: TokenResponse = {
-      access_token: "token-admin",
-      token_type: "bearer",
-      expires_in: 900,
-      user: adminUser,
-    };
-
-    let gridCallCount = 0;
-    let deviationsCallUrl: string | null = null;
-
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = typeof input === "string" ? input : input.toString();
-      const method = init?.method ?? "GET";
-
-      if (url.endsWith("/api/v1/auth/refresh")) {
-        return jsonResponse(tokenPayload, 200);
-      }
-      if (url.endsWith("/api/v1/planning/meta")) {
-        return jsonResponse(makeMeta(), 200);
-      }
-      if (url.includes("/api/v1/planning/departement")) {
-        gridCallCount += 1;
-        return jsonResponse(makeGrid({ deviations: [] }), 200);
-      }
-      if (url.endsWith("/api/v1/assignments/check") && method === "POST") {
-        return jsonResponse({ has_conflicts: false, conflicts: [] }, 200);
-      }
-      if (url.endsWith("/api/v1/assignments/101") && method === "PUT") {
-        return jsonResponse(
-          {
-            id: 101,
-            user_id: 1,
-            date: "2026-12-01",
-            demi_journee: "07-19",
-            type_horaire_id: 2,
-            type_horaire_code: "NUIT",
-            type_horaire_nom: "Nuit",
-            type_horaire_couleur: "#1e293b",
-            heure_debut: "07:00",
-            heure_fin: "19:00",
-            statut: "planifie",
-            is_manual: true,
-            override_reason: null,
-            poste_id: 1,
-            equipe_id: 1,
-          },
-          200,
-        );
-      }
-      if (url.includes("/api/v1/planning/deviations") && method === "GET") {
-        deviationsCallUrl = url;
-        return jsonResponse(
-          [
+      rows: [
+        {
+          ...makeGrid().rows[0],
+          assignments: [
             {
-              user_id: 1,
+              id: 301,
               date: "2026-12-01",
-              regle: "REST_MIN",
-              libelle: "Repos insuffisant",
-              detail: "Moins de 11h entre deux postes",
-              scope: "jour",
-              week_start: null,
-              week_end: null,
+              demi_journee: "07-19",
+              type_horaire_id: 1,
+              type_horaire_code: "JT",
+              type_horaire_nom: "Jour Terrain",
+              type_horaire_couleur: "#0ea5e9",
+              heure_debut: "07:00",
+              heure_fin: "12:00",
+              duree_travail_minutes: 270,
+              duree_pause_minutes: 30,
+              statut: "planifie",
+              is_manual: false,
+              override_reason: null,
+              poste_id: 1,
+              equipe_id: 1,
+            },
+            {
+              id: 302,
+              date: "2026-12-01",
+              demi_journee: "07-19",
+              type_horaire_id: 2,
+              type_horaire_code: "RC",
+              type_horaire_nom: "Repos Compensateur",
+              type_horaire_couleur: "#22c55e",
+              heure_debut: "12:00",
+              heure_fin: "19:00",
+              duree_travail_minutes: 420,
+              duree_pause_minutes: 0,
+              statut: "planifie",
+              is_manual: false,
+              override_reason: null,
+              poste_id: 1,
+              equipe_id: 1,
+            },
+            {
+              id: 303,
+              date: "2026-12-01",
+              demi_journee: "19-07",
+              type_horaire_id: 2,
+              type_horaire_code: "NUIT",
+              type_horaire_nom: "Nuit Courte",
+              type_horaire_couleur: "#1e293b",
+              heure_debut: "19:00",
+              heure_fin: "21:00",
+              duree_travail_minutes: 120,
+              duree_pause_minutes: 0,
+              statut: "planifie",
+              is_manual: false,
+              override_reason: null,
+              poste_id: 1,
+              equipe_id: 1,
             },
           ],
-          200,
-        );
+        },
+      ],
+    });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/v1/auth/refresh")) {
+        return jsonResponse(tokenPayload, 200);
       }
-      return jsonResponse({ detail: `Unexpected URL: ${method} ${url}` }, 500);
+      if (url.endsWith("/api/v1/planning/meta")) {
+        return jsonResponse(makeMeta(), 200);
+      }
+      if (url.includes("/api/v1/planning/departement")) {
+        return jsonResponse(proportionalGrid, 200);
+      }
+      return jsonResponse({ detail: `Unexpected URL: ${url}` }, 500);
     });
 
     renderPlanning();
 
-    const cellButton = await screen.findByRole("button", {
+    const jtButton = await screen.findByRole("button", {
       name: "Jean Dupont - 01/12/2026 - 07-19 - JT",
     });
+    const rcButton = screen.getByRole("button", {
+      name: "Jean Dupont - 01/12/2026 - 07-19 - RC",
+    });
+    const nuitShortButton = screen.getByRole("button", {
+      name: "Jean Dupont - 01/12/2026 - 19-07 - NUIT",
+    });
+
+    expect(parseFloat(jtButton.style.left)).toBeCloseTo(0, 3);
+    expect(parseFloat(jtButton.style.width)).toBeCloseTo((300 / 720) * 100, 3);
+    expect(parseFloat(rcButton.style.left)).toBeCloseTo((300 / 720) * 100, 3);
+    expect(parseFloat(rcButton.style.width)).toBeCloseTo((420 / 720) * 100, 3);
+    expect(parseFloat(nuitShortButton.style.left)).toBeCloseTo(0, 3);
+    expect(parseFloat(nuitShortButton.style.width)).toBeCloseTo((120 / 720) * 100, 3);
+
+    // Code masqué automatiquement sur le créneau très court (NUIT = 4*6+4 = 28px > 7px)
+    const nuitBadge = nuitShortButton.querySelector("span[title]");
+    expect(nuitBadge).toHaveAttribute("data-label-hidden", "true");
+    expect(nuitBadge?.textContent).toBe("");
+    expect(nuitBadge).toHaveAttribute(
+      "title",
+      "NUIT — Nuit Courte (19:00–21:00) · Travail : 2h",
+    );
+
+    // Tooltip avec pause et sans statut "planifié"
+    const jtBadge = jtButton.querySelector("span[title]");
+    expect(jtBadge).toHaveAttribute(
+      "title",
+      "JT — Jour Terrain (07:00–12:00) · Travail : 4h30 (pause 0h30)",
+    );
+    expect(jtBadge?.getAttribute("title")).not.toMatch(/planifi/i);
+
+    // Aucun DeviationIndicator rendu
     expect(
-      screen.queryByRole("button", { name: "Alertes pour Jean Dupont" }),
+      screen.queryByRole("button", { name: /Alertes pour/i }),
     ).not.toBeInTheDocument();
-
-    fireEvent.click(cellButton);
-    const typeSelect = await screen.findByLabelText("Type d'horaire");
-    fireEvent.change(typeSelect, { target: { value: "2" } });
-
-    const saveButton = screen.getByRole("button", { name: "Enregistrer" });
-    await waitFor(() => {
-      expect(saveButton).not.toBeDisabled();
-    });
-    fireEvent.click(saveButton);
-
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    });
-
-    const agentIndicator = await screen.findByRole("button", {
-      name: "Alertes pour Jean Dupont",
-    });
-    expect(agentIndicator).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Alertes du 01/12/2026 pour Jean Dupont" }),
-    ).toBeInTheDocument();
-    expect(deviationsCallUrl).toContain("user_id=1");
-    expect(deviationsCallUrl).toContain("date_debut=2026-12-01");
-    expect(deviationsCallUrl).toContain("date_fin=2026-12-03");
-    expect(gridCallCount).toBe(1);
+      screen.queryByRole("button", { name: /Alertes du/i }),
+    ).not.toBeInTheDocument();
   });
 
   it("colore les jours fériés dans la frise et regroupe le département en label vertical (rowSpan)", async () => {
@@ -881,15 +788,10 @@ describe("Planning PE — Grille planning basique", () => {
       if (url.includes("/api/v1/planning/departement")) {
         return jsonResponse(splitGrid, 200);
       }
-      if (url.endsWith("/api/v1/assignments/check") && method === "POST") {
-        return jsonResponse({ has_conflicts: false, conflicts: [] }, 200);
-      }
-      if (url.includes("/api/v1/planning/deviations") && method === "GET") {
-        return jsonResponse([], 200);
-      }
       if (url.endsWith("/api/v1/assignments") && method === "POST") {
         const parsedBody = init?.body ? JSON.parse(String(init.body)) : {};
         expect(parsedBody.replace_existing).toBe(false);
+        expect(parsedBody.check_conflicts).toBe(false);
         const jtcTrimmed = {
           id: 201,
           date: "2026-12-01",

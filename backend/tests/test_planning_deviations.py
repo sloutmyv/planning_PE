@@ -732,10 +732,10 @@ async def test_get_deviations_endpoint_crud_and_errors(
         assert ok_res.status_code == 200
         assert ok_res.json() == []
 
-    # 5. Cycle POST -> GET -> PUT -> GET -> DELETE -> GET
+    # 5. Cycle POST -> GET -> PUT -> GET -> DELETE -> GET (découpage strict 07-19 + 19-07)
     cadre_headers = _auth_headers(env["cadre_s1"])
 
-    create_res = await api_client.post(
+    create_day_res = await api_client.post(
         "/api/v1/assignments",
         json={
             "user_id": uid,
@@ -744,14 +744,29 @@ async def test_get_deviations_endpoint_crud_and_errors(
             "type_horaire_id": env["st_jt"].id,
             "equipe_id": env["t1"].id,
             "heure_debut": "07:00:00",
+            "heure_fin": "19:00:00",
+        },
+        headers=cadre_headers,
+    )
+    assert create_day_res.status_code == 201
+
+    create_night_res = await api_client.post(
+        "/api/v1/assignments",
+        json={
+            "user_id": uid,
+            "date": "2026-06-11",
+            "demi_journee": "19-07",
+            "type_horaire_id": env["st_jt"].id,
+            "equipe_id": env["t1"].id,
+            "heure_debut": "19:00:00",
             "heure_fin": "20:00:00",
             "override": True,
             "override_reason": "Renfort exceptionnel",
         },
         headers=cadre_headers,
     )
-    assert create_res.status_code == 201
-    assign_id = create_res.json()["id"]
+    assert create_night_res.status_code == 201
+    night_assign_id = create_night_res.json()["id"]
 
     dev_after_post = await api_client.get(
         "/api/v1/planning/deviations",
@@ -759,14 +774,14 @@ async def test_get_deviations_endpoint_crud_and_errors(
         headers=cadre_headers,
     )
     assert dev_after_post.status_code == 200
-    assert [(d["date"], d["regle"]) for d in dev_after_post.json()] == [
-        ("2026-06-11", "DUREE_JOUR_MAX")
-    ]
+    assert ("2026-06-11", "DUREE_JOUR_MAX") in {
+        (d["date"], d["regle"]) for d in dev_after_post.json()
+    }
 
-    # PUT ramène la durée à 10h -> déviation disparue
+    # PUT annule le créneau 19-07 -> déviation disparue
     update_res = await api_client.put(
-        f"/api/v1/assignments/{assign_id}",
-        json={"heure_debut": "07:00:00", "heure_fin": "17:00:00"},
+        f"/api/v1/assignments/{night_assign_id}",
+        json={"statut": "annule"},
         headers=cadre_headers,
     )
     assert update_res.status_code == 200
@@ -779,12 +794,11 @@ async def test_get_deviations_endpoint_crud_and_errors(
     assert dev_after_put.status_code == 200
     assert dev_after_put.json() == []
 
-    # PUT repasse à 13h -> déviation réapparaît, puis DELETE -> disparaît
+    # PUT réactive 19-07 -> déviation réapparaît, puis DELETE -> disparaît
     re_exceed_res = await api_client.put(
-        f"/api/v1/assignments/{assign_id}",
+        f"/api/v1/assignments/{night_assign_id}",
         json={
-            "heure_debut": "07:00:00",
-            "heure_fin": "20:00:00",
+            "statut": "planifie",
             "override": True,
             "override_reason": "Prolongation",
         },
@@ -797,10 +811,12 @@ async def test_get_deviations_endpoint_crud_and_errors(
         params={"user_id": uid, "date_debut": "2026-06-01", "date_fin": "2026-06-30"},
         headers=cadre_headers,
     )
-    assert len(dev_before_delete.json()) == 1
+    assert ("2026-06-11", "DUREE_JOUR_MAX") in {
+        (d["date"], d["regle"]) for d in dev_before_delete.json()
+    }
 
     del_res = await api_client.delete(
-        f"/api/v1/assignments/{assign_id}",
+        f"/api/v1/assignments/{night_assign_id}",
         headers=cadre_headers,
     )
     assert del_res.status_code == 204

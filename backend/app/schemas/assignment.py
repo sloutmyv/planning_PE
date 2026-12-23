@@ -11,6 +11,7 @@ from app.schemas.planning import AssignmentOut
 class AssignmentCreateRequest(BaseModel):
     user_id: int
     date: datetime.date
+    date_fin: datetime.date | None = None
     demi_journee: DemiJournee
     type_horaire_id: int
     equipe_id: int | None = None
@@ -21,15 +22,30 @@ class AssignmentCreateRequest(BaseModel):
     override: bool = False
     override_reason: str | None = None
     replace_existing: bool = True
+    check_conflicts: bool = True
+
+    @model_validator(mode="after")
+    def validate_date_range(self) -> "AssignmentCreateRequest":
+        if self.date_fin is not None:
+            if self.date_fin < self.date:
+                raise ValueError(
+                    "La date de fin doit être postérieure ou égale à la date de début"
+                )
+            if (self.date_fin - self.date).days > 366:
+                raise ValueError("La période ne peut pas dépasser 366 jours")
+        return self
 
 
 class AssignmentUpdateRequest(BaseModel):
     type_horaire_id: int | None = None
     statut: AssignmentStatut | None = None
+    date_debut: datetime.date | None = None
+    date_fin: datetime.date | None = None
     heure_debut: datetime.time | None = None
     heure_fin: datetime.time | None = None
     override: bool = False
     override_reason: str | None = None
+    check_conflicts: bool = True
 
 
 class AssignmentCheckRequest(BaseModel):
@@ -64,6 +80,7 @@ class AssignmentBulkCreateRequest(BaseModel):
     heure_debut: datetime.time | None = None
     heure_fin: datetime.time | None = None
     ecraser_existants: bool = False
+    mode: Literal["per_day", "continuous"] = "per_day"
 
     @model_validator(mode="after")
     def validate_bulk_request(self) -> "AssignmentBulkCreateRequest":
@@ -73,9 +90,22 @@ class AssignmentBulkCreateRequest(BaseModel):
             )
         if (self.date_fin - self.date_debut).days > 366:
             raise ValueError("La période ne peut pas dépasser 366 jours")
-        if not self.demi_journees:
-            raise ValueError("Veuillez sélectionner au moins une demi-journée")
-        self.demi_journees = list(dict.fromkeys(self.demi_journees))
+        if self.mode == "per_day":
+            if not self.demi_journees:
+                raise ValueError("Veuillez sélectionner au moins une demi-journée")
+            self.demi_journees = list(dict.fromkeys(self.demi_journees))
+        else:
+            self.demi_journees = list(dict.fromkeys(self.demi_journees))
+            start_dt = datetime.datetime.combine(
+                self.date_debut, self.heure_debut or datetime.time(7, 0)
+            )
+            end_dt = datetime.datetime.combine(
+                self.date_fin, self.heure_fin or datetime.time(19, 0)
+            )
+            if end_dt <= start_dt:
+                raise ValueError(
+                    "La date et l'heure de fin doivent être postérieures au début"
+                )
         return self
 
 

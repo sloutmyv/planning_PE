@@ -10,6 +10,7 @@ from app.core.deps import assert_service_access, get_current_user
 from app.core.exceptions import AppError
 from app.models.assignment import Assignment
 from app.models.departement import Departement
+from app.models.plan_roulement_journalier import PlanRoulementJournalier
 from app.models.poste import Poste
 from app.models.shift_type import ShiftType
 from app.models.team import Team
@@ -32,6 +33,7 @@ from app.services.planning_generator import (
 )
 from app.services.planning_rules import compute_deviations_for_users
 from app.services.planning_view import get_planning_grid, get_planning_meta
+from app.services.time_utils import compute_assignment_work_and_pause_minutes
 
 router = APIRouter(tags=["planning"])
 
@@ -187,12 +189,17 @@ async def list_assignments(
             ShiftType.code,
             ShiftType.nom,
             ShiftType.couleur,
+            PlanRoulementJournalier,
         )
         .join(User, Assignment.user_id == User.id)
         .outerjoin(Team, Assignment.equipe_id == Team.id)
         .outerjoin(Departement, Team.departement_id == Departement.id)
         .outerjoin(Poste, Assignment.poste_id == Poste.id)
         .join(ShiftType, Assignment.type_horaire_id == ShiftType.id)
+        .outerjoin(
+            PlanRoulementJournalier,
+            Assignment.plan_journalier_id == PlanRoulementJournalier.id,
+        )
     )
     if filters:
         count_stmt = count_stmt.where(*filters)
@@ -210,44 +217,55 @@ async def list_assignments(
         .limit(page_size)
     )
     rows = (await db.execute(items_stmt)).all()
-    items = [
-        AssignmentOut(
-            id=assign.id,
-            user_id=assign.user_id,
-            user_matricule=user_matricule,
-            user_nom=user_nom,
-            user_prenom=user_prenom,
-            equipe_id=assign.equipe_id,
-            equipe_nom=equipe_nom,
-            poste_id=assign.poste_id,
-            poste_nom=poste_nom,
-            date=assign.date,
-            demi_journee=assign.demi_journee,
-            type_horaire_id=assign.type_horaire_id,
-            type_horaire_code=st_code,
-            type_horaire_nom=st_nom,
-            type_horaire_couleur=st_couleur,
-            plan_journalier_id=assign.plan_journalier_id,
-            heure_debut=assign.heure_debut,
-            heure_fin=assign.heure_fin,
-            statut=assign.statut,
-            is_manual=assign.is_manual,
-            override_reason=assign.override_reason,
-            created_at=assign.created_at,
-            updated_at=assign.updated_at,
+    items = []
+    for (
+        assign,
+        user_matricule,
+        user_nom,
+        user_prenom,
+        equipe_nom,
+        poste_nom,
+        st_code,
+        st_nom,
+        st_couleur,
+        plan_j,
+    ) in rows:
+        work_min, pause_min = compute_assignment_work_and_pause_minutes(
+            assign.date,
+            assign.demi_journee,
+            assign.heure_debut,
+            assign.heure_fin,
+            plan_j,
         )
-        for (
-            assign,
-            user_matricule,
-            user_nom,
-            user_prenom,
-            equipe_nom,
-            poste_nom,
-            st_code,
-            st_nom,
-            st_couleur,
-        ) in rows
-    ]
+        items.append(
+            AssignmentOut(
+                id=assign.id,
+                user_id=assign.user_id,
+                user_matricule=user_matricule,
+                user_nom=user_nom,
+                user_prenom=user_prenom,
+                equipe_id=assign.equipe_id,
+                equipe_nom=equipe_nom,
+                poste_id=assign.poste_id,
+                poste_nom=poste_nom,
+                date=assign.date,
+                demi_journee=assign.demi_journee,
+                type_horaire_id=assign.type_horaire_id,
+                type_horaire_code=st_code,
+                type_horaire_nom=st_nom,
+                type_horaire_couleur=st_couleur,
+                plan_journalier_id=assign.plan_journalier_id,
+                heure_debut=assign.heure_debut,
+                heure_fin=assign.heure_fin,
+                duree_travail_minutes=work_min,
+                duree_pause_minutes=pause_min,
+                statut=assign.statut,
+                is_manual=assign.is_manual,
+                override_reason=assign.override_reason,
+                created_at=assign.created_at,
+                updated_at=assign.updated_at,
+            )
+        )
     return build_paginated(
         items=items,
         total=total,
@@ -275,6 +293,7 @@ async def get_planning_departement_grid(
     equipe_id: int | None = Query(None),
     poste_id: int | None = Query(None),
     type_horaire_id: int | None = Query(None),
+    include_deviations: bool = Query(True),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> PlanningGridOut:
@@ -290,6 +309,7 @@ async def get_planning_departement_grid(
         equipe_id=equipe_id,
         poste_id=poste_id,
         type_horaire_id=type_horaire_id,
+        include_deviations=include_deviations,
     )
     return PlanningGridOut(**result)
 

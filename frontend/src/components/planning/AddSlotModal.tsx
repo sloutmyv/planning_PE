@@ -5,12 +5,9 @@ import { ApiError } from "../../lib/api";
 import {
   bulkCreateAssignments,
   type BulkCreateAssignmentResult,
-  type DemiJournee,
   type PlanningMetaAgent,
   type PlanningMetaShiftType,
 } from "../../lib/planningApi";
-
-type SlotChoice = "07-19" | "19-07" | "both";
 
 function getTodayIsoLocal(): string {
   const now = new Date();
@@ -41,11 +38,10 @@ export default function AddSlotModal({
 }: AddSlotModalProps) {
   const agentFieldId = useId();
   const dateDebutFieldId = useId();
-  const dateFinFieldId = useId();
-  const demiJourneeFieldId = useId();
-  const typeHoraireFieldId = useId();
   const heureDebutFieldId = useId();
+  const dateFinFieldId = useId();
   const heureFinFieldId = useId();
+  const typeHoraireFieldId = useId();
   const overwriteFieldId = useId();
 
   const editableAgents = useMemo(() => {
@@ -58,11 +54,10 @@ export default function AddSlotModal({
 
   const [userId, setUserId] = useState<string>("");
   const [dateDebut, setDateDebut] = useState<string>("");
-  const [dateFin, setDateFin] = useState<string>("");
-  const [slotChoice, setSlotChoice] = useState<SlotChoice>("07-19");
-  const [typeHoraireId, setTypeHoraireId] = useState<string>("");
   const [heureDebut, setHeureDebut] = useState<string>("07:00");
+  const [dateFin, setDateFin] = useState<string>("");
   const [heureFin, setHeureFin] = useState<string>("19:00");
+  const [typeHoraireId, setTypeHoraireId] = useState<string>("");
   const [ecraserExistants, setEcraserExistants] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -72,32 +67,20 @@ export default function AddSlotModal({
     const initialDate = defaultDate || getTodayIsoLocal();
     setUserId("");
     setDateDebut(initialDate);
-    setDateFin(initialDate);
-    setSlotChoice("07-19");
-    setTypeHoraireId("");
     setHeureDebut("07:00");
+    setDateFin(initialDate);
     setHeureFin("19:00");
+    setTypeHoraireId("");
     setEcraserExistants(false);
     setErrorMessage(null);
     setIsSubmitting(false);
   }, [isOpen, defaultDate]);
 
-  const handleSlotChoiceChange = (next: SlotChoice) => {
-    setSlotChoice(next);
-    if (next === "07-19") {
-      setHeureDebut("07:00");
-      setHeureFin("19:00");
-    } else if (next === "19-07") {
-      setHeureDebut("19:00");
-      setHeureFin("07:00");
-    }
-  };
-
   const selectedShiftType =
     shiftTypes.find((st) => String(st.id) === typeHoraireId) ?? null;
 
   const isSubmitDisabled =
-    isSubmitting || !userId || !dateDebut || !dateFin || !typeHoraireId;
+    isSubmitting || !userId || !dateDebut || !dateFin || !heureDebut || !heureFin || !typeHoraireId;
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -113,13 +96,12 @@ export default function AddSlotModal({
       setErrorMessage("Veuillez sélectionner un type d'horaire.");
       return;
     }
-    if (dateFin < dateDebut) {
-      setErrorMessage("La date de fin doit être supérieure ou égale à la date de début.");
+    if (`${dateDebut}T${heureDebut}` >= `${dateFin}T${heureFin}`) {
+      setErrorMessage(
+        "La date et l'heure de fin doivent être strictement postérieures au début.",
+      );
       return;
     }
-
-    const demiJournees: DemiJournee[] =
-      slotChoice === "both" ? ["07-19", "19-07"] : [slotChoice];
 
     setErrorMessage(null);
     setIsSubmitting(true);
@@ -129,11 +111,11 @@ export default function AddSlotModal({
         user_id: parsedUserId,
         date_debut: dateDebut,
         date_fin: dateFin,
-        demi_journees: demiJournees,
+        heure_debut: heureDebut,
+        heure_fin: heureFin,
         type_horaire_id: parsedTypeId,
-        heure_debut: slotChoice === "both" ? null : heureDebut || null,
-        heure_fin: slotChoice === "both" ? null : heureFin || null,
         ecraser_existants: ecraserExistants,
+        mode: "continuous",
       });
       onAdded(result);
       onClose();
@@ -184,11 +166,29 @@ export default function AddSlotModal({
               type="date"
               value={dateDebut}
               onChange={(event) => {
-                setDateDebut(event.target.value);
-                if (dateFin < event.target.value) {
-                  setDateFin(event.target.value);
+                const next = event.target.value;
+                setDateDebut(next);
+                if (dateFin < next) {
+                  setDateFin(next);
                 }
               }}
+              required
+              className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label
+              htmlFor={heureDebutFieldId}
+              className="block text-sm font-medium text-slate-700"
+            >
+              Heure début
+            </label>
+            <input
+              id={heureDebutFieldId}
+              type="time"
+              value={heureDebut}
+              onChange={(event) => setHeureDebut(event.target.value)}
               required
               className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
             />
@@ -211,25 +211,23 @@ export default function AddSlotModal({
               className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
             />
           </div>
-        </div>
 
-        <div className="space-y-1.5">
-          <label
-            htmlFor={demiJourneeFieldId}
-            className="block text-sm font-medium text-slate-700"
-          >
-            Demi-journée
-          </label>
-          <select
-            id={demiJourneeFieldId}
-            value={slotChoice}
-            onChange={(event) => handleSlotChoiceChange(event.target.value as SlotChoice)}
-            className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-          >
-            <option value="07-19">Jour (07-19)</option>
-            <option value="19-07">Nuit (19-07)</option>
-            <option value="both">Journée complète (07-19 + 19-07)</option>
-          </select>
+          <div className="space-y-1.5">
+            <label
+              htmlFor={heureFinFieldId}
+              className="block text-sm font-medium text-slate-700"
+            >
+              Heure fin
+            </label>
+            <input
+              id={heureFinFieldId}
+              type="time"
+              value={heureFin}
+              onChange={(event) => setHeureFin(event.target.value)}
+              required
+              className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+            />
+          </div>
         </div>
 
         <div className="space-y-1.5">
@@ -263,42 +261,6 @@ export default function AddSlotModal({
             </select>
           </div>
         </div>
-
-        {slotChoice !== "both" && (
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <label
-                htmlFor={heureDebutFieldId}
-                className="block text-sm font-medium text-slate-700"
-              >
-                Heure début
-              </label>
-              <input
-                id={heureDebutFieldId}
-                type="time"
-                value={heureDebut}
-                onChange={(event) => setHeureDebut(event.target.value)}
-                className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label
-                htmlFor={heureFinFieldId}
-                className="block text-sm font-medium text-slate-700"
-              >
-                Heure fin
-              </label>
-              <input
-                id={heureFinFieldId}
-                type="time"
-                value={heureFin}
-                onChange={(event) => setHeureFin(event.target.value)}
-                className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-              />
-            </div>
-          </div>
-        )}
 
         <label
           htmlFor={overwriteFieldId}

@@ -25,6 +25,7 @@ from app.services.planning_rules import (
     is_worked_shift,
     shift_interval,
 )
+from app.services.time_utils import slice_interval_to_half_days
 
 
 def _auth_headers(user: User) -> dict[str, str]:
@@ -1162,3 +1163,239 @@ async def test_bulk_create_assignments(
         },
     )
     assert r_agent_forbidden.status_code == 403
+
+
+def test_slice_interval_to_half_days() -> None:
+    """Vérifie le découpage strict aux bornes 07:00 et 19:00."""
+    # Normal dans une demi-journée
+    assert slice_interval_to_half_days(
+        datetime(2026, 6, 10, 8, 0), datetime(2026, 6, 10, 17, 0)
+    ) == [(date(2026, 6, 10), DemiJournee.jour, time(8, 0), time(17, 0))]
+
+    # Spillover > 19:00
+    assert slice_interval_to_half_days(
+        datetime(2026, 6, 10, 7, 0), datetime(2026, 6, 10, 21, 0)
+    ) == [
+        (date(2026, 6, 10), DemiJournee.jour, time(7, 0), time(19, 0)),
+        (date(2026, 6, 10), DemiJournee.nuit, time(19, 0), time(21, 0)),
+    ]
+
+    # Avant 07:00 -> rattaché à la nuit de J-1
+    assert slice_interval_to_half_days(
+        datetime(2026, 6, 11, 5, 0), datetime(2026, 6, 11, 12, 0)
+    ) == [
+        (date(2026, 6, 10), DemiJournee.nuit, time(5, 0), time(7, 0)),
+        (date(2026, 6, 11), DemiJournee.jour, time(7, 0), time(12, 0)),
+    ]
+
+    # Partiel après minuit + fin à minuit
+    assert slice_interval_to_half_days(
+        datetime(2026, 6, 10, 19, 0), datetime(2026, 6, 11, 0, 0)
+    ) == [(date(2026, 6, 10), DemiJournee.nuit, time(19, 0), time(0, 0))]
+    assert slice_interval_to_half_days(
+        datetime(2026, 6, 11, 0, 0), datetime(2026, 6, 11, 7, 0)
+    ) == [(date(2026, 6, 10), DemiJournee.nuit, time(0, 0), time(7, 0))]
+
+    # Multi-jours 01/01 07:00 -> 12/01 19:00 = 23 tranches exactes
+    slices_23 = slice_interval_to_half_days(
+        datetime(2026, 1, 1, 7, 0), datetime(2026, 1, 12, 19, 0)
+    )
+    assert len(slices_23) == 23
+    assert slices_23[0] == (date(2026, 1, 1), DemiJournee.jour, time(7, 0), time(19, 0))
+    assert slices_23[1] == (date(2026, 1, 1), DemiJournee.nuit, time(19, 0), time(7, 0))
+    assert slices_23[-1] == (date(2026, 1, 12), DemiJournee.jour, time(7, 0), time(19, 0))
+
+
+@pytest.mark.asyncio
+async def test_post_and_put_spillover_multiday_and_skip_conflicts(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Vérifie POST/PUT multi-jours, spillover 07:00-21:00, affected_assignments et check_conflicts=False."""
+    env = await _seed_edit_env(db_session)
+    headers = _auth_headers(env["mgr_a"])
+
+    # 1. POST spillover 07:00-21:00 avec check_conflicts=True (sans override) -> 409 (14h > 12h)
+    r_conflict = await api_client.post(
+        "/api/v1/assignments",
+        headers=headers,
+        json={
+            "user_id": env["agent_a1"].id,
+            "date": "2026-08-01",
+            "demi_journee": "07-19",
+            "type_horaire_id": env["st_jt"].id,
+            "heure_debut": "07:00:00",
+            "heure_fin": "21:00:00",
+        },
+    )
+    assert r_conflict.status_code == 409
+
+    # 2. POST spillover 07:00-21:00 avec check_conflicts=False -> 201 + 2 tranches dans affected_assignments
+    r_spill = await api_client.post(
+        "/api/v1/assignments",
+        headers=headers,
+        json={
+            "user_id": env["agent_a1"].id,
+            "date": "2026-08-01",
+            "demi_journee": "07-19",
+            "type_horaire_id": env["st_jt"].id,
+            "heure_debut": "07:00:00",
+            "heure_fin": "21:00:00",
+            "check_conflicts": False,
+        },
+    )
+    assert r_spill.status_code == 201
+    spill_body = r_spill.json()
+    assert spill_body["demi_journee"] == "07-19"
+    assert spill_body["heure_debut"] == "07:00:00"
+    assert spill_body["heure_fin"] == "19:00:00"
+    assert spill_body["duree_travail_minutes"] == 720
+    assert [
+        (a["date"], a["demi_journee"], a["heure_debut"], a["heure_fin"])
+        for a in spill_body["affected_assignments"]
+    ] == [
+        ("2026-08-01", "07-19", "07:00:00", "19:00:00"),
+        ("2026-08-01", "19-07", "19:00:00", "21:00:00"),
+    ]
+
+    # 3. POST multi-jours CP (05/08 07:00 -> 07/08 19:00) -> 5 tranches
+    r_multi = await api_client.post(
+        "/api/v1/assignments",
+        headers=headers,
+        json={
+            "user_id": env["agent_a1"].id,
+            "date": "2026-08-05",
+            "date_fin": "2026-08-07",
+            "demi_journee": "07-19",
+            "type_horaire_id": env["st_cp"].id,
+        },
+    )
+    assert r_multi.status_code == 201
+    assert len(r_multi.json()["affected_assignments"]) == 5
+
+    # 4. PUT spillover 07:00-21:00 + extension multi-jours
+    r_base = await api_client.post(
+        "/api/v1/assignments",
+        headers=headers,
+        json={
+            "user_id": env["agent_a1"].id,
+            "date": "2026-08-10",
+            "demi_journee": "07-19",
+            "type_horaire_id": env["st_jt"].id,
+        },
+    )
+    assert r_base.status_code == 201
+    base_id = r_base.json()["id"]
+
+    r_put_spill = await api_client.put(
+        f"/api/v1/assignments/{base_id}",
+        headers=headers,
+        json={
+            "heure_debut": "07:00:00",
+            "heure_fin": "21:00:00",
+            "check_conflicts": False,
+        },
+    )
+    assert r_put_spill.status_code == 200
+    assert [
+        (a["date"], a["demi_journee"], a["heure_debut"], a["heure_fin"])
+        for a in r_put_spill.json()["affected_assignments"]
+    ] == [
+        ("2026-08-10", "07-19", "07:00:00", "19:00:00"),
+        ("2026-08-10", "19-07", "19:00:00", "21:00:00"),
+    ]
+
+    r_put_multi = await api_client.put(
+        f"/api/v1/assignments/{base_id}",
+        headers=headers,
+        json={
+            "type_horaire_id": env["st_cp"].id,
+            "date_debut": "2026-08-12",
+            "date_fin": "2026-08-13",
+            "heure_debut": "07:00:00",
+            "heure_fin": "19:00:00",
+        },
+    )
+    assert r_put_multi.status_code == 200
+    assert [
+        (a["date"], a["demi_journee"])
+        for a in r_put_multi.json()["affected_assignments"]
+    ] == [
+        ("2026-08-12", "07-19"),
+        ("2026-08-12", "19-07"),
+        ("2026-08-13", "07-19"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_bulk_create_assignments_continuous_mode(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Vérifie POST /api/v1/assignments/bulk en mode='continuous' (skip et écrasement)."""
+    env = await _seed_edit_env(db_session)
+    headers = _auth_headers(env["mgr_a"])
+
+    # Pré-remplit 2026-07-02 07-19 (JT)
+    r_pre = await api_client.post(
+        "/api/v1/assignments",
+        headers=headers,
+        json={
+            "user_id": env["agent_a1"].id,
+            "date": "2026-07-02",
+            "demi_journee": "07-19",
+            "type_horaire_id": env["st_jt"].id,
+        },
+    )
+    assert r_pre.status_code == 201
+
+    # 1. Mode continuous 01/07 12:00 -> 03/07 15:00 (5 slices : 01/07 07-19, 01/07 19-07, 02/07 07-19, 02/07 19-07, 03/07 07-19)
+    # Avec ecraser_existants=False -> 4 créés, 1 skippé (02/07 07-19)
+    r_cont_skip = await api_client.post(
+        "/api/v1/assignments/bulk",
+        headers=headers,
+        json={
+            "user_id": env["agent_a1"].id,
+            "date_debut": "2026-07-01",
+            "date_fin": "2026-07-03",
+            "demi_journees": [],
+            "type_horaire_id": env["st_cp"].id,
+            "heure_debut": "12:00:00",
+            "heure_fin": "15:00:00",
+            "mode": "continuous",
+            "ecraser_existants": False,
+        },
+    )
+    assert r_cont_skip.status_code == 200
+    body_skip = r_cont_skip.json()
+    assert body_skip["created"] == 4
+    assert body_skip["updated"] == 0
+    assert body_skip["skipped"] == 1
+    assert [
+        (a["date"], a["demi_journee"], a["heure_debut"], a["heure_fin"])
+        for a in body_skip["assignments"]
+    ] == [
+        ("2026-07-01", "07-19", "12:00:00", "19:00:00"),
+        ("2026-07-01", "19-07", "19:00:00", "07:00:00"),
+        ("2026-07-02", "19-07", "19:00:00", "07:00:00"),
+        ("2026-07-03", "07-19", "07:00:00", "15:00:00"),
+    ]
+
+    # 2. Même requête avec ecraser_existants=True -> 5 créés/mis à jour (02/07 07-19 remplacé en place, les 4 autres aussi)
+    r_cont_over = await api_client.post(
+        "/api/v1/assignments/bulk",
+        headers=headers,
+        json={
+            "user_id": env["agent_a1"].id,
+            "date_debut": "2026-07-01",
+            "date_fin": "2026-07-03",
+            "type_horaire_id": env["st_cp"].id,
+            "heure_debut": "12:00:00",
+            "heure_fin": "15:00:00",
+            "mode": "continuous",
+            "ecraser_existants": True,
+        },
+    )
+    assert r_cont_over.status_code == 200
+    body_over = r_cont_over.json()
+    assert body_over["updated"] == 5
+    assert body_over["created"] == 0
+    assert body_over["skipped"] == 0

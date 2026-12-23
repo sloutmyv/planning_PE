@@ -2,12 +2,11 @@ import { useEffect, useMemo, useRef } from "react";
 import type {
   DemiJournee,
   PlanningCellAssignment,
-  PlanningDeviation,
   PlanningGrid,
   PlanningGridRow,
 } from "../../lib/planningApi";
-import DeviationIndicator from "./DeviationIndicator";
 import ShiftBadge from "./ShiftBadge";
+import { computeHalfDayGeometry } from "./slotGeometry";
 
 const STICKY_WIDTH = 362; // 26 (Département) + 96 (Équipe) + 105 (Poste) + 135 (Agent)
 
@@ -166,19 +165,6 @@ export default function CalendarGrid({
     return maps;
   }, [grid.rows]);
 
-  const deviationsByUser = useMemo(() => {
-    const map = new Map<number, PlanningDeviation[]>();
-    for (const deviation of grid.deviations) {
-      const existing = map.get(deviation.user_id);
-      if (existing) {
-        existing.push(deviation);
-      } else {
-        map.set(deviation.user_id, [deviation]);
-      }
-    }
-    return map;
-  }, [grid.deviations]);
-
   const deptRowSpans = useMemo(() => {
     const spans = new Map<number, { show: boolean; rowSpan: number; label: string }>();
     let i = 0;
@@ -318,7 +304,6 @@ export default function CalendarGrid({
             const rowKey = `${row.equipe_id ?? "none"}|${row.user_id}`;
             const cellMap = rowAssignmentMaps.get(rowKey);
             const fullName = `${row.prenom} ${row.nom}`;
-            const userDeviations = deviationsByUser.get(row.user_id) ?? [];
             const deptSpan = deptRowSpans.get(rowIndex);
 
             return (
@@ -366,28 +351,11 @@ export default function CalendarGrid({
                     <span className="min-w-0 truncate text-[11px] font-medium text-slate-900">
                       {fullName}
                     </span>
-                    {userDeviations.length > 0 && (
-                      <DeviationIndicator
-                        compact
-                        deviations={userDeviations}
-                        label={`Alertes pour ${fullName}`}
-                      />
-                    )}
                   </div>
                 </td>
 
                 {days.map((day) => {
                   const isHoliday = holidaysByIso.has(day.iso);
-                  const dayDeviations = userDeviations.filter(
-                    (dev) =>
-                      (dev.scope === "jour" && dev.date === day.iso) ||
-                      (dev.scope === "semaine" &&
-                        dev.week_start !== null &&
-                        dev.week_end !== null &&
-                        dev.week_start <= day.iso &&
-                        day.iso <= dev.week_end),
-                  );
-                  const hasDayDeviation = dayDeviations.length > 0;
 
                   return DEMI_JOURNEES.map((slot, slotIdx) => {
                     const cellAssignments = cellMap?.get(`${day.iso}|${slot.value}`) ?? [];
@@ -403,44 +371,47 @@ export default function CalendarGrid({
                       slotIdx === 1
                         ? "border-r border-slate-200"
                         : "border-r border-slate-100";
-                    const deviationClass = hasDayDeviation
-                      ? "border-t-2 border-t-red-400 ring-1 ring-inset ring-red-300/70"
-                      : "";
 
                     return (
                       <td
                         key={`${rowKey}|${day.iso}|${slot.value}`}
-                        className={`relative w-[44px] min-w-[44px] border-b ${borderClass} ${cellTone} ${deviationClass} p-0.5 align-middle`}
+                        className={`group/cell relative w-[44px] min-w-[44px] border-b ${borderClass} ${cellTone} p-0.5 align-middle`}
                       >
-                        {hasDayDeviation && slotIdx === 0 && (
-                          <div className="absolute right-0.5 top-0.5 z-10 flex">
-                            <DeviationIndicator
-                              compact
-                              deviations={dayDeviations}
-                              label={`Alertes du ${day.displayDate} pour ${fullName}`}
-                            />
-                          </div>
-                        )}
-
                         {cellAssignments.length === 0 ? (
                           onCellClick ? (
                             <button
                               type="button"
                               aria-label={`${fullName} - ${day.displayDate} - ${slot.value} - Vide`}
                               onClick={() => onCellClick(row, day.iso, slot.value, null, [])}
-                              className="flex min-h-[24px] w-full items-center justify-center rounded hover:bg-slate-200/60 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-inset transition-colors"
+                              className="flex min-h-[22px] w-full items-center justify-center rounded hover:bg-slate-200/60 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-inset transition-colors"
                             >
                               <span className="sr-only">Vide</span>
                             </button>
                           ) : (
                             <div
                               aria-label={`${fullName} - ${day.displayDate} - ${slot.value} - Vide`}
-                              className="flex min-h-[24px] w-full items-center justify-center"
+                              className="flex min-h-[22px] w-full items-center justify-center"
                             />
                           )
                         ) : (
-                          <div className="flex min-h-[24px] w-full items-center gap-0.5">
+                          <div className="relative h-[22px] w-full">
+                            {onCellClick && row.can_edit && (
+                              <button
+                                type="button"
+                                aria-label={`${fullName} - ${day.displayDate} - ${slot.value} - Ajouter sur zone libre`}
+                                onClick={() =>
+                                  onCellClick(row, day.iso, slot.value, null, cellAssignments)
+                                }
+                                className="absolute inset-0 z-0 rounded hover:bg-slate-200/50 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                              />
+                            )}
+
                             {cellAssignments.map((assignment) => {
+                              const { leftPercent, widthPercent } = computeHalfDayGeometry(
+                                slot.value,
+                                assignment.heure_debut,
+                                assignment.heure_fin,
+                              );
                               const isDimmed =
                                 highlightTypeHoraireId !== null &&
                                 assignment.type_horaire_id !== highlightTypeHoraireId;
@@ -452,6 +423,11 @@ export default function CalendarGrid({
                                     key={assignment.id}
                                     type="button"
                                     aria-label={ariaLabel}
+                                    style={{
+                                      left: `${leftPercent}%`,
+                                      width: `${widthPercent}%`,
+                                      minWidth: "4px",
+                                    }}
                                     onClick={() =>
                                       onCellClick(
                                         row,
@@ -461,12 +437,12 @@ export default function CalendarGrid({
                                         cellAssignments,
                                       )
                                     }
-                                    className="flex flex-1 min-w-0 items-center justify-center rounded focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-inset"
+                                    className="absolute inset-y-0 z-10 px-[0.5px] rounded focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-inset"
                                   >
                                     <ShiftBadge
                                       assignment={assignment}
                                       dimmed={isDimmed}
-                                      compact={cellAssignments.length >= 2}
+                                      widthPercent={widthPercent}
                                     />
                                   </button>
                                 );
@@ -476,12 +452,17 @@ export default function CalendarGrid({
                                 <div
                                   key={assignment.id}
                                   aria-label={ariaLabel}
-                                  className="flex flex-1 min-w-0 items-center justify-center"
+                                  style={{
+                                    left: `${leftPercent}%`,
+                                    width: `${widthPercent}%`,
+                                    minWidth: "4px",
+                                  }}
+                                  className="absolute inset-y-0 z-10 px-[0.5px]"
                                 >
                                   <ShiftBadge
                                     assignment={assignment}
                                     dimmed={isDimmed}
-                                    compact={cellAssignments.length >= 2}
+                                    widthPercent={widthPercent}
                                   />
                                 </div>
                               );
@@ -495,7 +476,7 @@ export default function CalendarGrid({
                                 onClick={() =>
                                   onCellClick(row, day.iso, slot.value, null, cellAssignments)
                                 }
-                                className="inline-flex h-[18px] w-[14px] shrink-0 items-center justify-center rounded border border-dashed border-slate-300 bg-white/80 text-[10px] font-bold leading-none text-slate-500 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                                className="absolute right-0 top-1/2 -translate-y-1/2 z-20 inline-flex h-[16px] w-[14px] items-center justify-center rounded border border-dashed border-slate-400 bg-white/95 text-[10px] font-bold leading-none text-slate-600 opacity-0 group-hover/cell:opacity-100 focus:opacity-100 hover:border-blue-500 hover:bg-blue-50 hover:text-blue-700 transition-opacity focus:outline-none focus:ring-1 focus:ring-blue-500"
                               >
                                 +
                               </button>
