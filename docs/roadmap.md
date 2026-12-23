@@ -781,10 +781,17 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Objectif** : Chambres, affectations, mises à blanc auto.
 
 **Livrables** :
-- [ ] CRUD chambres
-- [ ] Affectation agent→chambre période
-- [ ] Service génération mises à blanc (veille arrivée)
-- [ ] Vue liste + planning
+- [x] CRUD chambres (`Chambre`, table `chambres`, `uq_chambres_service_nom`, `/api/v1/admin/chambres`, `409 CONFLICT_IN_USE`)
+- [x] Affectation agent→chambre période (`AffectationAgentChambre`, 2 contraintes GiST `ex_aff_agent_chambre_user_period` & `ex_aff_agent_chambre_room_period`, rejet `POSTE_VACANT`, `/api/v1/admin/affectations/agent-chambre`)
+- [x] Service génération mises à blanc (`backend/app/services/base_vie_generator.py` : veille d'arrivée `M` quand `A = M + 1j` travaillé et `M` non travaillé, `dry_run`, préservation `is_manual=True`, `skipped_no_chambre`) + API `/api/v1/base-vie/*` + migration Alembic `0016_base_vie_tables` + export PDF enrichi (fallback `"Non renseignée (Phase 6)"` conservé)
+- [x] Admin `/admin/base-vie` (2 onglets), vue `PlanningBaseVieView.tsx` (bascule **Liste / Planning**, génération 2 étapes, statut rapide), page `/base-vie` et mode `Planning mise à blanc` actif dans `/planning`
+
+**Validation (2026-12-23)** :
+- Revue de code Bloc 6.3 (`Gemini Helium Low`) : OK, 0 bloquant (1 remarque mineure non bloquante)
+- Build Docker `planning-pe:dev` (`tsc && vite build`) : OK
+- Vitest (`frontend-test`) : 15 fichiers / 82 tests passés (`6.81s`, +3 nouveaux tests `BaseVie.test.tsx`)
+- Alembic `0016_base_vie_tables` : roundtrip `0001→…→0016→0015→0016` OK sur `planning_pe_test`
+- Pytest (`planning_pe_test`, Redis `/1`) : 173/173 passés (`172` autres tests + `7/7` `test_base_vie.py` en `5.55s` après clôture de `aff_u2_id` avant `past_aff` ; 5 warnings préexistants)
 
 ---
 
@@ -893,7 +900,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 5 | 5.4 Raffinements suivi | Validé | 2026-12-23 | 2026-12-23 | a7a5894 |
 | 6 | 6.1 Transport ref | Validé | 2026-12-23 | 2026-12-23 | 478acf9 |
 | 6 | 6.2 Transport gen | Validé | 2026-12-23 | 2026-12-23 | e1449e9 |
-| 6 | 6.3 Base Vie | À faire | — | — | — |
+| 6 | 6.3 Base Vie | Validé | 2026-12-23 | 2026-12-23 | e92dd90 |
 | 7 | 7.1 Échanges | À faire | — | — | — |
 | 7 | 7.2 Absences | À faire | — | — | — |
 | 7 | 7.3 RC/CP | À faire | — | — | — |

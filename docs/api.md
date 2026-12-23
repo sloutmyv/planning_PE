@@ -942,9 +942,14 @@ Affectation périodique agent → arrêt navette (table `affectations_agent_arre
 }
 ```
 
-### POST /admin/affectations/agent-chambre
+### CRUD /admin/affectations/agent-chambre
 
-Affecter agent à chambre *(Phase 6)*.
+Affectation périodique agent → chambre (table `affectations_agent_chambre`, 2 contraintes d'exclusion GiST : `ex_aff_agent_chambre_user_period` — 1 chambre max par agent, et `ex_aff_agent_chambre_room_period` — 1 agent max par chambre). Réservé à `admin`. Rejette `POSTE_VACANT` (`422 VACANT_AGENT_NOT_ALLOWED`), `date_fin < date_debut` (`422`) et tout chevauchement (`409 CONFLICT_OVERLAP`).
+
+- `GET /admin/affectations/agent-chambre` (filtres `service_id`, `user_id`, `chambre_id`, `status`, `search`, `page`, `page_size`)
+- `POST /admin/affectations/agent-chambre` (`201 Created`)
+- `PUT /admin/affectations/agent-chambre/{id}`
+- `DELETE /admin/affectations/agent-chambre/{id}` (`204 No Content`)
 
 ---
 
@@ -1023,19 +1028,33 @@ CRUD manuel (`is_manual = true`, RBAC Manager+, `409 CONFLICT_DUPLICATE` sur `(u
 
 ### CRUD /admin/chambres
 
-Gestion chambres.
+Gestion des chambres (table `chambres`, unicité `(service_id, nom)`, `admin` uniquement). Garde `409 CONFLICT_IN_USE` si utilisée par `affectations_agent_chambre` ou `mises_a_blanc`.
 
-**Champs** : nom, service_id, actif
+**Champs** : `nom`, `service_id`, `actif` (réponse inclut `service_nom`, `service_code`).
 
 ### GET /base-vie/mises-a-blanc
 
-Liste mises à blanc.
+Liste des mises à blanc triée par `(date ASC, chambre_nom ASC, id ASC)` (défaut : mois courant, max 366j).
 
-**Query params** : `date_debut`, `date_fin`
+**Query params** : `service_id`, `chambre_id`, `user_id`, `statut` (`planifie` / `realise` / `annule`), `date_debut`, `date_fin`.
+
+**RBAC** : `admin` (global), `cadre` (son service), `manager` (ses équipes), `agent` (soi-même uniquement).
 
 ### POST /base-vie/generate
 
-Générer mises à blanc selon roulement.
+Génère (ou simule avec `dry_run=true`) les mises à blanc de nettoyage la veille d'arrivée (`M` quand `A = M + 1j` travaillé et `M` non travaillé, hors `annule`/`absent`, `est_heure_repos = false`, hors `POSTE_VACANT`) en résolvant la chambre active via `affectations_agent_chambre` au jour `A`.
+
+**RBAC** : `admin` / `cadre` (son service) / `manager` (ses équipes) ; `agent` → `403`.
+
+**Body** : `service_id`, `date_debut`, `date_fin` (max 366j), `equipe_ids?`, `conserver_modifications` (défaut `true`), `dry_run` (défaut `false`).
+
+**Response 200 (`BaseVieGenerateOut`)** : `service_id`, `date_debut`, `date_fin`, `dry_run`, `to_create`, `to_update`, `to_delete`, `preserved`, `skipped_no_chambre`, `total_targeted`.
+
+### POST /base-vie/mises-a-blanc, PUT /base-vie/mises-a-blanc/{id}, DELETE /base-vie/mises-a-blanc/{id}
+
+CRUD manuel (`is_manual = true`, RBAC Manager+, `409 CONFLICT_DUPLICATE` sur `(chambre_id, date)`).
+
+*(Note : `GET /export/pdf?type=base-vie` résout la vraie chambre depuis `affectations_agent_chambre` et intègre les `MiseABlanc` persistées avec repli `"Non renseignée (Phase 6)"`.)*
 
 ---
 

@@ -440,7 +440,7 @@ La page d'administration `/admin/affectations` regroupe **3 onglets** :
 | Planning | Tous | /planning |
 | Suivi heures | Manager+ (Manager / Cadre / Admin ; lien masqué et `403` pour Exécutant) — période `Jour / Semaine / Mois / Trimestre / Année` avec `Précédent / Suivant` + saisie manuelle (`Du / Au`, mode `Personnalisée`), histogramme **Heures / Créneaux** groupé par agent + onglets de détail sans seuil HS ni bandeau KPI | /suivi |
 | Transport | Tous (génération/statut Manager+, vue `Planning transport` active dans `/planning` + indicateur `Bus` dans la grille) | /transport |
-| Base Vie | Tous (optionnel) | /base-vie |
+| Base Vie | Tous (génération/statut Manager+, vue `Planning mise à blanc` active dans `/planning`, bascule **Liste / Planning** chambres × jours) | /base-vie |
 | Mon équipe | Manager+ | /team |
 | Demandes | Manager+ | /requests |
 | Parcours démarrage | Admin | /admin/parcours |
@@ -456,7 +456,7 @@ La page d'administration `/admin/affectations` regroupe **3 onglets** :
 | Jours fériés | Admin | /admin/jours-feries |
 | Exports & Sauvegarde | Admin | /admin/sauvegarde |
 | Arrêts navette / Transport | Admin | /admin/transport |
-| Chambres | Admin | /admin/chambres |
+| Chambres / Base Vie | Admin | /admin/base-vie |
 | Paramètres | Admin | /admin/settings |
 | Journal | Admin | /admin/journal |
 | Profil | Tous | /profile |
