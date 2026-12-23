@@ -1,4 +1,4 @@
-"""Endpoints API d'export PDF (/api/v1/export)."""
+"""Endpoints API d'export PDF et d'export/import JSON (/api/v1/export)."""
 import calendar
 import datetime
 from typing import Any, Literal
@@ -9,7 +9,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.deps import get_current_user
+from app.core.deps import get_current_user, require_admin
 from app.core.exceptions import AppError
 from app.models.affectation_agent_poste import AffectationAgentPoste
 from app.models.assignment import Assignment, AssignmentStatut
@@ -22,6 +22,8 @@ from app.models.service import Service
 from app.models.shift_type import ShiftType
 from app.models.team import Team
 from app.models.user import User, UserRole
+from app.schemas.json_export import JsonExportDump, JsonImportOut
+from app.services.json_export import build_json_dump, import_json_dump
 from app.services.pdf_export import (
     render_base_vie_pdf,
     render_planning_pdf,
@@ -813,5 +815,45 @@ async def export_pdf(
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.get("/json")
+async def export_json(
+    current_user: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """Exporte l'intégralité des données métier en JSON sécurisé (admin uniquement)."""
+    dump = await build_json_dump(db, current_user)
+    filename = f"planning_pe_export_{dump.exported_at.date().isoformat()}.json"
+    return Response(
+        content=dump.model_dump_json(indent=2),
+        media_type="application/json; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.post("/json/import", response_model=JsonImportOut)
+async def import_json(
+    payload: JsonExportDump,
+    mode: Literal["merge", "replace"] = Query("merge"),
+    dry_run: bool = Query(False),
+    current_user: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> JsonImportOut:
+    """Importe un dump JSON en mode merge ou replace (admin uniquement)."""
+    return await import_json_dump(
+        db,
+        payload,
+        current_user,
+        mode=mode,
+        dry_run=dry_run,
     )

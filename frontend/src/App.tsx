@@ -19,6 +19,7 @@ import JoursFeriesPage from "./pages/admin/JoursFeriesPage";
 import PlansJournalierPage from "./pages/admin/PlansJournalierPage";
 import PlansRoulementPage from "./pages/admin/PlansRoulementPage";
 import PostesPage from "./pages/admin/PostesPage";
+import SauvegardePage from "./pages/admin/SauvegardePage";
 import ServicesPage from "./pages/admin/ServicesPage";
 import SetupGuidePage from "./pages/admin/SetupGuidePage";
 import TypesHorairePage from "./pages/admin/TypesHorairePage";
@@ -139,6 +140,7 @@ export function AppRoutes() {
         <Route path="plans-roulement" element={<PlansRoulementPage />} />
         <Route path="affectations" element={<AffectationsPage />} />
         <Route path="jours-feries" element={<JoursFeriesPage />} />
+        <Route path="sauvegarde" element={<SauvegardePage />} />
         <Route path="*" element={<Navigate to="/admin" replace />} />
       </Route>
       <Route path="*" element={<NotFoundPage />} />

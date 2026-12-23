@@ -1,0 +1,888 @@
+"""Tests unitaires et d'intégration pour l'export et l'import JSON sécurisé (Bloc 5.3)."""
+from datetime import date, time
+
+import httpx
+import pytest
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.core.security import create_access_token, hash_password, verify_password
+from app.core.seed import VACANT_AGENT_MATRICULE, seed_vacant_agent
+from app.models import (
+    AffectationAgentPoste,
+    AffectationPlanPoste,
+    Assignment,
+    AssignmentStatut,
+    DemiJournee,
+    Departement,
+    EquipePoste,
+    EquipePosteJourFerie,
+    JourFerie,
+    PlanRoulement,
+    PlanRoulementJournalier,
+    Poste,
+    Service,
+    ShiftType,
+    Team,
+    TypeJourFerie,
+    User,
+    UserRole,
+)
+from app.services.json_export import EXPORT_TABLES
+
+
+def _auth_headers(user: User) -> dict[str, str]:
+    token, _, _ = create_access_token(user.id, user.matricule, user.role.value)
+    return {"Authorization": f"Bearer {token}"}
+
+
+async def _seed_full_json_env(
+    db_session: AsyncSession,
+    *,
+    admin_password: str = "AdminPass99!",
+) -> dict:
+    """Peuple les 14 tables avec circularité manager_id, POSTE_VACANT et séquence roulement."""
+    s1 = Service(
+        code="JSVC1",
+        nom="Centrale Nord",
+        fuseau_horaire="Pacific/Noumea",
+        adresse="BP 123 Nouméa",
+    )
+    db_session.add(s1)
+    await db_session.flush()
+
+    d1 = Departement(code="JDEP1", nom="Conduite", service_id=s1.id, ordre=1)
+    db_session.add(d1)
+    await db_session.flush()
+
+    p1 = Poste(nom="Chef de quart", description="Responsable quart")
+    p2 = Poste(nom="Opérateur", description="Opérateur salle")
+    db_session.add_all([p1, p2])
+    await db_session.flush()
+
+    st_jt = ShiftType(
+        code="JT",
+        nom="Jour travaillé",
+        couleur="#2563EB",
+        utilisable_dans_roulement=True,
+        est_heure_repos=False,
+    )
+    st_repos = ShiftType(
+        code="REPOS",
+        nom="Repos",
+        couleur="#6B7280",
+        utilisable_dans_roulement=True,
+        est_heure_repos=True,
+    )
+    db_session.add_all([st_jt, st_repos])
+    await db_session.flush()
+
+    jf1 = JourFerie(
+        nom="Noël",
+        type=TypeJourFerie.date_annuel,
+        jour=25,
+        mois=12,
+        service_id=s1.id,
+    )
+    db_session.add(jf1)
+    await db_session.flush()
+
+    t1 = Team(
+        nom="Quart A",
+        description="Équipe A",
+        departement_id=d1.id,
+        couleur="#2563EB",
+        ordre=1,
+        effectif_cible=4,
+    )
+    db_session.add(t1)
+    await db_session.flush()
+
+    admin = User(
+        matricule="J_ADM",
+        nom="Admin",
+        prenom="Root",
+        email="admin.json@enercal.nc",
+        role=UserRole.admin,
+        service_id=s1.id,
+        departement_id=d1.id,
+        password_hash=hash_password(admin_password),
+        is_local_account=True,
+        is_active=True,
+    )
+    cadre = User(
+        matricule="J_CAD",
+        nom="Cadre",
+        prenom="Paul",
+        role=UserRole.cadre,
+        service_id=s1.id,
+        departement_id=d1.id,
+    )
+    mgr = User(
+        matricule="J_MGR",
+        nom="Manager",
+        prenom="Luc",
+        role=UserRole.manager,
+        service_id=s1.id,
+        departement_id=d1.id,
+        equipe_id=t1.id,
+    )
+    agent = User(
+        matricule="J_AG1",
+        nom="Dupont",
+        prenom="Alice",
+        role=UserRole.agent,
+        service_id=s1.id,
+        departement_id=d1.id,
+        equipe_id=t1.id,
+    )
+    db_session.add_all([admin, cadre, mgr, agent])
+    await db_session.flush()
+
+    # Circularité teams.manager_id <-> users.equipe_id
+    t1.manager_id = mgr.id
+
+    vacant = await seed_vacant_agent(db_session)
+
+    pj1 = PlanRoulementJournalier(
+        nom="Matin 07-19",
+        description="Poste de jour",
+        type_horaire_id=st_jt.id,
+        heure_debut=time(7, 0),
+        heure_fin=time(19, 0),
+        service_id=s1.id,
+    )
+    pj2 = PlanRoulementJournalier(
+        nom="Repos 24h",
+        type_horaire_id=st_repos.id,
+        heure_debut=time(7, 0),
+        heure_fin=time(19, 0),
+        service_id=s1.id,
+    )
+    db_session.add_all([pj1, pj2])
+    await db_session.flush()
+
+    pr1 = PlanRoulement(
+        nom="Cycle 2 semaines",
+        description="Roulement standard",
+        duree_semaines=2,
+        sequence=[
+            {
+                "semaine": 1,
+                "jours": [
+                    {"jour": 1, "plan_journalier_ids": [pj1.id]},
+                    {"jour": 2, "plan_journalier_ids": [pj2.id]},
+                ],
+            },
+            {
+                "semaine": 2,
+                "jours": [
+                    {"jour": 1, "plan_journalier_ids": [pj1.id, pj2.id]},
+                ],
+            },
+        ],
+        service_id=s1.id,
+    )
+    db_session.add(pr1)
+    await db_session.flush()
+
+    ep1 = EquipePoste(equipe_id=t1.id, poste_id=p1.id, ordre=1)
+    ep2 = EquipePoste(equipe_id=t1.id, poste_id=p2.id, ordre=2)
+    db_session.add_all([ep1, ep2])
+    await db_session.flush()
+
+    epjf1 = EquipePosteJourFerie(equipe_poste_id=ep1.id, jour_ferie_id=jf1.id)
+    db_session.add(epjf1)
+    await db_session.flush()
+
+    # Affectations : agent sur p1, POSTE_VACANT sur p2 (et p1 ultérieur) avec allow_multi_poste=True
+    aff_ag = AffectationAgentPoste(
+        user_id=agent.id,
+        equipe_id=t1.id,
+        poste_id=p1.id,
+        date_debut=date(2026, 5, 1),
+        date_fin=date(2026, 5, 31),
+        allow_multi_poste=False,
+    )
+    aff_vac_1 = AffectationAgentPoste(
+        user_id=vacant.id,
+        equipe_id=t1.id,
+        poste_id=p2.id,
+        date_debut=date(2026, 5, 1),
+        date_fin=None,
+        allow_multi_poste=True,
+    )
+    aff_vac_2 = AffectationAgentPoste(
+        user_id=vacant.id,
+        equipe_id=t1.id,
+        poste_id=p1.id,
+        date_debut=date(2026, 6, 1),
+        date_fin=None,
+        allow_multi_poste=True,
+    )
+    aff_plan = AffectationPlanPoste(
+        plan_roulement_id=pr1.id,
+        equipe_id=t1.id,
+        poste_id=p1.id,
+        date_debut=date(2026, 5, 1),
+        date_fin=None,
+    )
+    db_session.add_all([aff_ag, aff_vac_1, aff_vac_2, aff_plan])
+    await db_session.flush()
+
+    assign1 = Assignment(
+        user_id=agent.id,
+        equipe_id=t1.id,
+        poste_id=p1.id,
+        date=date(2026, 5, 4),
+        demi_journee=DemiJournee.jour,
+        type_horaire_id=st_jt.id,
+        plan_journalier_id=pj1.id,
+        heure_debut=time(7, 0),
+        heure_fin=time(19, 0),
+        statut=AssignmentStatut.planifie,
+        is_manual=False,
+        created_by=admin.id,
+    )
+    db_session.add(assign1)
+    await db_session.commit()
+
+    return {
+        "s1": s1,
+        "d1": d1,
+        "p1": p1,
+        "p2": p2,
+        "st_jt": st_jt,
+        "st_repos": st_repos,
+        "jf1": jf1,
+        "t1": t1,
+        "admin": admin,
+        "cadre": cadre,
+        "mgr": mgr,
+        "agent": agent,
+        "vacant": vacant,
+        "pj1": pj1,
+        "pj2": pj2,
+        "pr1": pr1,
+        "ep1": ep1,
+        "ep2": ep2,
+        "epjf1": epjf1,
+        "assign1": assign1,
+    }
+
+
+def _minimal_valid_payload(*, include_active_admin: bool = True) -> dict:
+    users = []
+    if include_active_admin:
+        users.append(
+            {
+                "id": 1,
+                "matricule": "MIN_ADM",
+                "nom": "Admin",
+                "prenom": "Min",
+                "role": "admin",
+                "statut": "encadrant",
+                "type_agent": "enercal",
+                "is_local_account": True,
+                "is_active": True,
+                "is_vacant_placeholder": False,
+            }
+        )
+    return {
+        "format_version": "1.0",
+        "exported_at": "2026-05-01T10:00:00Z",
+        "exported_by": "MIN_ADM",
+        "config": {"app_env": "test", "seuil_hebdo_heures": 39.0},
+        "data": {
+            "services": [],
+            "departements": [],
+            "postes": [],
+            "shift_types": [],
+            "jours_feries": [],
+            "teams": [],
+            "users": users,
+            "plans_roulement_journalier": [],
+            "plans_roulement": [],
+            "equipe_postes": [],
+            "equipe_poste_jours_feries": [],
+            "affectations_agent_poste": [],
+            "affectations_plan_poste": [],
+            "assignments": [],
+        },
+    }
+
+
+@pytest.mark.asyncio
+async def test_export_import_json_rbac(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Vérifie 401 sans auth et 403 pour agent, manager et cadre sur GET /json et POST /json/import."""
+    env = await _seed_full_json_env(db_session)
+    payload = _minimal_valid_payload()
+
+    assert (await api_client.get("/api/v1/export/json")).status_code == 401
+    assert (
+        await api_client.post("/api/v1/export/json/import", json=payload)
+    ).status_code == 401
+
+    for role_key in ("agent", "mgr", "cadre"):
+        headers = _auth_headers(env[role_key])
+        r_get = await api_client.get("/api/v1/export/json", headers=headers)
+        assert r_get.status_code == 403
+
+        r_post = await api_client.post(
+            "/api/v1/export/json/import",
+            json=payload,
+            headers=headers,
+        )
+        assert r_post.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_export_json_structure_headers_and_no_secrets(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Vérifie les 14 tables, les headers sécurisés, et l'absence totale de secrets."""
+    secret_sentinels = {
+        "LDAP_BIND_PASSWORD": "SUPER_SECRET_LDAP_PASSWORD_XYZ",
+        "SECRET_KEY": "SUPER_SECRET_JWT_KEY_MIN_32_CHARS_XYZ",
+        "DATABASE_URL": "postgresql+asyncpg://secretuser:secretpass@db:5432/planning_pe",
+        "REDIS_URL": "redis://:secretredis@redis:6379/1",
+        "LDAP_BIND_DN": "cn=secret-bind,dc=enercal,dc=nc",
+    }
+    for attr, val in secret_sentinels.items():
+        monkeypatch.setattr(settings, attr, val)
+
+    env = await _seed_full_json_env(db_session, admin_password="MyRawPassword123!")
+    headers = _auth_headers(env["admin"])
+
+    # Vérifie aussi X-Content-Type-Options: nosniff sur GET /pdf (Bloc 5.2)
+    r_pdf = await api_client.get(
+        "/api/v1/export/pdf",
+        params={"type": "planning", "start_date": "2026-05-01", "end_date": "2026-05-07"},
+        headers=headers,
+    )
+    assert r_pdf.status_code == 200
+    assert r_pdf.headers.get("x-content-type-options") == "nosniff"
+
+    resp = await api_client.get("/api/v1/export/json", headers=headers)
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "application/json; charset=utf-8"
+    assert resp.headers.get("x-content-type-options") == "nosniff"
+    assert resp.headers.get("cache-control") == "no-store"
+    disposition = resp.headers.get("content-disposition", "")
+    assert 'attachment; filename="planning_pe_export_' in disposition
+    assert disposition.endswith('.json"')
+
+    body = resp.json()
+    assert body["format_version"] == "1.0"
+    assert body["exported_by"] == env["admin"].matricule
+    assert list(body["data"].keys()) == list(EXPORT_TABLES)
+    for table_name in EXPORT_TABLES:
+        assert len(body["data"][table_name]) >= 1, f"Table {table_name} vide"
+
+    raw_text = resp.text
+    for forbidden_key in (
+        "password_hash",
+        "ldap_bind_password",
+        "LDAP_BIND_PASSWORD",
+        "SECRET_KEY",
+        "DATABASE_URL",
+        "REDIS_URL",
+        "LDAP_BIND_DN",
+    ):
+        assert forbidden_key not in raw_text
+
+    for secret_val in secret_sentinels.values():
+        assert secret_val not in raw_text
+    assert env["admin"].password_hash not in raw_text
+
+
+@pytest.mark.asyncio
+async def test_import_json_validation_errors(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Vérifie les erreurs 422 : format_version, champs secrets/inconnus, FK orphelines, replace sans admin."""
+    env = await _seed_full_json_env(db_session)
+    headers = _auth_headers(env["admin"])
+
+    # 1. Mauvaise format_version
+    bad_ver = _minimal_valid_payload()
+    bad_ver["format_version"] = "2.0"
+    r1 = await api_client.post(
+        "/api/v1/export/json/import", json=bad_ver, headers=headers
+    )
+    assert r1.status_code == 422
+
+    # 2. Champ secret dans users (password_hash) ou config (SECRET_KEY)
+    bad_user_secret = _minimal_valid_payload()
+    bad_user_secret["data"]["users"][0]["password_hash"] = "$2b$12$fake"
+    r2 = await api_client.post(
+        "/api/v1/export/json/import", json=bad_user_secret, headers=headers
+    )
+    assert r2.status_code == 422
+
+    bad_cfg_secret = _minimal_valid_payload()
+    bad_cfg_secret["config"]["SECRET_KEY"] = "leak"
+    r3 = await api_client.post(
+        "/api/v1/export/json/import", json=bad_cfg_secret, headers=headers
+    )
+    assert r3.status_code == 422
+
+    # 3. FK orpheline + plan_journalier_id orphelin dans sequence -> INVALID_IMPORT_REFERENCES
+    bad_fk = _minimal_valid_payload()
+    bad_fk["data"]["services"] = [{"id": 1, "code": "S1", "nom": "Service 1"}]
+    bad_fk["data"]["departements"] = [
+        {"id": 1, "code": "D1", "nom": "Dept 1", "service_id": 999, "ordre": 1}
+    ]
+    bad_fk["data"]["plans_roulement"] = [
+        {
+            "id": 1,
+            "nom": "Plan 1",
+            "duree_semaines": 1,
+            "service_id": 1,
+            "sequence": [
+                {"semaine": 1, "jours": [{"jour": 1, "plan_journalier_ids": [777]}]}
+            ],
+        }
+    ]
+    r4 = await api_client.post(
+        "/api/v1/export/json/import", json=bad_fk, headers=headers
+    )
+    assert r4.status_code == 422
+    assert r4.json()["code"] == "INVALID_IMPORT_REFERENCES"
+
+    # 4. replace sans admin actif -> IMPORT_NO_ADMIN
+    no_admin_payload = _minimal_valid_payload(include_active_admin=False)
+    no_admin_payload["data"]["users"] = [
+        {
+            "id": 1,
+            "matricule": "INACT_ADM",
+            "nom": "Admin",
+            "prenom": "Off",
+            "role": "admin",
+            "is_active": False,
+            "is_vacant_placeholder": False,
+        },
+        {
+            "id": 2,
+            "matricule": "VAC_ADM",
+            "nom": "Vacant",
+            "prenom": "Admin",
+            "role": "admin",
+            "is_active": True,
+            "is_vacant_placeholder": True,
+        },
+    ]
+    r5 = await api_client.post(
+        "/api/v1/export/json/import",
+        params={"mode": "replace"},
+        json=no_admin_payload,
+        headers=headers,
+    )
+    assert r5.status_code == 422
+    assert r5.json()["code"] == "IMPORT_NO_ADMIN"
+
+
+@pytest.mark.asyncio
+async def test_import_json_dry_run_no_writes(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Vérifie que dry_run=true n'écrit rien en base en mode merge et replace."""
+    env = await _seed_full_json_env(db_session)
+    headers = _auth_headers(env["admin"])
+
+    # Merge dry_run avec un nouveau service + nouveau poste
+    merge_payload = _minimal_valid_payload(include_active_admin=False)
+    merge_payload["data"]["services"] = [
+        {"id": 500, "code": "DRY_SVC", "nom": "Service DryRun"}
+    ]
+    merge_payload["data"]["postes"] = [{"id": 500, "nom": "Poste DryRun"}]
+
+    r_merge_dry = await api_client.post(
+        "/api/v1/export/json/import",
+        params={"mode": "merge", "dry_run": "true"},
+        json=merge_payload,
+        headers=headers,
+    )
+    assert r_merge_dry.status_code == 200
+    body_merge = r_merge_dry.json()
+    assert body_merge["mode"] == "merge"
+    assert body_merge["dry_run"] is True
+    assert body_merge["total_created"] == 2
+
+    svc_dry = (
+        await db_session.execute(select(Service).where(Service.code == "DRY_SVC"))
+    ).scalar_one_or_none()
+    assert svc_dry is None
+
+    # Replace dry_run avec seulement 1 admin minimal
+    replace_payload = _minimal_valid_payload(include_active_admin=True)
+    r_replace_dry = await api_client.post(
+        "/api/v1/export/json/import",
+        params={"mode": "replace", "dry_run": "true"},
+        json=replace_payload,
+        headers=headers,
+    )
+    assert r_replace_dry.status_code == 200
+    assert r_replace_dry.json()["dry_run"] is True
+
+    # Les données initiales doivent être intactes
+    svc_count = (await db_session.execute(select(func.count(Service.id)))).scalar_one()
+    assign_count = (
+        await db_session.execute(select(func.count(Assignment.id)))
+    ).scalar_one()
+    assert svc_count == 1
+    assert assign_count == 1
+
+
+@pytest.mark.asyncio
+async def test_import_json_merge_remapping_and_idempotence(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Vérifie le merge avec IDs décalés, remapping sequence JSON, préservation password_hash et idempotence."""
+    # Pré-remplir la base avec des données existantes pour décaler tous les IDs
+    other_svc = Service(code="OTHER_S", nom="Autre Service")
+    other_poste = Poste(nom="Autre Poste")
+    other_st = ShiftType(code="OTH", nom="Autre Shift", couleur="#111111")
+    existing_admin = User(
+        matricule="J_ADM",
+        nom="OldAdmin",
+        prenom="KeepHash",
+        role=UserRole.admin,
+        password_hash=hash_password("ExistingAdminSecret!"),
+        is_local_account=True,
+        is_active=True,
+    )
+    db_session.add_all([other_svc, other_poste, other_st, existing_admin])
+    await db_session.flush()
+
+    other_dept = Departement(
+        code="OTHER_D", nom="Autre Dept", service_id=other_svc.id, ordre=1
+    )
+    db_session.add(other_dept)
+    await db_session.flush()
+
+    other_team = Team(nom="Autre Équipe", departement_id=other_dept.id)
+    db_session.add(other_team)
+    await db_session.commit()
+
+    headers = _auth_headers(existing_admin)
+
+    # Dump externe avec IDs élevés (9000+) et legacy plan_journalier_id dans sequence
+    external_dump = {
+        "format_version": "1.0",
+        "exported_at": "2026-05-01T12:00:00Z",
+        "exported_by": "EXT_ADMIN",
+        "config": {"app_env": "prod", "seuil_hebdo_heures": 39.0},
+        "data": {
+            "services": [
+                {
+                    "id": 9001,
+                    "code": "MRG_SVC",
+                    "nom": "Service Mergé",
+                    "fuseau_horaire": "Pacific/Noumea",
+                    "adresse": None,
+                }
+            ],
+            "departements": [
+                {
+                    "id": 9010,
+                    "code": "MRG_DEP",
+                    "nom": "Département Mergé",
+                    "service_id": 9001,
+                    "ordre": 5,
+                    "date_cloture": None,
+                }
+            ],
+            "postes": [
+                {"id": 9020, "nom": "Poste Mergé A", "description": "Desc A"},
+                {"id": 9021, "nom": "Poste Mergé B", "description": "Desc B"},
+            ],
+            "shift_types": [
+                {
+                    "id": 9030,
+                    "code": "MRG_JT",
+                    "nom": "Jour Mergé",
+                    "couleur": "#2563EB",
+                    "utilisable_dans_roulement": True,
+                    "est_heure_repos": False,
+                }
+            ],
+            "jours_feries": [
+                {
+                    "id": 9040,
+                    "nom": "Férié Mergé",
+                    "jour": 14,
+                    "mois": 7,
+                    "date": None,
+                    "type": "date_annuel",
+                    "service_id": 9001,
+                }
+            ],
+            "teams": [
+                {
+                    "id": 9050,
+                    "nom": "Équipe Mergée",
+                    "description": None,
+                    "departement_id": 9010,
+                    "couleur": "#10B981",
+                    "ordre": 1,
+                    "manager_id": 9061,
+                    "effectif_cible": 3,
+                }
+            ],
+            "users": [
+                {
+                    "id": 9060,
+                    "matricule": "J_ADM",
+                    "nom": "Admin",
+                    "prenom": "Merged",
+                    "role": "admin",
+                    "statut": "encadrant",
+                    "type_agent": "enercal",
+                    "service_id": 9001,
+                    "departement_id": 9010,
+                    "is_local_account": True,
+                    "is_active": True,
+                    "is_vacant_placeholder": False,
+                },
+                {
+                    "id": 9061,
+                    "matricule": "MRG_MGR",
+                    "nom": "Chef",
+                    "prenom": "Équipe",
+                    "role": "manager",
+                    "statut": "maitrise",
+                    "type_agent": "enercal",
+                    "service_id": 9001,
+                    "departement_id": 9010,
+                    "equipe_id": 9050,
+                    "is_local_account": False,
+                    "is_active": True,
+                    "is_vacant_placeholder": False,
+                },
+                {
+                    "id": 9062,
+                    "matricule": VACANT_AGENT_MATRICULE,
+                    "nom": "Vacant",
+                    "prenom": "Poste",
+                    "role": "agent",
+                    "statut": "executant",
+                    "type_agent": "enercal",
+                    "is_local_account": False,
+                    "is_active": True,
+                    "is_vacant_placeholder": True,
+                },
+            ],
+            "plans_roulement_journalier": [
+                {
+                    "id": 9070,
+                    "nom": "PJ Mergé",
+                    "description": None,
+                    "type_horaire_id": 9030,
+                    "heure_debut": "07:00:00",
+                    "heure_fin": "19:00:00",
+                    "pause_debut": None,
+                    "pause_fin": None,
+                    "service_id": 9001,
+                }
+            ],
+            "plans_roulement": [
+                {
+                    "id": 9080,
+                    "nom": "PR Mergé",
+                    "description": None,
+                    "duree_semaines": 1,
+                    "sequence": [
+                        {
+                            "semaine": 1,
+                            "jours": [{"jour": 1, "plan_journalier_id": 9070}],
+                        }
+                    ],
+                    "service_id": 9001,
+                }
+            ],
+            "equipe_postes": [
+                {"id": 9090, "equipe_id": 9050, "poste_id": 9020, "ordre": 1}
+            ],
+            "equipe_poste_jours_feries": [
+                {"id": 9100, "equipe_poste_id": 9090, "jour_ferie_id": 9040}
+            ],
+            "affectations_agent_poste": [
+                {
+                    "id": 9110,
+                    "user_id": 9062,
+                    "poste_id": 9020,
+                    "equipe_id": 9050,
+                    "date_debut": "2026-06-01",
+                    "date_fin": None,
+                    "allow_multi_poste": True,
+                },
+                {
+                    "id": 9111,
+                    "user_id": 9062,
+                    "poste_id": 9021,
+                    "equipe_id": 9050,
+                    "date_debut": "2026-06-01",
+                    "date_fin": None,
+                    "allow_multi_poste": True,
+                },
+            ],
+            "affectations_plan_poste": [
+                {
+                    "id": 9120,
+                    "plan_roulement_id": 9080,
+                    "poste_id": 9020,
+                    "equipe_id": 9050,
+                    "date_debut": "2026-06-01",
+                    "date_fin": None,
+                }
+            ],
+            "assignments": [
+                {
+                    "id": 9130,
+                    "user_id": 9061,
+                    "equipe_id": 9050,
+                    "poste_id": 9020,
+                    "date": "2026-06-02",
+                    "demi_journee": "07-19",
+                    "type_horaire_id": 9030,
+                    "plan_journalier_id": 9070,
+                    "statut": "planifie",
+                    "is_manual": False,
+                    "created_by": 9060,
+                }
+            ],
+        },
+    }
+
+    r_merge_1 = await api_client.post(
+        "/api/v1/export/json/import",
+        params={"mode": "merge", "dry_run": "false"},
+        json=external_dump,
+        headers=headers,
+    )
+    assert r_merge_1.status_code == 200
+    b1 = r_merge_1.json()
+    assert b1["tables"]["users"]["updated"] == 1
+    assert b1["tables"]["users"]["created"] == 2
+
+    # Vérifier remapping des IDs, circularité et sequence JSON
+    db_session.expire_all()
+    reloaded_admin = (
+        await db_session.execute(select(User).where(User.matricule == "J_ADM"))
+    ).scalar_one()
+    assert reloaded_admin.prenom == "Merged"
+    assert verify_password("ExistingAdminSecret!", reloaded_admin.password_hash or "")
+
+    merged_team = (
+        await db_session.execute(select(Team).where(Team.nom == "Équipe Mergée"))
+    ).scalar_one()
+    merged_mgr = (
+        await db_session.execute(select(User).where(User.matricule == "MRG_MGR"))
+    ).scalar_one()
+    assert merged_team.manager_id == merged_mgr.id
+    assert merged_mgr.equipe_id == merged_team.id
+
+    merged_pj = (
+        await db_session.execute(
+            select(PlanRoulementJournalier).where(PlanRoulementJournalier.nom == "PJ Mergé")
+        )
+    ).scalar_one()
+    merged_pr = (
+        await db_session.execute(
+            select(PlanRoulement).where(PlanRoulement.nom == "PR Mergé")
+        )
+    ).scalar_one()
+    assert merged_pj.id != 9070
+    assert merged_pr.sequence == [
+        {"semaine": 1, "jours": [{"jour": 1, "plan_journalier_ids": [merged_pj.id]}]}
+    ]
+
+    # Les données préexistantes n'ont pas été supprimées
+    assert (
+        await db_session.execute(select(Service).where(Service.code == "OTHER_S"))
+    ).scalar_one_or_none() is not None
+
+    # 2e merge identique -> idempotence stricte (0 créé, 0 mis à jour)
+    r_merge_2 = await api_client.post(
+        "/api/v1/export/json/import",
+        params={"mode": "merge", "dry_run": "false"},
+        json=external_dump,
+        headers=headers,
+    )
+    assert r_merge_2.status_code == 200
+    b2 = r_merge_2.json()
+    assert b2["total_created"] == 0
+    assert b2["total_updated"] == 0
+    assert b2["total_skipped"] > 0
+
+
+@pytest.mark.asyncio
+async def test_import_json_replace_roundtrip_and_sequence_reset(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Vérifie le roundtrip complet en mode replace, la préservation du password_hash et le reset des séquences."""
+    env = await _seed_full_json_env(db_session, admin_password="ReplaceSecret42!")
+    headers = _auth_headers(env["admin"])
+
+    export_resp = await api_client.get("/api/v1/export/json", headers=headers)
+    assert export_resp.status_code == 200
+    exported_payload = export_resp.json()
+
+    # Ajouter une donnée supplémentaire qui devra disparaître après replace
+    extra_svc = Service(code="EXTRA_TMP", nom="À supprimer")
+    db_session.add(extra_svc)
+    await db_session.commit()
+
+    r_replace = await api_client.post(
+        "/api/v1/export/json/import",
+        params={"mode": "replace", "dry_run": "false"},
+        json=exported_payload,
+        headers=headers,
+    )
+    assert r_replace.status_code == 200
+    rep_body = r_replace.json()
+    assert rep_body["mode"] == "replace"
+    assert rep_body["dry_run"] is False
+    assert rep_body["total_updated"] == 0
+    assert rep_body["total_skipped"] == 0
+    assert rep_body["total_created"] == sum(
+        len(exported_payload["data"][tbl]) for tbl in EXPORT_TABLES
+    )
+
+    db_session.expire_all()
+    assert (
+        await db_session.execute(select(Service).where(Service.code == "EXTRA_TMP"))
+    ).scalar_one_or_none() is None
+
+    reloaded_admin = (
+        await db_session.execute(select(User).where(User.matricule == "J_ADM"))
+    ).scalar_one()
+    assert verify_password("ReplaceSecret42!", reloaded_admin.password_hash or "")
+
+    reloaded_team = (
+        await db_session.execute(select(Team).where(Team.id == env["t1"].id))
+    ).scalar_one()
+    assert reloaded_team.manager_id == env["mgr"].id
+
+    # Vérifier la réinitialisation des séquences PostgreSQL via de nouveaux INSERT sans ID explicite
+    new_svc = Service(code="AFTER_REP", nom="Post Replace")
+    db_session.add(new_svc)
+    await db_session.flush()
+    assert new_svc.id > env["s1"].id
+
+    new_user = User(
+        matricule="AFTER_USR",
+        nom="Nouveau",
+        prenom="PostReplace",
+        role=UserRole.agent,
+        service_id=new_svc.id,
+    )
+    db_session.add(new_user)
+    await db_session.commit()
+    assert new_user.id > env["vacant"].id
