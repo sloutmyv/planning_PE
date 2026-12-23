@@ -695,3 +695,254 @@ describe("SuiviHeuresPage — histogramme et onglets", () => {
     }
   });
 });
+
+function getLastSuiviDateRange(suiviUrls: string[]): { start: string | null; end: string | null } {
+  const lastUrl = suiviUrls[suiviUrls.length - 1];
+  const parsed = new URL(lastUrl, "http://localhost");
+  return {
+    start: parsed.searchParams.get("start_date"),
+    end: parsed.searchParams.get("end_date"),
+  };
+}
+
+describe("SuiviHeuresPage — sélecteur de période", () => {
+  it("permet de sélectionner les 5 granularités et envoie les dates exactes à l'API", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 2, 18, 12, 0, 0));
+
+    try {
+      const { suiviUrls } = setupFetchMock();
+      renderRoute("/suivi");
+
+      await screen.findByText("Dupont Jean");
+      const group = screen.getByRole("group", { name: "Granularité de période" });
+      const jourBtn = within(group).getByRole("button", { name: "Jour" });
+      const semaineBtn = within(group).getByRole("button", { name: "Semaine" });
+      const moisBtn = within(group).getByRole("button", { name: "Mois" });
+      const trimestreBtn = within(group).getByRole("button", { name: "Trimestre" });
+      const anneeBtn = within(group).getByRole("button", { name: "Année" });
+
+      // État initial : Mois courant (mars 2026)
+      expect(moisBtn).toHaveAttribute("aria-pressed", "true");
+      await waitFor(() => {
+        expect(getLastSuiviDateRange(suiviUrls)).toEqual({
+          start: "2026-03-01",
+          end: "2026-03-31",
+        });
+      });
+
+      const cases = [
+        { btn: jourBtn, start: "2026-03-18", end: "2026-03-18" },
+        { btn: semaineBtn, start: "2026-03-16", end: "2026-03-22" },
+        { btn: trimestreBtn, start: "2026-01-01", end: "2026-03-31" },
+        { btn: anneeBtn, start: "2026-01-01", end: "2026-12-31" },
+        { btn: moisBtn, start: "2026-03-01", end: "2026-03-31" },
+      ];
+
+      for (const { btn, start, end } of cases) {
+        fireEvent.click(btn);
+        expect(btn).toHaveAttribute("aria-pressed", "true");
+        for (const other of [jourBtn, semaineBtn, moisBtn, trimestreBtn, anneeBtn]) {
+          if (other !== btn) {
+            expect(other).toHaveAttribute("aria-pressed", "false");
+          }
+        }
+        await waitFor(() => {
+          expect(getLastSuiviDateRange(suiviUrls)).toEqual({ start, end });
+        });
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("navigue avec Période précédente/suivante sans dérive sur les fins de mois et changements d'année", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 0, 31, 12, 0, 0));
+
+    try {
+      const { suiviUrls } = setupFetchMock();
+      renderRoute("/suivi");
+
+      await screen.findByText("Dupont Jean");
+      const prevBtn = screen.getByRole("button", { name: "Période précédente" });
+      const nextBtn = screen.getByRole("button", { name: "Période suivante" });
+      const group = screen.getByRole("group", { name: "Granularité de période" });
+
+      // Mois : janv 2026 -> févr 2026 (28 jours) -> janv 2026 -> déc 2025
+      await waitFor(() => {
+        expect(getLastSuiviDateRange(suiviUrls)).toEqual({
+          start: "2026-01-01",
+          end: "2026-01-31",
+        });
+      });
+
+      fireEvent.click(nextBtn);
+      await waitFor(() => {
+        expect(getLastSuiviDateRange(suiviUrls)).toEqual({
+          start: "2026-02-01",
+          end: "2026-02-28",
+        });
+      });
+
+      fireEvent.click(prevBtn);
+      fireEvent.click(prevBtn);
+      await waitFor(() => {
+        expect(getLastSuiviDateRange(suiviUrls)).toEqual({
+          start: "2025-12-01",
+          end: "2025-12-31",
+        });
+      });
+
+      // Revenir à janv 2026 pour tester les autres granularités ancrées sur today (31 janv 2026)
+      fireEvent.click(nextBtn);
+      await waitFor(() => {
+        expect(getLastSuiviDateRange(suiviUrls)).toEqual({
+          start: "2026-01-01",
+          end: "2026-01-31",
+        });
+      });
+
+      // Jour : 2026-01-31 -> 2026-02-01 -> 2026-01-31
+      fireEvent.click(within(group).getByRole("button", { name: "Jour" }));
+      await waitFor(() => {
+        expect(getLastSuiviDateRange(suiviUrls)).toEqual({
+          start: "2026-01-31",
+          end: "2026-01-31",
+        });
+      });
+      fireEvent.click(nextBtn);
+      await waitFor(() => {
+        expect(getLastSuiviDateRange(suiviUrls)).toEqual({
+          start: "2026-02-01",
+          end: "2026-02-01",
+        });
+      });
+      fireEvent.click(prevBtn);
+      await waitFor(() => {
+        expect(getLastSuiviDateRange(suiviUrls)).toEqual({
+          start: "2026-01-31",
+          end: "2026-01-31",
+        });
+      });
+
+      // Semaine : 2026-01-26..2026-02-01 -> 2026-02-02..2026-02-08
+      fireEvent.click(within(group).getByRole("button", { name: "Semaine" }));
+      await waitFor(() => {
+        expect(getLastSuiviDateRange(suiviUrls)).toEqual({
+          start: "2026-01-26",
+          end: "2026-02-01",
+        });
+      });
+      fireEvent.click(nextBtn);
+      await waitFor(() => {
+        expect(getLastSuiviDateRange(suiviUrls)).toEqual({
+          start: "2026-02-02",
+          end: "2026-02-08",
+        });
+      });
+
+      // Trimestre (ancré sur 2026-02-02 -> T1 2026) -> T4 2025 -> T1 2026
+      fireEvent.click(within(group).getByRole("button", { name: "Trimestre" }));
+      await waitFor(() => {
+        expect(getLastSuiviDateRange(suiviUrls)).toEqual({
+          start: "2026-01-01",
+          end: "2026-03-31",
+        });
+      });
+      fireEvent.click(prevBtn);
+      await waitFor(() => {
+        expect(getLastSuiviDateRange(suiviUrls)).toEqual({
+          start: "2025-10-01",
+          end: "2025-12-31",
+        });
+      });
+      fireEvent.click(nextBtn);
+      await waitFor(() => {
+        expect(getLastSuiviDateRange(suiviUrls)).toEqual({
+          start: "2026-01-01",
+          end: "2026-03-31",
+        });
+      });
+
+      // Année : 2026 -> 2027 -> 2026
+      fireEvent.click(within(group).getByRole("button", { name: "Année" }));
+      await waitFor(() => {
+        expect(getLastSuiviDateRange(suiviUrls)).toEqual({
+          start: "2026-01-01",
+          end: "2026-12-31",
+        });
+      });
+      fireEvent.click(nextBtn);
+      await waitFor(() => {
+        expect(getLastSuiviDateRange(suiviUrls)).toEqual({
+          start: "2027-01-01",
+          end: "2027-12-31",
+        });
+      });
+      fireEvent.click(prevBtn);
+      await waitFor(() => {
+        expect(getLastSuiviDateRange(suiviUrls)).toEqual({
+          start: "2026-01-01",
+          end: "2026-12-31",
+        });
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("bascule en mode Personnalisée sur saisie manuelle, décale la fenêtre exacte et désactive les flèches si invalide", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 2, 18, 12, 0, 0));
+
+    try {
+      const { suiviUrls } = setupFetchMock();
+      renderRoute("/suivi");
+
+      await screen.findByText("Dupont Jean");
+      const startInput = screen.getByLabelText("Du");
+      const endInput = screen.getByLabelText("Au");
+      const prevBtn = screen.getByRole("button", { name: "Période précédente" });
+      const nextBtn = screen.getByRole("button", { name: "Période suivante" });
+      const group = screen.getByRole("group", { name: "Granularité de période" });
+
+      expect(screen.queryByText("Personnalisée")).not.toBeInTheDocument();
+
+      fireEvent.change(startInput, { target: { value: "2026-03-10" } });
+      fireEvent.change(endInput, { target: { value: "2026-03-14" } });
+
+      expect(screen.getByText("Personnalisée")).toBeInTheDocument();
+      for (const btn of within(group).getAllByRole("button")) {
+        expect(btn).toHaveAttribute("aria-pressed", "false");
+      }
+      expect(prevBtn).toBeEnabled();
+      expect(nextBtn).toBeEnabled();
+
+      // Fenêtre de 5 jours inclusifs : 10..14 -> 15..19 -> 10..14
+      fireEvent.click(nextBtn);
+      await waitFor(() => {
+        expect(getLastSuiviDateRange(suiviUrls)).toEqual({
+          start: "2026-03-15",
+          end: "2026-03-19",
+        });
+      });
+
+      fireEvent.click(prevBtn);
+      await waitFor(() => {
+        expect(getLastSuiviDateRange(suiviUrls)).toEqual({
+          start: "2026-03-10",
+          end: "2026-03-14",
+        });
+      });
+
+      // Plage inversée : flèches désactivées
+      fireEvent.change(startInput, { target: { value: "2026-03-20" } });
+      fireEvent.change(endInput, { target: { value: "2026-03-10" } });
+      expect(prevBtn).toBeDisabled();
+      expect(nextBtn).toBeDisabled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

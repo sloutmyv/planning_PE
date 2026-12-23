@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import {
   ArrowLeft,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Clock,
   FileDown,
@@ -22,6 +23,21 @@ import {
 } from "../lib/suiviApi";
 
 type SuiviTab = "agents" | "equipes" | "types";
+type SuiviPeriodPreset = "day" | "week" | "month" | "quarter" | "year" | "custom";
+
+const PERIOD_PRESETS: ReadonlyArray<{
+  id: Exclude<SuiviPeriodPreset, "custom">;
+  label: string;
+}> = [
+  { id: "day", label: "Jour" },
+  { id: "week", label: "Semaine" },
+  { id: "month", label: "Mois" },
+  { id: "quarter", label: "Trimestre" },
+  { id: "year", label: "Année" },
+];
+
+const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const MS_PER_DAY = 86_400_000;
 
 const ROLE_LABELS: Record<UserRole, string> = {
   admin: "Admin",
@@ -41,6 +57,23 @@ function formatHeures(value: number): string {
   return `${HOUR_FORMATTER.format(normalized)} h`;
 }
 
+function parseIsoDateLocal(iso: string): Date | null {
+  const match = ISO_DATE_RE.exec(iso);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(year, month - 1, day);
+  if (
+    date.getFullYear() !== year ||
+    date.getMonth() !== month - 1 ||
+    date.getDate() !== day
+  ) {
+    return null;
+  }
+  return date;
+}
+
 function formatDateIsoLocal(date: Date): string {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, "0");
@@ -48,23 +81,103 @@ function formatDateIsoLocal(date: Date): string {
   return `${year}-${month}-${day}`;
 }
 
-function getCurrentMonthRange(now = new Date()): { start: string; end: string } {
-  const start = new Date(now.getFullYear(), now.getMonth(), 1);
-  const end = new Date(now.getFullYear(), now.getMonth() + 1, 0);
-  return { start: formatDateIsoLocal(start), end: formatDateIsoLocal(end) };
+function getRangeForPreset(
+  preset: Exclude<SuiviPeriodPreset, "custom">,
+  anchor: Date,
+): { start: string; end: string } {
+  const y = anchor.getFullYear();
+  const m = anchor.getMonth();
+  const d = anchor.getDate();
+
+  switch (preset) {
+    case "day": {
+      const day = formatDateIsoLocal(new Date(y, m, d));
+      return { start: day, end: day };
+    }
+    case "week": {
+      const offset = (anchor.getDay() + 6) % 7;
+      const start = new Date(y, m, d - offset);
+      const end = new Date(y, m, d - offset + 6);
+      return { start: formatDateIsoLocal(start), end: formatDateIsoLocal(end) };
+    }
+    case "month": {
+      const start = new Date(y, m, 1);
+      const end = new Date(y, m + 1, 0);
+      return { start: formatDateIsoLocal(start), end: formatDateIsoLocal(end) };
+    }
+    case "quarter": {
+      const qStart = Math.floor(m / 3) * 3;
+      const start = new Date(y, qStart, 1);
+      const end = new Date(y, qStart + 3, 0);
+      return { start: formatDateIsoLocal(start), end: formatDateIsoLocal(end) };
+    }
+    case "year": {
+      const start = new Date(y, 0, 1);
+      const end = new Date(y, 11, 31);
+      return { start: formatDateIsoLocal(start), end: formatDateIsoLocal(end) };
+    }
+  }
 }
 
-function getPreviousMonthRange(now = new Date()): { start: string; end: string } {
-  const start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-  const end = new Date(now.getFullYear(), now.getMonth(), 0);
-  return { start: formatDateIsoLocal(start), end: formatDateIsoLocal(end) };
-}
+function shiftRange(
+  preset: SuiviPeriodPreset,
+  startIso: string,
+  endIso: string,
+  direction: -1 | 1,
+): { start: string; end: string } | null {
+  const start = parseIsoDateLocal(startIso);
+  if (!start) return null;
 
-function getCurrentQuarterRange(now = new Date()): { start: string; end: string } {
-  const quarterStartMonth = Math.floor(now.getMonth() / 3) * 3;
-  const start = new Date(now.getFullYear(), quarterStartMonth, 1);
-  const end = new Date(now.getFullYear(), quarterStartMonth + 3, 0);
-  return { start: formatDateIsoLocal(start), end: formatDateIsoLocal(end) };
+  const y = start.getFullYear();
+  const m = start.getMonth();
+  const d = start.getDate();
+
+  switch (preset) {
+    case "day": {
+      const shifted = formatDateIsoLocal(new Date(y, m, d + direction));
+      return { start: shifted, end: shifted };
+    }
+    case "week": {
+      const offset = (start.getDay() + 6) % 7;
+      const monday = new Date(y, m, d - offset + direction * 7);
+      const sunday = new Date(
+        monday.getFullYear(),
+        monday.getMonth(),
+        monday.getDate() + 6,
+      );
+      return { start: formatDateIsoLocal(monday), end: formatDateIsoLocal(sunday) };
+    }
+    case "month": {
+      const nextStart = new Date(y, m + direction, 1);
+      const nextEnd = new Date(y, m + direction + 1, 0);
+      return { start: formatDateIsoLocal(nextStart), end: formatDateIsoLocal(nextEnd) };
+    }
+    case "quarter": {
+      const qStart = Math.floor(m / 3) * 3;
+      const nextStart = new Date(y, qStart + direction * 3, 1);
+      const nextEnd = new Date(y, qStart + direction * 3 + 3, 0);
+      return { start: formatDateIsoLocal(nextStart), end: formatDateIsoLocal(nextEnd) };
+    }
+    case "year": {
+      const nextStart = new Date(y + direction, 0, 1);
+      const nextEnd = new Date(y + direction, 11, 31);
+      return { start: formatDateIsoLocal(nextStart), end: formatDateIsoLocal(nextEnd) };
+    }
+    case "custom": {
+      const end = parseIsoDateLocal(endIso);
+      if (!end || startIso > endIso) return null;
+      const startUtcNoon = Date.UTC(y, m, d, 12);
+      const endUtcNoon = Date.UTC(end.getFullYear(), end.getMonth(), end.getDate(), 12);
+      const spanDays = Math.round((endUtcNoon - startUtcNoon) / MS_PER_DAY) + 1;
+      const nextStart = new Date(y, m, d + direction * spanDays);
+      const nextEnd = new Date(
+        end.getFullYear(),
+        end.getMonth(),
+        end.getDate() + direction * spanDays,
+      );
+      return { start: formatDateIsoLocal(nextStart), end: formatDateIsoLocal(nextEnd) };
+    }
+  }
 }
 
 function parseOptionalPositiveInt(value: string): number | undefined {
@@ -77,8 +190,13 @@ export default function SuiviHeuresPage() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
 
-  const defaultRange = useMemo(() => getCurrentMonthRange(), []);
+  const defaultRange = useMemo(() => {
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    return getRangeForPreset("month", today);
+  }, []);
 
+  const [periodPreset, setPeriodPreset] = useState<SuiviPeriodPreset>("month");
   const [startDate, setStartDate] = useState(defaultRange.start);
   const [endDate, setEndDate] = useState(defaultRange.end);
   const [serviceId, setServiceId] = useState<string>("");
@@ -262,6 +380,27 @@ export default function SuiviHeuresPage() {
     setEndDate(range.end);
   };
 
+  const isRangeInvalid = !startDate || !endDate || endDate < startDate;
+
+  const handleSelectPreset = (preset: Exclude<SuiviPeriodPreset, "custom">) => {
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const todayIso = formatDateIsoLocal(today);
+    const baseDate =
+      startDate && endDate && startDate <= todayIso && todayIso <= endDate
+        ? today
+        : (parseIsoDateLocal(startDate) ?? today);
+    setPeriodPreset(preset);
+    applyRange(getRangeForPreset(preset, baseDate));
+  };
+
+  const handleShiftPeriod = (direction: -1 | 1) => {
+    if (isRangeInvalid) return;
+    const shifted = shiftRange(periodPreset, startDate, endDate, direction);
+    if (!shifted) return;
+    applyRange(shifted);
+  };
+
   const toggleExpandAgent = (userId: number) => {
     setExpandedUserIds((prev) => {
       const next = new Set(prev);
@@ -365,6 +504,53 @@ export default function SuiviHeuresPage() {
           className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-3"
         >
           <div className="flex flex-wrap items-end gap-3">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                aria-label="Période précédente"
+                disabled={isRangeInvalid}
+                onClick={() => handleShiftPeriod(-1)}
+                className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+              </button>
+
+              <div
+                role="group"
+                aria-label="Granularité de période"
+                className="inline-flex overflow-hidden rounded-md border border-slate-300 divide-x divide-slate-300"
+              >
+                {PERIOD_PRESETS.map((preset) => {
+                  const isActive = periodPreset === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      aria-pressed={isActive}
+                      onClick={() => handleSelectPreset(preset.id)}
+                      className={`h-9 px-3 text-xs font-medium transition-colors focus:relative focus:z-10 focus:outline-none focus:ring-2 focus:ring-blue-500 ${
+                        isActive
+                          ? "bg-slate-900 text-white"
+                          : "bg-white text-slate-700 hover:bg-slate-50"
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                aria-label="Période suivante"
+                disabled={isRangeInvalid}
+                onClick={() => handleShiftPeriod(1)}
+                className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <ChevronRight className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
             <div className="flex flex-col gap-1">
               <label htmlFor="suivi-start-date" className="text-xs font-medium text-slate-600">
                 Du
@@ -373,7 +559,10 @@ export default function SuiviHeuresPage() {
                 id="suivi-start-date"
                 type="date"
                 value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
+                onChange={(e) => {
+                  setPeriodPreset("custom");
+                  setStartDate(e.target.value);
+                }}
                 className="h-9 rounded-md border border-slate-300 bg-white px-2.5 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
               />
             </div>
@@ -386,34 +575,19 @@ export default function SuiviHeuresPage() {
                 id="suivi-end-date"
                 type="date"
                 value={endDate}
-                onChange={(e) => setEndDate(e.target.value)}
+                onChange={(e) => {
+                  setPeriodPreset("custom");
+                  setEndDate(e.target.value);
+                }}
                 className="h-9 rounded-md border border-slate-300 bg-white px-2.5 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
               />
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => applyRange(getCurrentMonthRange())}
-                className="h-9 rounded-md border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
-              >
-                Mois courant
-              </button>
-              <button
-                type="button"
-                onClick={() => applyRange(getPreviousMonthRange())}
-                className="h-9 rounded-md border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
-              >
-                Mois précédent
-              </button>
-              <button
-                type="button"
-                onClick={() => applyRange(getCurrentQuarterRange())}
-                className="h-9 rounded-md border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
-              >
-                Trimestre
-              </button>
-            </div>
+            {periodPreset === "custom" && (
+              <span className="inline-flex h-9 items-center rounded-md border border-slate-200 bg-slate-100 px-2.5 text-xs font-medium text-slate-600">
+                Personnalisée
+              </span>
+            )}
           </div>
 
           <div className="flex flex-wrap items-end gap-3">

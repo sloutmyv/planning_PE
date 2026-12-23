@@ -720,6 +720,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 - [x] Calcul exact des congés/repos sur mesure multi-jours (`st.est_heure_repos` et `plan_journalier_id IS NULL`) par intersection batch avec le plan de roulement attendu (`[start_date - 1j, end_date + 1j]`, hors pauses, jours OFF et jours fériés `EquipePosteJourFerie`, déduplication `creneaux` sur les quarts traversant `07:00`, fallback brut sans plan actif)
 - [x] PDF suivi simplifié (`backend/app/services/pdf_export.py`, 7 colonnes dont `Détail types` `CODE: X.XXh (N cr.)`)
 - [x] Histogramme SVG natif (`frontend/src/components/SuiviHistogram.tsx`) avec bascule **Heures / Créneaux**, barres groupées multi-agents + légende interactive, et retrait du bandeau des 4 KPI dans `SuiviHeuresPage.tsx`
+- [x] Sélecteur de période enrichi sur `/suivi` (`Jour` / `Semaine` / `Mois` / `Trimestre` / `Année` + flèches `Précédent` / `Suivant` + saisie manuelle `Du` / `Au` en mode `Personnalisée`, arithmétique locale sans bug UTC/DST ; **12 fichiers / 70 tests Vitest** passés en `5.50s`)
 
 **Validation (2026-12-23)** :
 - Revue de code Bloc 5.4 (`Gemini Helium Low`) : OK, 0 bloquant (2 remarques mineures non bloquantes)
