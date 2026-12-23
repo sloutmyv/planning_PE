@@ -59,7 +59,7 @@
 - Créneau sur mesure multi-jours (`custom_group_id`) : affiché en **rectangle unique fusionné** sur toute la période
 - Heures supplémentaires (`HS`) : affichage additif sur la demi-journée sans rogner les créneaux non-`HS` (ex. `JTC` 10h + `HS` 2h = 12h)
 - Positionnement et largeur proportionnels aux horaires réels dans chaque case de 12h ; masquage automatique du code si la barre est trop étroite (code lisible au survol)
-- Infobulle nettoyée (sans le statut interne type « planifié ») affichant le **temps de travail effectif** (hors `est_heure_repos`, avec la pause éventuelle)
+- Infobulle instantanée (sans le statut interne type « planifié ») au survol de toute case (`J` ou `N`, pleine, vide ou fusionnée), affichant le détail des créneaux (hors `est_heure_repos`, avec pause éventuelle) et le **temps de travail effectif sur 24h (`J 07-19` + `N 19-07`)**
 - Indicateur transport *(Phase 6)* : icône si transport planifié
 
 **Indicateurs déviation (`DeviationIndicator`)**

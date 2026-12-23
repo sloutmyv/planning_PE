@@ -2,8 +2,9 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { AssignmentStatut, PlanningCellAssignment } from "../../lib/planningApi";
 import {
   canCodeFitInWidth,
-  computeHalfDayGeometry,
+  computeAssignmentEffectiveDetails,
   formatDurationHours,
+  formatEffectiveMinutesSummary,
 } from "./slotGeometry";
 
 const FALLBACK_COLOR = "#64748b";
@@ -60,6 +61,7 @@ export interface ShiftBadgeProps {
   overrideTooltip?: string;
   showYellowDot?: boolean;
   effectivePx?: number;
+  disableNativeTitle?: boolean;
 }
 
 export default function ShiftBadge({
@@ -71,6 +73,7 @@ export default function ShiftBadge({
   overrideTooltip,
   showYellowDot,
   effectivePx,
+  disableNativeTitle = false,
 }: ShiftBadgeProps) {
   const badgeRef = useRef<HTMLSpanElement | null>(null);
   const [measuredWidthPx, setMeasuredWidthPx] = useState<number | null>(null);
@@ -108,38 +111,25 @@ export default function ShiftBadge({
       : {}),
   };
 
-  let tooltip: string;
-  if (overrideTooltip !== undefined) {
-    tooltip = overrideTooltip;
-  } else {
-    const timeRange =
-      assignment.heure_debut && assignment.heure_fin
-        ? ` (${assignment.heure_debut.slice(0, 5)}–${assignment.heure_fin.slice(0, 5)})`
-        : "";
-    if (assignment.est_heure_repos) {
-      tooltip = `${assignment.type_horaire_code} — ${assignment.type_horaire_nom}${timeRange} · Repos · Travail effectif : 0h`;
+  let tooltip: string | undefined;
+  if (!disableNativeTitle) {
+    if (overrideTooltip !== undefined) {
+      tooltip = overrideTooltip;
     } else {
-      const workMin =
-        assignment.duree_travail_minutes ??
-        computeHalfDayGeometry(
-          assignment.demi_journee,
-          assignment.heure_debut,
-          assignment.heure_fin,
-        ).durationMinutes;
-      const pauseMin = assignment.duree_pause_minutes ?? 0;
-      const durationPart =
-        pauseMin > 0
-          ? ` · Travail effectif : ${formatDurationHours(workMin)} (pause ${formatDurationHours(pauseMin)})`
-          : ` · Travail effectif : ${formatDurationHours(workMin)}`;
-      tooltip = `${assignment.type_horaire_code} — ${assignment.type_horaire_nom}${timeRange}${durationPart}`;
-    }
+      const details = computeAssignmentEffectiveDetails(assignment);
+      if (details.isRest) {
+        tooltip = `${assignment.type_horaire_code} — ${assignment.type_horaire_nom}${details.timeRange} · Repos · Travail effectif : 0h`;
+      } else {
+        const durationPart =
+          details.pauseMinutes > 0
+            ? ` · Travail effectif : ${formatDurationHours(details.effectiveMinutes)} (pause ${formatDurationHours(details.pauseMinutes)})`
+            : ` · Travail effectif : ${formatDurationHours(details.effectiveMinutes)}`;
+        tooltip = `${assignment.type_horaire_code} — ${assignment.type_horaire_nom}${details.timeRange}${durationPart}`;
+      }
 
-    if (cellEffectiveMinutes !== undefined) {
-      const hsPart =
-        cellOvertimeMinutes && cellOvertimeMinutes > 0
-          ? ` (dont ${formatDurationHours(cellOvertimeMinutes)} HS)`
-          : "";
-      tooltip += ` | Travail effectif ${assignment.demi_journee} : ${formatDurationHours(cellEffectiveMinutes)}${hsPart}`;
+      if (cellEffectiveMinutes !== undefined) {
+        tooltip += ` | Travail effectif ${assignment.demi_journee} : ${formatEffectiveMinutesSummary(cellEffectiveMinutes, cellOvertimeMinutes ?? 0)}`;
+      }
     }
   }
 
@@ -158,7 +148,7 @@ export default function ShiftBadge({
   return (
     <span
       ref={badgeRef}
-      title={tooltip}
+      title={disableNativeTitle ? undefined : tooltip}
       data-label-hidden={showLabel ? undefined : "true"}
       style={style}
       className={[
@@ -172,7 +162,7 @@ export default function ShiftBadge({
       {showLabel && <span className="truncate">{assignment.type_horaire_code}</span>}
       {shouldShowYellowDot && (
         <span
-          title="Créneau sur mesure"
+          title={disableNativeTitle ? undefined : "Créneau sur mesure"}
           aria-label="Créneau sur mesure"
           className="absolute -top-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-amber-400 ring-1 ring-white"
         />

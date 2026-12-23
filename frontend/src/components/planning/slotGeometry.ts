@@ -15,6 +15,14 @@ export interface CellEffectiveWorkSummary {
   overtimeMinutes: number;
 }
 
+export interface AssignmentEffectiveDetails {
+  effectiveMinutes: number;
+  pauseMinutes: number;
+  isRest: boolean;
+  isCustom: boolean;
+  timeRange: string;
+}
+
 export interface AssignmentDateTimeRange {
   dateDebut: string;
   heureDebut: string;
@@ -102,6 +110,55 @@ export function computeHalfDayGeometry(
   };
 }
 
+export function computeAssignmentEffectiveDetails(
+  assignment: PlanningCellAssignment,
+): AssignmentEffectiveDetails {
+  const isRest = Boolean(assignment.est_heure_repos);
+  const isCustom = Boolean(assignment.is_manual && !assignment.plan_journalier_id);
+  const timeRange =
+    assignment.heure_debut && assignment.heure_fin
+      ? ` (${assignment.heure_debut.slice(0, 5)}–${assignment.heure_fin.slice(0, 5)})`
+      : "";
+
+  if (isRest) {
+    return {
+      effectiveMinutes: 0,
+      pauseMinutes: 0,
+      isRest: true,
+      isCustom,
+      timeRange,
+    };
+  }
+
+  const effectiveMinutes =
+    assignment.duree_travail_minutes ??
+    computeHalfDayGeometry(
+      assignment.demi_journee,
+      assignment.heure_debut,
+      assignment.heure_fin,
+    ).durationMinutes;
+  const pauseMinutes = assignment.duree_pause_minutes ?? 0;
+
+  return {
+    effectiveMinutes,
+    pauseMinutes,
+    isRest: false,
+    isCustom,
+    timeRange,
+  };
+}
+
+export function formatEffectiveMinutesSummary(
+  totalEffectiveMinutes: number,
+  overtimeMinutes: number,
+): string {
+  const base = formatDurationHours(totalEffectiveMinutes);
+  if (overtimeMinutes > 0) {
+    return `${base} (dont ${formatDurationHours(overtimeMinutes)} HS)`;
+  }
+  return base;
+}
+
 export function computeCellEffectiveWorkSummary(
   assignments: PlanningCellAssignment[],
 ): CellEffectiveWorkSummary {
@@ -109,18 +166,10 @@ export function computeCellEffectiveWorkSummary(
   let overtimeMinutes = 0;
 
   for (const assignment of assignments) {
-    const minutes = assignment.est_heure_repos
-      ? 0
-      : (assignment.duree_travail_minutes ??
-        computeHalfDayGeometry(
-          assignment.demi_journee,
-          assignment.heure_debut,
-          assignment.heure_fin,
-        ).durationMinutes);
-
-    totalEffectiveMinutes += minutes;
+    const { effectiveMinutes } = computeAssignmentEffectiveDetails(assignment);
+    totalEffectiveMinutes += effectiveMinutes;
     if (assignment.type_horaire_code.toUpperCase() === "HS") {
-      overtimeMinutes += minutes;
+      overtimeMinutes += effectiveMinutes;
     }
   }
 

@@ -634,21 +634,35 @@ describe("Planning PE — Grille planning basique", () => {
     expect(parseFloat(nuitShortButton.style.width)).toBeCloseTo((120 / 720) * 100, 3);
 
     // Code masqué automatiquement sur le créneau très court (NUIT = 4*6+4 = 28px > 7px)
-    const nuitBadge = nuitShortButton.querySelector("span[title]");
+    const nuitBadge = nuitShortButton.querySelector("span[data-label-hidden]");
     expect(nuitBadge).toHaveAttribute("data-label-hidden", "true");
     expect(nuitBadge?.textContent).toBe("");
-    expect(nuitBadge).toHaveAttribute(
-      "title",
-      "NUIT — Nuit Courte (19:00–21:00) · Travail effectif : 2h",
-    );
+    expect(nuitBadge).not.toHaveAttribute("title");
 
-    // Tooltip avec pause et sans statut "planifié"
-    const jtBadge = jtButton.querySelector("span[title]");
-    expect(jtBadge).toHaveAttribute(
-      "title",
-      "JT — Jour Terrain (07:00–12:00) · Travail effectif : 4h30 (pause 0h30) | Travail effectif 07-19 : 11h30",
-    );
-    expect(jtBadge?.getAttribute("title")).not.toMatch(/planifi/i);
+    // Survol case NUIT -> détail créneau + sous-total 19-07 + cumul 24h (11h30 + 2h = 13h30)
+    const nuitCell = nuitShortButton.closest("td");
+    expect(nuitCell).not.toBeNull();
+    expect(nuitCell).not.toHaveAttribute("title");
+    fireEvent.mouseEnter(nuitCell!);
+    const nuitTooltip = screen.getByRole("tooltip");
+    expect(nuitTooltip.textContent).toContain("NUIT — Nuit Courte (19:00–21:00)");
+    expect(nuitTooltip.textContent).toContain("2h");
+    expect(nuitTooltip.textContent).toContain("Demi-journée 19-07 : 2h");
+    expect(nuitTooltip.textContent).toContain("Travail effectif 24h : 13h30");
+    expect(nuitTooltip.textContent).not.toMatch(/planifi/i);
+
+    // Survol case JT -> détail pause + sous-total 07-19 + cumul 24h (13h30)
+    const jtCell = jtButton.closest("td");
+    expect(jtCell).not.toBeNull();
+    fireEvent.mouseEnter(jtCell!);
+    const jtTooltip = screen.getByRole("tooltip");
+    expect(jtTooltip.textContent).toContain("JT — Jour Terrain (07:00–12:00)");
+    expect(jtTooltip.textContent).toContain("4h30 (pause 0h30)");
+    expect(jtTooltip.textContent).toContain("Demi-journée 07-19 : 11h30");
+    expect(jtTooltip.textContent).toContain("Travail effectif 24h : 13h30");
+    expect(jtTooltip.textContent).not.toMatch(/planifi/i);
+    fireEvent.mouseLeave(jtCell!);
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
 
     // Aucun DeviationIndicator rendu
     expect(
@@ -1140,17 +1154,36 @@ describe("Planning PE — Grille planning basique", () => {
       name: "Jean Dupont - 01/12/2026 - 07-19 - JTC",
     });
     const jtcCell = jtcButton.closest("td");
-    expect(jtcCell).toHaveAttribute(
-      "title",
-      "Travail effectif 07-19 : 12h (dont 2h HS)",
-    );
+    expect(jtcCell).not.toBeNull();
+    expect(jtcCell).not.toHaveAttribute("title");
+    fireEvent.mouseEnter(jtcCell!);
+    const jtcTooltip = screen.getByRole("tooltip");
+    expect(jtcTooltip.textContent).toContain("Demi-journée 07-19 : 12h (dont 2h HS)");
+    expect(jtcTooltip.textContent).toContain("Travail effectif 24h : 12h (dont 2h HS)");
+
+    // Survol de la case vide 19-07 du 01/12/2026 -> affiche quand même le total 24h
+    const emptyNightBtn = screen.getByRole("button", {
+      name: "Jean Dupont - 01/12/2026 - 19-07 - Vide",
+    });
+    const emptyNightCell = emptyNightBtn.closest("td");
+    expect(emptyNightCell).not.toBeNull();
+    fireEvent.mouseEnter(emptyNightCell!);
+    const emptyTooltip = screen.getByRole("tooltip");
+    expect(emptyTooltip.textContent).toContain("Aucun créneau sur cette demi-journée");
+    expect(emptyTooltip.textContent).toContain("Travail effectif 24h : 12h (dont 2h HS)");
 
     const cpButton = screen.getByRole("button", {
       name: "Jean Dupont - 02/12/2026 - 07-19 - CP",
     });
-    const cpBadge = cpButton.querySelector("span[title]");
-    expect(cpBadge?.getAttribute("title")).toContain("Repos · Travail effectif : 0h");
-    expect(cpButton.closest("td")).toHaveAttribute("title", "Travail effectif 07-19 : 0h");
+    const cpCell = cpButton.closest("td");
+    expect(cpCell).not.toBeNull();
+    fireEvent.mouseEnter(cpCell!);
+    const cpTooltip = screen.getByRole("tooltip");
+    expect(cpTooltip.textContent).toContain("Repos (0h)");
+    expect(cpTooltip.textContent).toContain("Travail effectif 24h : 0h");
+
+    fireEvent.mouseLeave(cpCell!);
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
   });
 
   it("fusionne un créneau sur mesure multi-jours (custom_group_id) en un seul <td colSpan> et affiche 2 lignes Poste Vacant distinctes", async () => {
@@ -1251,5 +1284,13 @@ describe("Planning PE — Grille planning basique", () => {
     const mergedTd = document.querySelector('td[data-merged-span="2"]');
     expect(mergedTd).not.toBeNull();
     expect(mergedTd).toHaveAttribute("colspan", "2");
+    expect(mergedTd).not.toHaveAttribute("title");
+
+    fireEvent.mouseEnter(mergedTd!);
+    const mergedTooltip = screen.getByRole("tooltip");
+    expect(mergedTooltip.textContent).toContain("Travail effectif période : 22h (pause 2h)");
+    expect(mergedTooltip.textContent).toContain("Travail effectif 24h : 22h");
+    fireEvent.mouseLeave(mergedTd!);
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
   });
 });
