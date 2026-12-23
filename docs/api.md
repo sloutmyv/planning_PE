@@ -202,22 +202,25 @@ Liste paginée des créneaux de planning (`Assignment`), filtrée selon les droi
 
 ### POST /planning/generate
 
-Générer (ou simuler avec `dry_run: true`) les créneaux de planning `Assignment` d'une équipe à partir des affectations périodiques et des plans de roulement.
+Générer (ou simuler avec `dry_run: true`) les créneaux de planning `Assignment` d'une ou plusieurs équipes à partir des affectations périodiques et des plans de roulement. L'opération est **atomique** sur l'ensemble du lot demandé.
 
-**Droits** : contrôle d'écriture équipe/service (`admin` : tout, `cadre` : son service, `manager` : son équipe, `agent` : `403 PLANNING_WRITE_DENIED`).
+**Droits** : contrôle d'écriture équipe/service sur chaque équipe ciblée (`admin` : tout, `cadre` : son service, `manager` : son équipe, `agent` : `403 PLANNING_WRITE_DENIED`).
 
 **Request**
 | Champ | Type | Défaut | Description |
 |-------|------|--------|-------------|
-| equipe_id | int | requis | Équipe cible |
+| equipe_ids | list[int] | requis* | Liste non vide d'identifiants d'équipes (dédupliquée, traitement atomique) |
+| equipe_id | int | requis* | Équipe cible unique (conservé pour rétrocompatibilité si `equipe_ids` n'est pas fourni) |
 | date_debut | date | requis | Début de la période |
 | date_fin | date | requis | Fin de la période (`>= date_debut`, max **730 jours**) |
 | jours_feries_mode | `"poste" \| "tous" \| "aucun"` | `"poste"` | Mode d'application des jours fériés |
 | dry_run | bool | `false` | Simulation sans écriture en base |
 
+\* Au moins `equipe_ids` (non vide) ou `equipe_id` doit être fourni.
+
 ```json
 {
-  "equipe_id": 5,
+  "equipe_ids": [5, 6],
   "date_debut": "2026-01-01",
   "date_fin": "2026-12-31",
   "jours_feries_mode": "poste",
@@ -226,38 +229,65 @@ Générer (ou simuler avec `dry_run: true`) les créneaux de planning `Assignmen
 ```
 
 **Response 200**
+- `equipe_id` (`int | null`) : `equipe_ids[0]` si une seule équipe est ciblée, `null` si plusieurs équipes sont ciblées.
+- `equipe_ids` (`list[int]`) : liste dédupliquée des équipes traitées.
+- `per_team` (`list[TeamGenerateSummaryOut]`) : bilan détaillé par équipe (`equipe_id`, `equipe_nom`, `generated`, `holidays_applied`, `skipped_existing`, `conflicts`).
+- `conflicts` (`list[PlanningConflictOut]`) : conflits éventuels ; chaque entrée inclut un champ `equipe_id` optionnel identifiant l'équipe concernée.
+
 ```json
 {
-  "equipe_id": 5,
+  "equipe_id": null,
+  "equipe_ids": [5, 6],
   "date_debut": "2026-01-01",
   "date_fin": "2026-12-31",
   "dry_run": false,
-  "generated": 3650,
-  "holidays_applied": 12,
+  "generated": 7300,
+  "holidays_applied": 24,
   "skipped_existing": 0,
+  "per_team": [
+    {
+      "equipe_id": 5,
+      "equipe_nom": "Équipe A",
+      "generated": 3650,
+      "holidays_applied": 12,
+      "skipped_existing": 0,
+      "conflicts": []
+    },
+    {
+      "equipe_id": 6,
+      "equipe_nom": "Équipe B",
+      "generated": 3650,
+      "holidays_applied": 12,
+      "skipped_existing": 0,
+      "conflicts": []
+    }
+  ],
   "conflicts": []
 }
 ```
 
 ### POST /planning/regenerate
 
-Régénérer (ou prévisualiser avec `dry_run: true`) le planning d'une équipe à partir de `date_debut`.
+Régénérer (ou prévisualiser avec `dry_run: true`) le planning d'une ou plusieurs équipes à partir de `date_debut`. L'opération est **atomique** sur l'ensemble du lot demandé.
 
-**Droits** : contrôle d'écriture équipe/service, identique à `POST /planning/generate`.
+**Droits** : contrôle d'écriture équipe/service sur chaque équipe ciblée, identique à `POST /planning/generate`.
 
 **Request**
 | Champ | Type | Défaut | Description |
 |-------|------|--------|-------------|
-| equipe_id | int | requis | Équipe cible |
+| equipe_ids | list[int] | requis* | Liste non vide d'identifiants d'équipes (dédupliquée, traitement atomique) |
+| equipe_id | int | requis* | Équipe cible unique (conservé pour rétrocompatibilité si `equipe_ids` n'est pas fourni) |
 | date_debut | date | requis | Date de début de régénération (le passé strict `< date_debut` n'est jamais lu pour modification ni supprimé) |
-| date_fin | date \| null | optionnel | Par défaut `max(max_existing_assignment_date_for_team_ge_start, dernier_jour_du_mois(date_debut))` (max **730 jours**) |
+| date_fin | date \| null | optionnel | Par défaut `max(max_existing_assignment_date_for_teams_ge_start, dernier_jour_du_mois(date_debut))` (max **730 jours**) |
 | conserver_modifications | bool | `true` | Préserve les créneaux `is_manual = true` |
 | jours_feries_mode | `"poste" \| "tous" \| "aucun"` | `"poste"` | Mode d'application des jours fériés |
 | dry_run | bool | `false` | Aperçu d'impact sans écriture en base |
 
+\* Au moins `equipe_ids` (non vide) ou `equipe_id` doit être fourni.
+
 ```json
 {
-  "equipe_id": 5,
+  "equipe_ids": [5, 6],
   "date_debut": "2026-12-21",
   "date_fin": null,
   "conserver_modifications": true,
@@ -269,12 +299,22 @@ Régénérer (ou prévisualiser avec `dry_run: true`) le planning d'une équipe 
 **Règles métier** :
 - **Invariant du passé** : aucune ligne `Assignment.date < date_debut` n'est lue pour modification ni supprimée.
 - **Préservation manuelle** : si `conserver_modifications = true`, les créneaux avec `is_manual = true` sont conservés (`preserved`).
-- **Conflits inter-équipes** : si un créneau `(user_id, date, demi_journee)` appartient déjà à une autre équipe, le conflit est signalé par le code `OTHER_TEAM_ASSIGNMENT` dans `conflicts` (aucune erreur 500 `UniqueViolation`).
+- **Conflits inter-équipes** : si un créneau `(user_id, date, demi_journee)` appartient déjà à une autre équipe (hors lot en cours de régénération), le conflit est signalé par le code `OTHER_TEAM_ASSIGNMENT` dans `conflicts` (aucune erreur 500 `UniqueViolation`).
+- **Réconciliation en 2 passes (multi-équipes)** :
+  - *Passe 1 (libération / suppression)* : les créneaux obsolètes à supprimer sur l'ensemble des équipes du lot sont identifiés et libérés avant toute écriture de création ou de réaffectation.
+  - *Passe 2 (création / mise à jour)* : les créneaux cibles sont créés ou mis à jour sur l'ensemble des équipes du lot.
+  - Ce traitement rend le résultat **indépendant de l'ordre des équipes** dans `equipe_ids` : en cas de mutation d'un agent entre deux équipes incluses dans le même lot, aucun faux conflit `OTHER_TEAM_ASSIGNMENT` n'est déclenché.
 
 **Response 200**
+- `equipe_id` (`int | null`) : `equipe_ids[0]` si une seule équipe est ciblée, `null` si plusieurs équipes sont ciblées.
+- `equipe_ids` (`list[int]`) : liste dédupliquée des équipes traitées.
+- `per_team` (`list[TeamRegenerateSummaryOut]`) : bilan détaillé par équipe (`equipe_id`, `equipe_nom`, `to_create`, `to_update`, `to_delete`, `preserved`, `holidays_applied`, `regenerated`, `conflicts`).
+- `conflicts` (`list[PlanningConflictOut]`) : conflits éventuels ; chaque entrée inclut un champ `equipe_id` optionnel identifiant l'équipe concernée.
+
 ```json
 {
-  "equipe_id": 5,
+  "equipe_id": null,
+  "equipe_ids": [5, 6],
   "date_debut": "2026-12-21",
   "date_fin": "2026-12-31",
   "conserver_modifications": true,
@@ -286,6 +326,30 @@ Régénérer (ou prévisualiser avec `dry_run: true`) le planning d'une équipe 
   "preserved": 12,
   "holidays_applied": 2,
   "regenerated": 170,
+  "per_team": [
+    {
+      "equipe_id": 5,
+      "equipe_nom": "Équipe A",
+      "to_create": 20,
+      "to_update": 60,
+      "to_delete": 5,
+      "preserved": 6,
+      "holidays_applied": 1,
+      "regenerated": 85,
+      "conflicts": []
+    },
+    {
+      "equipe_id": 6,
+      "equipe_nom": "Équipe B",
+      "to_create": 20,
+      "to_update": 60,
+      "to_delete": 5,
+      "preserved": 6,
+      "holidays_applied": 1,
+      "regenerated": 85,
+      "conflicts": []
+    }
+  ],
   "conflicts": []
 }
 ```
@@ -752,4 +816,4 @@ Logs d'audit.
 
 ---
 
-*Dernière mise à jour : 2026-12-22*
+*Dernière mise à jour : 2026-12-23*

@@ -261,8 +261,8 @@ Le champ `type` (`journee` / `quart`) est supprimé : un plan de roulement est d
 1. Admin définit : types horaire, roulements journaliers, plans de roulement
 2. Admin affecte : agent → poste + équipe et plan roulement → poste + équipe (période) via `/admin/affectations` (onglets `Agents → Postes` et `Plans → Postes`) ou la modale Composition d'équipe
 3. Système génère les créneaux `Assignment` via `POST /api/v1/planning/generate` pour chaque agent selon son poste et son plan (onglet `Génération & Régénération` de `/admin/affectations`) :
-   - Paramètres : `equipe_id`, `date_debut`, `date_fin` (période max **730 jours**), `jours_feries_mode` ∈ `["poste", "tous", "aucun"]` (défaut `"poste"`), `dry_run` (simulation sans écriture en base).
-   - Retourne le bilan : `generated`, `holidays_applied`, `skipped_existing`, `conflicts`.
+   - Paramètres : `equipe_ids` (liste non vide, dédupliquée, exécution **atomique** sur l'ensemble des équipes du lot ; `equipe_id` conservé pour rétrocompatibilité), `date_debut`, `date_fin` (période max **730 jours**), `jours_feries_mode` ∈ `["poste", "tous", "aucun"]` (défaut `"poste"`), `dry_run` (simulation sans écriture en base).
+   - Retourne le bilan global (`generated`, `holidays_applied`, `skipped_existing`, `conflicts`) ainsi que le détail par équipe (`per_team`).
    - Consultation paginée des créneaux via `GET /api/v1/planning/assignments` (cloisonnée par service selon les droits de lecture).
 4. Décalage : date de début de période du plan roulement décale le cycle
 
@@ -275,12 +275,13 @@ Le champ `type` (`journee` / `quart`) est supprimé : un plan de roulement est d
 ### 4.3 Régénération à partir d'une date
 
 Endpoint `POST /api/v1/planning/regenerate` (contrôle d'écriture équipe/service identique à `generate`) et panneau « Régénération à partir d'une date » dans `/admin/affectations` (onglet `Génération & Régénération`) :
-- **Période** : `date_debut` obligatoire ; `date_fin` optionnelle (par défaut : `max(max_existing_assignment_date_for_team_ge_start, dernier_jour_du_mois(date_debut))`, max **730 jours**).
+- **Multi-équipes atomique** : `equipe_ids` accepte une ou plusieurs équipes (liste dédupliquée ; `equipe_id` conservé pour rétrocompatibilité) traitées de façon **atomique** dans une même transaction.
+- **Période** : `date_debut` obligatoire ; `date_fin` optionnelle (par défaut : `max(max_existing_assignment_date_for_teams_ge_start, dernier_jour_du_mois(date_debut))`, max **730 jours**).
 - **Invariant du passé** : aucune ligne `Assignment.date < date_debut` n'est lue pour modification ni supprimée.
 - **Modifications manuelles** : si `conserver_modifications = true` (défaut), les créneaux `is_manual = true` sont préservés intacts (`preserved`).
 - **Jours fériés** : `jours_feries_mode` (`"poste" | "tous" | "aucun"`, défaut `"poste"`).
-- **Conflits inter-équipes** : un créneau déjà détenu par une autre équipe sur `(user_id, date, demi_journee)` est signalé par le code `OTHER_TEAM_ASSIGNMENT` dans `conflicts` (aucune erreur 500 `UniqueViolation`).
-- **Aperçu avant application** : mode `dry_run = true` (« Aperçu de l'impact ») retournant `to_create`, `to_update`, `to_delete`, `preserved`, `holidays_applied`, `regenerated` et `conflicts`, puis application effective avec `dry_run = false` (« Appliquer la régénération »).
+- **Conflits inter-équipes et mutation dans le même lot** : un créneau déjà détenu par une autre équipe hors lot sur `(user_id, date, demi_journee)` est signalé par le code `OTHER_TEAM_ASSIGNMENT` dans `conflicts` (aucune erreur 500 `UniqueViolation`). En multi-équipes, la réconciliation en 2 passes (libération des créneaux obsolètes puis création/mise à jour) garantit un résultat **indépendant de l'ordre des équipes** en cas de mutation d'un agent entre deux équipes du lot (aucun faux conflit).
+- **Aperçu avant application** : mode `dry_run = true` (« Aperçu de l'impact ») retournant le bilan global (`to_create`, `to_update`, `to_delete`, `preserved`, `holidays_applied`, `regenerated`), le détail par équipe (`per_team`) et d'éventuels `conflicts`, puis application effective avec `dry_run = false` (« Appliquer la régénération »).
 
 ### 4.4 Jours fériés
 
@@ -667,4 +668,4 @@ Commandes CLI idempotentes pour l'initialisation des données :
 
 ---
 
-*Dernière mise à jour : 2026-12-22*
+*Dernière mise à jour : 2026-12-23*

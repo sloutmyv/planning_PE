@@ -284,23 +284,31 @@ Lorsqu'une suppression est bloquée par `409 CONFLICT_IN_USE` (`context.links`),
 ### 3.9 Affectations périodiques, génération & régénération (`/admin/affectations`)
 
 La page d'administration `/admin/affectations` regroupe **3 onglets** :
-1. **`Agents → Postes`** : CRUD complet des affectations périodiques agent→poste d'équipe (`/api/v1/admin/affectations/agent-poste`), filtres par service/département/équipe/poste/statut/recherche, séparation des périodes actives, à venir et passées.
-2. **`Plans → Postes`** : CRUD complet des affectations périodiques plan de roulement→poste d'équipe (`/api/v1/admin/affectations/plan-poste`), anti-chevauchement garanti (`409 CONFLICT_OVERLAP`).
+1. **`Agents → Postes`** *(libellé sans compteur numérique)* : CRUD complet des affectations périodiques agent→poste d'équipe (`/api/v1/admin/affectations/agent-poste`), filtres par service/département/équipe/poste/statut/recherche, séparation des périodes actives, à venir et passées.
+   - Modale de création : champ **`Service`** obligatoire en tête de formulaire pilotant le filtrage en cascade **`Service` → `Équipe` → `Poste`** ; les agents sont regroupés entre **agents du service sélectionné** et **autres services**.
+   - Modale d'édition : rappel explicite du **`Service`** concerné.
+2. **`Plans → Postes`** *(libellé sans compteur numérique)* : CRUD complet des affectations périodiques plan de roulement→poste d'équipe (`/api/v1/admin/affectations/plan-poste`), anti-chevauchement garanti (`409 CONFLICT_OVERLAP`).
+   - Modale de création : champ **`Service`** obligatoire en tête de formulaire pilotant le filtrage en cascade **`Service` → `Équipe` → `Poste`** et filtrant la liste des **plans de roulement** sur le service sélectionné.
+   - Modale d'édition : rappel explicite du **`Service`** concerné.
 3. **`Génération & Régénération`** :
-   - **Génération initiale** (`POST /api/v1/planning/generate`) : choix de l'équipe, période `date_debut` → `date_fin` (max 730 jours), mode jours fériés (`poste` / `tous` / `aucun`), simulation (`dry_run`) puis application.
+   - **Sélection multi-équipes** (partagée entre génération et régénération) avec **filtre rapide par service** et boutons **« Tout sélectionner » / « Tout désélectionner »**.
+   - **Génération initiale** (`POST /api/v1/planning/generate`) : période `date_debut` → `date_fin` (max 730 jours), mode jours fériés (`poste` / `tous` / `aucun`), simulation (`dry_run`) puis application ; affiche le **récapitulatif global** et le **détail par équipe (`per_team`)**.
    - **Panneau « Régénération à partir d'une date »** (`POST /api/v1/planning/regenerate`) en **2 étapes** :
-     1. **« Aperçu de l'impact »** (`dry_run: true`) : sélection de l'équipe, `date_debut`, `date_fin` (optionnelle), option « Conserver les modifications manuelles » (`conserver_modifications`, cochée par défaut) et mode jours fériés ; affiche le bilan (`to_create`, `to_update`, `to_delete`, `preserved`, `holidays_applied`, `regenerated`) et d'éventuels conflits (ex. `OTHER_TEAM_ASSIGNMENT`).
-     2. **« Appliquer la régénération »** (`dry_run: false`) : régénère effectivement à partir de `date_debut` sans toucher au passé (`< date_debut`) tout en préservant les créneaux manuels si l'option est active.
+     1. **« Aperçu de l'impact »** (`dry_run: true`) : période `date_debut`, `date_fin` (optionnelle), option « Conserver les modifications manuelles » (`conserver_modifications`, cochée par défaut) et mode jours fériés ; affiche le **récapitulatif global** (`to_create`, `to_update`, `to_delete`, `preserved`, `holidays_applied`, `regenerated`), le **détail par équipe (`per_team`)** et d'éventuels conflits (ex. `OTHER_TEAM_ASSIGNMENT`).
+     2. **« Appliquer la régénération »** (`dry_run: false`) : régénère atomiquement les équipes sélectionnées à partir de `date_debut` sans toucher au passé (`< date_debut`) tout en préservant les créneaux manuels si l'option est active.
+   - **Invalidation complète de l'aperçu d'impact** : tout changement de paramètre (équipes sélectionnées, dates, option de préservation, mode jours fériés) réinitialise l'aperçu d'impact et désactive l'application jusqu'à une nouvelle simulation.
+   - **Visualisation des créneaux différée à la Phase 4** : le tableau « Aperçu des créneaux générés » et le bouton « Voir les créneaux » sont retirés de `/admin/affectations` (la consultation des créneaux est reportée à la vue planning Phase 4).
 
 ```
 [Admin] → [Affectations] (/admin/affectations)
-  ├── Onglet « Agents → Postes » : liste filtrée + création / modification dates / suppression
-  ├── Onglet « Plans → Postes » : liste filtrée + création / modification dates / suppression
+  ├── Onglet « Agents → Postes » (sans compteur) : Service obligatoire → Équipe → Poste ; agents regroupés par service
+  ├── Onglet « Plans → Postes » (sans compteur) : Service obligatoire → Équipe → Poste ; plans filtrés par service
   └── Onglet « Génération & Régénération » :
-        ├── Génération initiale (POST /api/v1/planning/generate)
+        ├── Sélection multi-équipes (filtre service, Tout sélectionner / Tout désélectionner)
+        ├── Génération initiale (POST /api/v1/planning/generate) → récap global + per_team
         └── Panneau « Régénération à partir d'une date » :
-              1. « Aperçu de l'impact » (dry_run: true)
-              2. « Appliquer la régénération » (dry_run: false)
+              1. « Aperçu de l'impact » (dry_run: true) → invalidé à tout changement de paramètre
+              2. « Appliquer la régénération » (dry_run: false) → récap global + per_team
 ```
 
 ### 3.10 Gestion jours fériés
@@ -444,4 +452,4 @@ La page d'administration `/admin/affectations` regroupe **3 onglets** :
 
 ---
 
-*Dernière mise à jour : 2026-12-22*
+*Dernière mise à jour : 2026-12-23*

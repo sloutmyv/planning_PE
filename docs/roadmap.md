@@ -423,6 +423,27 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 
 ---
 
+### Bloc 3.4 — Raffinements Affectations, Service dans modales & multi-équipes génération/régénération
+
+**Objectif** : Simplifier et fiabiliser les écrans d'affectations (`/admin/affectations`) en imposant le filtre `Service` en tête des modales et en supportant la génération/régénération multi-équipes atomique avec réconciliation indépendante de l'ordre.
+
+**Livrables** :
+- [ ] Onglets « Agents → Postes » et « Plans → Postes » sans compteurs numériques
+- [ ] Champ `Service` obligatoire en tête des modales de création agent→poste et plan→poste (filtrage en cascade `Service → Équipe → Poste`, regroupement agents du service / autres services dans la modale agent, plans filtrés par service dans la modale plan, rappel explicite `Service` dans les modales d'édition)
+- [ ] API `POST /api/v1/planning/generate` et `POST /api/v1/planning/regenerate` multi-équipes : `equipe_ids` (liste non vide, dédupliquée, atomique ; `equipe_id` conservé pour rétrocompatibilité), `equipe_id` nullable en réponse, `per_team` (`TeamGenerateSummaryOut` / `TeamRegenerateSummaryOut`), `equipe_id` optionnel sur `PlanningConflictOut`
+- [ ] Réconciliation en 2 passes sur `POST /api/v1/planning/regenerate` multi-équipes (mutation inter-équipes dans le même lot sans faux conflit `OTHER_TEAM_ASSIGNMENT`)
+- [ ] Onglet « Génération & Régénération » : sélection multi-équipes (filtre rapide par service, boutons « Tout sélectionner » / « Tout désélectionner »), récapitulatif global et détail par équipe (`per_team`), invalidation complète de l'aperçu d'impact à tout changement de paramètre
+- [ ] Retrait du tableau « Aperçu des créneaux générés » et du bouton « Voir les créneaux » (visualisation différée à la vue planning Phase 4)
+
+**Critères d'acceptation** :
+- Les onglets « Agents → Postes » et « Plans → Postes » n'affichent aucun compteur numérique
+- Les modales de création imposent `Service` en tête et filtrent correctement équipes, postes, agents (regroupés) et plans ; les modales d'édition rappellent le `Service`
+- `generate` et `regenerate` traitent `equipe_ids` de façon atomique et retournent `equipe_id: null` si > 1 équipe ainsi que `per_team`
+- Une régénération multi-équipes incluant deux équipes concernées par une mutation d'agent ne génère aucun faux conflit `OTHER_TEAM_ASSIGNMENT` quel que soit l'ordre des IDs
+- Toute modification de paramètre dans l'onglet « Génération & Régénération » invalide complètement l'aperçu d'impact précédent
+
+---
+
 ## Phase 4 — Vue planning (Semaines 7-8)
 
 ### Bloc 4.1 — Grille planning basique
@@ -670,6 +691,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 3 | 3.1 Affectations | Validé | 2026-12-22 | 2026-12-22 | da30e8f |
 | 3 | 3.2 Génération | Validé | 2026-12-22 | 2026-12-22 | 73c7b65 |
 | 3 | 3.3 Régénération | Validé | 2026-12-22 | 2026-12-22 | 8b3fb15 |
+| 3 | 3.4 Raffinements affect. | En cours | 2026-12-23 | — | — |
 | 4 | 4.1 Grille | À faire | — | — | — |
 | 4 | 4.2 Modif demi-j | À faire | — | — | — |
 | 4 | 4.3 Filtres | À faire | — | — | — |
@@ -691,4 +713,4 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 
 ---
 
-*Dernière mise à jour : 2026-12-22*
+*Dernière mise à jour : 2026-12-23*
