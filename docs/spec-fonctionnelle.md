@@ -266,9 +266,11 @@ Le champ `type` (`journee` / `quart`) est supprimé : un plan de roulement est d
    - Consultation paginée des créneaux via `GET /api/v1/planning/assignments` (cloisonnée par service selon les droits de lecture).
 4. Décalage : date de début de période du plan roulement décale le cycle
 
-### 4.2 Modification manuelle
+### 4.2 Modification manuelle et fractionnement multi-créneaux
 
-- Manager/Cadre modifie une demi-journée : remplace le type d'horaire généré et marque la ligne `is_manual = true`
+- Manager/Cadre modifie une demi-journée : remplace ou fractionne le type d'horaire généré et marque la ligne `is_manual = true`
+- **Fractionnement multi-créneaux** : une même demi-journée (`07-19` ou `19-07`) peut contenir plusieurs créneaux horaires distincts (ex. `JTC 07-12` + `RC 12-19`). Lors d'un ajout ou d'une modification entraînant un chevauchement partiel, le système applique un **auto-rognage** des créneaux existants autour du nouveau créneau (ex. `JTC 07-19` + `RC 12-19` → `JTC 07-12` + `RC 12-19`).
+- **Vérification `REPOS_MIN`** : les blocs travaillés contigus d'une même demi-journée ou journée sont fusionnés avant l'évaluation du repos quotidien minimum (`REPOS_MIN`).
 - Ne casse pas le cycle : modification locale uniquement
 - Exemple : cycle = 4 JT/semaine, agent pose congé → 3 JT + 1 CP sur cette semaine
 
@@ -278,7 +280,7 @@ Endpoint `POST /api/v1/planning/regenerate` (contrôle d'écriture équipe/servi
 - **Multi-équipes atomique** : `equipe_ids` accepte une ou plusieurs équipes (liste dédupliquée ; `equipe_id` conservé pour rétrocompatibilité) traitées de façon **atomique** dans une même transaction.
 - **Période** : `date_debut` obligatoire ; `date_fin` optionnelle (par défaut : `max(max_existing_assignment_date_for_teams_ge_start, dernier_jour_du_mois(date_debut))`, max **730 jours**).
 - **Invariant du passé** : aucune ligne `Assignment.date < date_debut` n'est lue pour modification ni supprimée.
-- **Modifications manuelles** : si `conserver_modifications = true` (défaut), les créneaux `is_manual = true` sont préservés intacts (`preserved`).
+- **Modifications manuelles et fractions** : si `conserver_modifications = true` (défaut), les créneaux `is_manual = true` ainsi que les **fractions manuelles** d'une demi-journée sont préservés intacts (`preserved`).
 - **Jours fériés** : `jours_feries_mode` (`"poste" | "tous" | "aucun"`, défaut `"poste"`).
 - **Conflits inter-équipes et mutation dans le même lot** : un créneau déjà détenu par une autre équipe hors lot sur `(user_id, date, demi_journee)` est signalé par le code `OTHER_TEAM_ASSIGNMENT` dans `conflicts` (aucune erreur 500 `UniqueViolation`). En multi-équipes, la réconciliation en 2 passes (libération des créneaux obsolètes puis création/mise à jour) garantit un résultat **indépendant de l'ordre des équipes** en cas de mutation d'un agent entre deux équipes du lot (aucun faux conflit).
 - **Aperçu avant application** : mode `dry_run = true` (« Aperçu de l'impact ») retournant le bilan global (`to_create`, `to_update`, `to_delete`, `preserved`, `holidays_applied`, `regenerated`), le détail par équipe (`per_team`) et d'éventuels `conflicts`, puis application effective avec `dry_run = false` (« Appliquer la régénération »).
@@ -529,11 +531,13 @@ Les 5 seuils globaux visuels évalués par le moteur de déviations (`GET /api/v
 
 **Garde-fous de suppression** : les clés étrangères `assignments.user_id` et `assignments.type_horaire_id` en `ON DELETE RESTRICT` empêchent la suppression d'un agent ou d'un type d'horaire utilisé dans le planning.
 
-**Conflit double affectation**
-- Un user = un shift par demi-journée
-- Contrainte DB : `UNIQUE(user_id, date, demi_journee)` (`uq_assignments_user_date_demi`)
+**Fractionnement multi-créneaux (migration `0010_assignments_multi_slot`)**
+- Un user peut détenir plusieurs créneaux horaires distincts au sein d'une même demi-journée (`07-19` ou `19-07`), par exemple `JTC 07-12` + `RC 12-19`.
+- La contrainte unique `uq_assignments_user_date_demi` est remplacée par l'index non unique `ix_assignments_user_date_demi` sur `(user_id, date, demi_journee)`.
+- L'auto-rognage/fractionnement s'applique lors de la création ou modification d'un créneau en chevauchement partiel.
 
 **Repos minimum**
+- Fusion préalable des blocs travaillés contigus avant vérification `REPOS_MIN`
 - Vérification automatique : fin shift précédent + repos min ≤ début suivant
 - Si violation : **blocage avec possibilité d'override**
 - Override : champ `override_reason` + `override_by` (audit)
@@ -568,11 +572,12 @@ User A demande → User B accepte → Manager valide → Effectif
 
 ### 11.1 Vue service / département (accueil)
 
-- **Cloisonnement par Service** : les profils `cadre`, `manager` et `agent` ne voient que le **Service** auquel ils sont rattachés ; `admin` peut consulter tous les services.
-- **Période & navigation** : planning du service/département (1 mois par défaut), topbar / barre de filtres réductible, affichage `1j` / `1 sem.` / `1 mois` / `3 mois` (`1j` / `1w` / `1m` / `3m`), boutons `Précédent` / `Suivant` / `Aujourd'hui`.
+- **Cloisonnement par Service** : les profils `cadre`, `manager` et `agent` ne voient que le **Service** auquel ils sont rattachés ; le **sélecteur de service est réservé à l'`admin`**.
+- **Période & navigation** : planning du service/département (1 mois par défaut), topbar / barre de filtres réductible, affichage `1j` / `1 sem.` / `1 mois` / `3 mois` (`1j` / `1w` / `1m` / `3m`). Les périodes **`1m` (`J ± 15j`)** et **`3m` (`J ± 45j`)** sont **centrées sur le jour J** (`reference_date`).
+- **Jours fériés sur la frise** : les jours fériés du référentiel sont affichés sur la frise **indépendamment du plan de roulement** (même si aucun plan ne remplace le férié).
 - **Filtres & deep link URL** : filtres en cascade `Service` → `Département` → `Équipe`, ainsi que `Poste` et `Type horaire` (avec mise en valeur visuelle des créneaux correspondants) ; l'état des filtres et de la période est synchronisé dans les paramètres d'URL (deep link partageable).
 - **Grille Phase 4** : colonnes sticky à gauche **`Département`**, **`Équipe`**, **`Poste`**, **`Agent`** + colonnes de jours découpées en demi-journées fixes **`07-19`** et **`19-07`**. *(Les colonnes `N° chambre` et `Arrêt navette` via jointure périodique sont différées en Phase 6.)*
-- **Édition demi-journée avec override** : clic sur une demi-journée → modale créneau (lecture seule pour le rôle `agent`, éditable selon `can_edit` pour `admin` / `cadre` / `manager`), pré-vérification temps réel des conflits (`CONFLICT_MAX_DAILY_HOURS`, `CONFLICT_REST_MIN`), possibilité d'override avec justification obligatoire (`is_manual = true`, `override_reason`, `override_by`).
+- **Édition demi-journée avec override** : clic sur une demi-journée → modale créneau (lecture seule pour le rôle `agent`, éditable selon `can_edit` pour `admin` / `cadre` / `manager`), pré-vérification temps réel des conflits (`CONFLICT_MAX_DAILY_HOURS`, `CONFLICT_REST_MIN`), auto-rognage/fractionnement en cas de chevauchement partiel, possibilité d'override avec justification obligatoire (`is_manual = true`, `override_reason`, `override_by`).
 - **Indicateurs** : mise à jour immédiate des indicateurs rouges de déviation après toute création, modification ou suppression de créneau ; indicateur transport *(Phase 6)*.
 
 ### 11.2 Autres vues

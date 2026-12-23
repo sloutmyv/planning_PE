@@ -127,8 +127,9 @@ Invalide les tokens (blacklist Redis + suppression cookie).
 
 Retourne les référentiels légers nécessaires aux filtres et sélecteurs de la vue planning. Accessible à **tous les rôles authentifiés** (contourne `/admin/*`, protégé par `AdminGuardMiddleware`).
 
-- **Cloisonnement** : pour les profils non `admin` (`cadre`, `manager`, `agent`), `services`, `departements`, `equipes` et `postes` sont strictement filtrés sur `current_user.service_id` (listes vides si `service_id` est `null`). Pour `admin`, tous les services sont retournés.
+- **Cloisonnement** : pour les profils non `admin` (`cadre`, `manager`, `agent`), `services`, `departements`, `equipes`, `postes` et `agents` sont strictement filtrés sur `current_user.service_id` (listes vides si `service_id` est `null`). Pour `admin`, tous les services sont retournés.
 - **Valeurs par défaut** : `default_service_id` (service de l'utilisateur ou premier service accessible) et `default_departement_id` (département de l'utilisateur s'il est dans le périmètre).
+- **`agents` (`list[PlanningMetaAgentOut]`)** : liste des agents actifs non partis (`date_depart` nulle), cloisonnée par service, exposant pour chacun `can_edit` selon les droits de l'utilisateur courant.
 
 **Response 200 (`PlanningMetaOut`)**
 ```json
@@ -138,6 +139,18 @@ Retourne les référentiels légers nécessaires aux filtres et sélecteurs de l
   "equipes": [{"id": 5, "nom": "Équipe A", "departement_id": 2, "service_id": 1, "couleur": "#3B82F6", "ordre": 10}],
   "postes": [{"id": 10, "nom": "Opérateur"}],
   "shift_types": [{"id": 3, "code": "JT", "nom": "Jour travaillé", "couleur": "#3B82F6", "utilisable_dans_roulement": true}],
+  "agents": [
+    {
+      "id": 1,
+      "matricule": "E2884",
+      "nom": "Dupont",
+      "prenom": "Jean",
+      "service_id": 1,
+      "departement_id": 2,
+      "equipe_id": 5,
+      "can_edit": true
+    }
+  ],
   "default_service_id": 1,
   "default_departement_id": 2
 }
@@ -150,23 +163,32 @@ Vue planning par service / département (page d'accueil `/planning`). Cloisonné
 **Query params**
 | Param | Type | Défaut | Description |
 |-------|------|--------|-------------|
-| date | date | aujourd'hui | Jour de référence |
-| period | string | `1m` | `1j`, `1w`, `1m`, `3m` |
+| date | date | aujourd'hui | Jour de référence (`reference_date`) |
+| period | string | `1m` | `1j`, `1w`, `1m` (`J ± 15j`), `3m` (`J ± 45j`) |
 | service_id | int | service de l'utilisateur | Service |
 | departement_id | int | — | Filtre département |
 | equipe_id | int | — | Filtre équipe |
 | poste_id | int | — | Filtre poste |
 | type_horaire_id | int | — | Filtre type horaire |
 
+**Bornes centrées sur `reference_date`** :
+- `1m` : `period_start = reference_date - 15j`, `period_end = reference_date + 15j`.
+- `3m` : `period_start = reference_date - 45j`, `period_end = reference_date + 45j`.
+
+**Jours fériés (`holidays: list[PlanningHolidayOut]`)** : liste des jours fériés (`date`, `nom`) développés sur la plage `[period_start, period_end]`, même si aucun plan de roulement ne remplace le férié.
+
 **Response 200 (`PlanningGridOut`)**
 ```json
 {
   "period": "1m",
   "reference_date": "2026-12-15",
-  "period_start": "2026-12-01",
-  "period_end": "2026-12-31",
+  "period_start": "2026-11-30",
+  "period_end": "2026-12-30",
   "service": {"id": 1, "code": "PRONY", "nom": "Centrale Prony"},
   "departement": {"id": 2, "code": "EXP", "nom": "Exploitation", "service_id": 1, "ordre": 10},
+  "holidays": [
+    {"date": "2026-12-25", "nom": "Noël"}
+  ],
   "rows": [
     {
       "user_id": 1,
@@ -435,13 +457,15 @@ Régénérer (ou prévisualiser avec `dry_run: true`) le planning d'une ou plusi
 
 ## 3. Affectations (Assignments)
 
-**Droits RBAC** appliqués sur tous les endpoints d'écriture et de pré-vérification (`/assignments/check`, `POST /assignments`, `PUT /assignments/{id}`, `DELETE /assignments/{id}`) :
+**Droits RBAC** appliqués sur tous les endpoints d'écriture et de pré-vérification (`/assignments/check`, `POST /assignments`, `POST /assignments/bulk`, `PUT /assignments/{id}`, `DELETE /assignments/{id}`) :
 | Rôle | Périmètre d'écriture | Erreur hors périmètre |
 |------|----------------------|-----------------------|
 | `admin` | Tous les services | — |
 | `cadre` | Son service de rattachement (`service_id`) | `403 SERVICE_ACCESS_DENIED` |
 | `manager` | Son équipe (`equipe_id == team.id` ou `team.manager_id == current_user.id`) | `403 TEAM_ACCESS_DENIED` |
 | `agent` | Lecture seule (aucune écriture) | `403 PLANNING_WRITE_DENIED` |
+
+**Multi-créneaux par demi-journée (migration `0010_assignments_multi_slot`)** : la contrainte d'unicité `uq_assignments_user_date_demi` est remplacée par l'index non unique `ix_assignments_user_date_demi` sur `(user_id, date, demi_journee)` afin d'autoriser le fractionnement multi-créneaux au sein d'une même demi-journée.
 
 ### POST /assignments/check
 
@@ -486,10 +510,12 @@ Vérification temps réel des conflits d'un créneau avant enregistrement (ignor
 
 ### POST /assignments
 
-Crée ou met à jour manuellement une affectation (upsert sur `(user_id, date, demi_journee)`). Positionne systématiquement `is_manual = true`.
+Crée ou met à jour manuellement une affectation sur `(user_id, date, demi_journee)`. Positionne systématiquement `is_manual = true`.
 
+- **Auto-rognage / fractionnement** : en cas de chevauchement partiel avec un ou plusieurs créneaux existants de la même demi-journée, les créneaux existants sont automatiquement rognés ou fractionnés autour du nouveau créneau (ex. `JTC 07-19` + `RC 12-19` → `JTC 07-12` + `RC 12-19`).
 - **Création** : retourne **`201 Created`**.
 - **Mise à jour (upsert)** : retourne **`200 OK`**.
+- **Réponse enrichie** : retourne `cell_assignments` contenant tous les créneaux résultants de la demi-journée (y compris les fractions conservées ou rognées).
 
 **Request (`AssignmentCreateRequest`)**
 ```json
@@ -533,7 +559,25 @@ Crée ou met à jour manuellement une affectation (upsert sur `(user_id, date, d
   "is_manual": true,
   "override_reason": null,
   "created_at": "2026-12-20T10:30:00Z",
-  "updated_at": "2026-12-20T10:30:00Z"
+  "updated_at": "2026-12-20T10:30:00Z",
+  "cell_assignments": [
+    {
+      "id": 102,
+      "date": "2026-12-22",
+      "demi_journee": "07-19",
+      "type_horaire_id": 3,
+      "type_horaire_code": "JT",
+      "type_horaire_nom": "Jour travaillé",
+      "type_horaire_couleur": "#3B82F6",
+      "heure_debut": "07:00:00",
+      "heure_fin": "19:00:00",
+      "statut": "planifie",
+      "is_manual": true,
+      "override_reason": null,
+      "poste_id": 10,
+      "equipe_id": 5
+    }
+  ]
 }
 ```
 
@@ -563,9 +607,60 @@ Crée ou met à jour manuellement une affectation (upsert sur `(user_id, date, d
 
 **Override** : renvoyer la requête avec `"override": true, "override_reason": "Urgence opérationnelle"`. Si `override = true` et que `override_reason` est vide ou absent, l'API renvoie **`422 OVERRIDE_REASON_REQUIRED`** (`field: "override_reason"`).
 
+### POST /assignments/bulk
+
+Crée ou met à jour en masse des créneaux manuels sur une période pour un agent donné (max **366 jours**).
+
+**Request (`AssignmentBulkRequest`)**
+| Champ | Type | Défaut | Description |
+|-------|------|--------|-------------|
+| user_id | int | requis | Identifiant de l'agent |
+| date_debut | date | requis | Date de début incluse |
+| date_fin | date | requis | Date de fin incluse (max **366 jours**) |
+| demi_journees | list[string] | requis | Demi-journées ciblées (`"07-19"`, `"19-07"`) |
+| type_horaire_id | int | requis | Type d'horaire à affecter |
+| heure_debut | time | — | Heure de début |
+| heure_fin | time | — | Heure de fin |
+| ecraser_existants | bool | `false` | Écrase les créneaux planifiés existants sur la période |
+
+```json
+{
+  "user_id": 1,
+  "date_debut": "2026-12-22",
+  "date_fin": "2026-12-26",
+  "demi_journees": ["07-19"],
+  "type_horaire_id": 10,
+  "heure_debut": "07:00:00",
+  "heure_fin": "19:00:00",
+  "ecraser_existants": true
+}
+```
+
+**Response 200 (`AssignmentBulkOut`)**
+```json
+{
+  "created": 3,
+  "updated": 2,
+  "skipped": 0,
+  "assignments": [
+    {
+      "id": 105,
+      "user_id": 1,
+      "date": "2026-12-22",
+      "demi_journee": "07-19",
+      "type_horaire_id": 10,
+      "heure_debut": "07:00:00",
+      "heure_fin": "19:00:00",
+      "statut": "planifie",
+      "is_manual": true
+    }
+  ]
+}
+```
+
 ### PUT /assignments/{id}
 
-Modifie partiellement un créneau existant (`type_horaire_id?`, `statut?`, `heure_debut?`, `heure_fin?`, `override`, `override_reason?`). Positionne `is_manual = true`, applique les mêmes règles de détection de conflits et de justification d'override (`409` / `422 OVERRIDE_REASON_REQUIRED`) et retourne `200 OK` (`AssignmentOut`).
+Modifie partiellement un créneau existant (`type_horaire_id?`, `statut?`, `heure_debut?`, `heure_fin?`, `override`, `override_reason?`). Positionne `is_manual = true`, applique l'auto-rognage/fractionnement en cas de chevauchement partiel avec d'autres créneaux de la même demi-journée ainsi que les règles de détection de conflits et de justification d'override (`409` / `422 OVERRIDE_REASON_REQUIRED`). Retourne `200 OK` (`AssignmentOut`) incluant `cell_assignments` avec tous les créneaux résultants de la demi-journée.
 
 ### DELETE /assignments/{id}
 

@@ -24,24 +24,30 @@
 
 ```
 [Dashboard /planning]
-  → Vue service/département par défaut : toutes les équipes, 1 mois
-  → Barre de navigation et de filtres réductible
-  → Période : 1j / 1 sem. / 1 mois / 3 mois
-  → Navigation : Précédent / Suivant / Aujourd'hui
+  → Vue service/département compacte par défaut : toutes les équipes, 1 mois centré sur J (J ± 15j)
+  → Sélecteur de service admin (`‹` / `›` + dropdown) toujours visible
+  → Filtres masqués par défaut, affichés sur UNE SEULE ligne avec en tête le sélecteur de vue (`Planning` / `Planning transport` / `Planning mise à blanc`)
+  → Période : 1j / 1 sem. / 1 mois (J ± 15j) / 3 mois (J ± 45j)
+  → Navigation : Précédent / Suivant ; bouton `Ajouter un créneau` (remplace `Aujourd'hui`, ouvre la modale bulk par période avec option `Écraser les créneaux planifiés sur la période`)
   → Filtres en cascade : Service → Département → Équipe, plus Poste et Type horaire
       • Le filtre Type horaire met visuellement en valeur les créneaux correspondants
   → Deep link URL : période et filtres synchronisés dans l'URL
   → Click demi-journée → modale créneau (lecture seule pour agent, éditable selon droits)
+  → Click `+` à côté d'un créneau dans une demi-journée → modale `Créer un créneau` (retrait du champ `Statut`)
 ```
 
-**Structure grille (de gauche à droite, Phase 4)**
+**Structure grille compacte (de gauche à droite, Phase 4)**
+- Largeur totale des colonnes sticky réduite à **`362px`** et hauteur de ligne minimaliste.
+- Format des dates en en-tête : **`Sam 02/12/26`**.
+- **Jours fériés** : colonnes teintées dans la frise (indépendamment du plan de roulement).
+
 | Colonne | Contenu | Source |
 |---------|---------|--------|
-| Département *(sticky)* | Nom | `Departement.nom` |
+| Département *(sticky)* | Texte vertical discret (`rowSpan`) | `Departement.nom` |
 | Équipe *(sticky)* | Nom | `Team.nom` |
 | Poste *(sticky)* | Nom | `Poste.nom` |
 | Agent *(sticky)* | Nom + prénom | `User.nom` + `User.prenom` |
-| Planning | Demi-journées `07-19` / `19-07` | `Assignment` |
+| Planning | Demi-journées `07-19` / `19-07` (multi-créneaux + bouton `+`) | `Assignment` |
 
 *(Les colonnes `N° chambre` et `Arrêt navette` issues de `AffectationAgentChambre` / `AffectationAgentArret` sont différées en Phase 6.)*
 
@@ -99,17 +105,25 @@
   → Indicateurs : couverture, alertes, demandes
 ```
 
-### 2.2 Affectation manuelle
+### 2.2 Affectation manuelle et ajout par période
 
 ```
 [Vue planning] → Click demi-journée
   → Modale créneau :
       • Mode lecture seule pour `agent` (ou ligne non éditable : consultation des détails uniquement)
-      • Mode édition (`admin` / `cadre` / `manager` sur son périmètre) : sélection type horaire, horaires et statut
+      • Mode édition (`admin` / `cadre` / `manager` sur son périmètre) : sélection type horaire et horaires (champ `Statut` retiré dans la modale `Créer un créneau`)
   → Vérification temps réel (`POST /assignments/check` : amplitude max 12h, repos min 10h)
-  → Si OK : affectation créée (`201`) ou mise à jour (`200`), marquée `is_manual = true`
+  → Si OK : affectation créée (`201`) ou mise à jour (`200`), marquée `is_manual = true` (auto-rognage/fractionnement en cas de chevauchement partiel)
   → Si conflit (`409`) : message détaillé + possibilité d'override (avec justification obligatoire)
   → Après enregistrement ou suppression : mise à jour immédiate des indicateurs de déviation
+
+[Vue planning] → Click `+` à côté d'un créneau dans une demi-journée
+  → Modale `Créer un créneau` (sans champ `Statut`)
+  → Ajout d'un second créneau ou fractionnement dans la même demi-journée
+
+[Vue planning] → Bouton `Ajouter un créneau` (barre de navigation, remplace `Aujourd'hui`)
+  → Modale d'ajout par période (`POST /assignments/bulk`) : agent, `date_debut` / `date_fin` (max 366j), demi-journées, type horaire, horaires
+  → Option `Écraser les créneaux planifiés sur la période`
 ```
 
 **Override**

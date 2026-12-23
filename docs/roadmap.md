@@ -544,6 +544,30 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 
 ---
 
+### Bloc 4.5 — Raffinements Vue planning
+
+**Objectif** : Compacter la grille `/planning`, ajouter le fractionnement multi-créneaux dans une même demi-journée, l'ajout bulk par période, les périodes centrées sur le jour J et l'affichage des jours fériés sur la frise.
+
+**Livrables** :
+- [ ] `GET /planning/meta` : ajout de `agents: list[PlanningMetaAgentOut]` (agents actifs non partis, cloisonnés par service, avec `can_edit`)
+- [ ] `GET /planning/departement` : bornes centrées sur `reference_date` (`1m` = `J ± 15j`, `3m` = `J ± 45j`) et ajout de `holidays: list[PlanningHolidayOut]` (`date`, `nom`) développés indépendamment du plan de roulement
+- [ ] Migration `0010_assignments_multi_slot` : remplacement de `uq_assignments_user_date_demi` par l'index non unique `ix_assignments_user_date_demi`
+- [ ] `POST /assignments` et `PUT /assignments/{id}` : auto-rognage/fractionnement en cas de chevauchement partiel (ex. `JTC 07-19` + `RC 12-19` → `JTC 07-12` + `RC 12-19`), retour `cell_assignments` contenant tous les créneaux résultants de la demi-journée
+- [ ] Fusion des blocs travaillés contigus avant vérification `REPOS_MIN` et préservation des fractions manuelles lors de la régénération
+- [ ] Nouvel endpoint `POST /assignments/bulk` (`user_id`, `date_debut`, `date_fin` max 366j, `demi_journees`, `type_horaire_id`, `heure_debut`, `heure_fin`, `ecraser_existants`) → `{created, updated, skipped, assignments}`
+- [ ] Grille `/planning` compacte : département en texte vertical discret (`rowSpan`), colonnes sticky réduites (`362px`), hauteur de ligne minimaliste, format date `Sam 02/12/26`, jours fériés teintés dans la frise
+- [ ] Sélecteur de service admin (`‹` / `›` + dropdown) toujours visible ; filtres masqués par défaut, affichés sur une seule ligne avec en tête le sélecteur de vue (`Planning` / `Planning transport` / `Planning mise à blanc`)
+- [ ] Remplacement du bouton `Aujourd'hui` par `Ajouter un créneau` (modale bulk par période avec option `Écraser les créneaux planifiés sur la période`) et clic `+` dans une demi-journée → modale `Créer un créneau` (retrait du champ `Statut`)
+
+**Critères d'acceptation** :
+- Une même demi-journée peut contenir plusieurs créneaux horaires distincts sans erreur d'unicité DB
+- Un chevauchement partiel rogne/fractionne automatiquement le créneau existant et retourne `cell_assignments` à jour
+- `POST /assignments/bulk` crée/met à jour/ignore correctement les créneaux sur une période ≤ 366j
+- Les périodes `1m` et `3m` sont centrées sur `reference_date` et les jours fériés apparaissent sur la frise même sans remplacement de plan
+- L'interface `/planning` respecte la mise en page compacte (`362px`, `rowSpan`, `Sam 02/12/26`, sélecteur admin toujours visible, filtres masqués par défaut sur une ligne)
+
+---
+
 ## Phase 5 — Suivi et exports (Semaines 9-10)
 
 ### Bloc 5.1 — Compteurs heures
@@ -728,6 +752,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 4 | 4.2 Modif demi-j | Validé | 2026-12-23 | 2026-12-23 | f33bdc1 |
 | 4 | 4.3 Filtres | Validé | 2026-12-23 | 2026-12-23 | 4e37e0f |
 | 4 | 4.4 Indicateurs | Validé | 2026-12-23 | 2026-12-23 | 64ca17b |
+| 4 | 4.5 Raffinements planning | En cours | 2026-12-23 | — | — |
 | 5 | 5.1 Compteurs | À faire | — | — | — |
 | 5 | 5.2 Export PDF | À faire | — | — | — |
 | 5 | 5.3 Export JSON | À faire | — | — | — |
