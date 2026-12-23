@@ -7,6 +7,7 @@ class Settings(BaseSettings):
 
     APP_ENV: str = "development"
     DEBUG: bool = False
+    SEUIL_HEBDO_HS_HEURES: float = 39.0
     DATABASE_URL: str = "postgresql+asyncpg://planning:planning@db:5432/planning_pe"
     REDIS_URL: str = "redis://redis:6379/0"
     DB_POOL_SIZE: int = 5

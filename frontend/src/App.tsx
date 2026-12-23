@@ -25,6 +25,7 @@ import TypesHorairePage from "./pages/admin/TypesHorairePage";
 import ForbiddenPage from "./pages/ForbiddenPage";
 import LoginPage from "./pages/LoginPage";
 import PlanningPage from "./pages/PlanningPage";
+import SuiviHeuresPage from "./pages/SuiviHeuresPage";
 
 function LoadingScreen() {
   return (
@@ -107,6 +108,14 @@ export function AppRoutes() {
         element={
           <RequireAuth>
             <PlanningPage />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/suivi"
+        element={
+          <RequireAuth>
+            <SuiviHeuresPage />
           </RequireAuth>
         }
       />

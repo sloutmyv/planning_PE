@@ -1,6 +1,14 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { CalendarClock, ChevronLeft, ChevronRight, Loader2, LogOut, ShieldCheck } from "lucide-react";
+import {
+  BarChart3,
+  CalendarClock,
+  ChevronLeft,
+  ChevronRight,
+  Loader2,
+  LogOut,
+  ShieldCheck,
+} from "lucide-react";
 import AddSlotModal from "../components/planning/AddSlotModal";
 import AssignmentEditModal, {
   type AssignmentSavedContext,
@@ -521,6 +529,14 @@ export default function PlanningPage() {
               </p>
             </div>
           )}
+
+          <Link
+            to="/suivi"
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors"
+          >
+            <BarChart3 className="h-4 w-4" aria-hidden="true" />
+            <span>Suivi heures</span>
+          </Link>
 
           {user?.role === "admin" && (
             <Link
