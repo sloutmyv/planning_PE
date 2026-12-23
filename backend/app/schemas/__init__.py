@@ -101,6 +101,7 @@ from app.schemas.planning import (
     PlanningPeriod,
     PlanningRegenerateOut,
     PlanningRegenerateRequest,
+    PlanningTransportIndicatorOut,
     TeamGenerateSummaryOut,
     TeamRegenerateSummaryOut,
 )
@@ -154,6 +155,13 @@ from app.schemas.transport import (
     TrajetUpdate,
     TransportConfigOut,
     TransportConfigUpsert,
+    TransportCreate,
+    TransportGenerateOut,
+    TransportGenerateRequest,
+    TransportOut,
+    TransportStatut,
+    TransportUpdate,
+    TypeTransport,
 )
 
 __all__ = [
@@ -256,6 +264,7 @@ __all__ = [
     "PlanningPeriod",
     "PlanningRegenerateOut",
     "PlanningRegenerateRequest",
+    "PlanningTransportIndicatorOut",
     "PosteBase",
     "PosteCreate",
     "PosteOut",
@@ -291,6 +300,13 @@ __all__ = [
     "TrajetUpdate",
     "TransportConfigOut",
     "TransportConfigUpsert",
+    "TransportCreate",
+    "TransportGenerateOut",
+    "TransportGenerateRequest",
+    "TransportOut",
+    "TransportStatut",
+    "TransportUpdate",
+    "TypeTransport",
     "UserAuthOut",
     "build_paginated",
     "normalize_optional_str",

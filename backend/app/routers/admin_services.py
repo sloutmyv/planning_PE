@@ -14,6 +14,7 @@ from app.models.plan_roulement import PlanRoulement
 from app.models.plan_roulement_journalier import PlanRoulementJournalier
 from app.models.service import Service
 from app.models.trajet import Trajet
+from app.models.transport import Transport
 from app.models.transport_config import TransportConfig
 from app.models.user import User
 from app.schemas.common import PaginatedResponse, build_paginated
@@ -327,6 +328,38 @@ async def delete_service(
         ).all()
     ]
 
+    transport_count = int(
+        (
+            await db.execute(
+                select(func.count(Transport.id)).where(
+                    Transport.service_id == service_id
+                )
+            )
+        ).scalar_one()
+    )
+    transport_rows = [
+        (
+            row.id,
+            f"{row.date.isoformat()} ({row.type.value}) — {row.matricule} {row.prenom} {row.nom}",
+        )
+        for row in (
+            await db.execute(
+                select(
+                    Transport.id,
+                    Transport.date,
+                    Transport.type,
+                    User.matricule,
+                    User.prenom,
+                    User.nom,
+                )
+                .join(User, Transport.user_id == User.id)
+                .where(Transport.service_id == service_id)
+                .order_by(Transport.date, Transport.type, Transport.id)
+                .limit(10)
+            )
+        ).all()
+    ]
+
     raise_conflict_in_use(
         entity="service",
         entity_id=service_id,
@@ -349,6 +382,7 @@ async def delete_service(
             build_link_group(
                 "transport_configs", "Configuration transport", tc_rows, tc_count
             ),
+            build_link_group("transports", "Transports", transport_rows, transport_count),
         ],
         detail="Impossible de supprimer ce service car il est référencé par d'autres enregistrements",
     )
@@ -421,6 +455,11 @@ async def detach_service_links(
         .where(Trajet.service_id == service_id)
         .values(service_id=payload.target_service_id)
     )
+    transport_res = await db.execute(
+        update(Transport)
+        .where(Transport.service_id == service_id)
+        .values(service_id=payload.target_service_id)
+    )
     target_tc_exists = (
         await db.execute(
             select(TransportConfig.id).where(
@@ -461,11 +500,14 @@ async def detach_service_links(
     }
     arret_moved = int(arret_res.rowcount or 0)
     trajet_moved = int(trajet_res.rowcount or 0)
+    transport_moved = int(transport_res.rowcount or 0)
     if arret_moved > 0:
         moved["arrets_navette"] = arret_moved
     if trajet_moved > 0:
         moved["trajets"] = trajet_moved
     if tc_moved > 0:
         moved["transport_configs"] = tc_moved
+    if transport_moved > 0:
+        moved["transports"] = transport_moved
 
     return {"moved": moved}

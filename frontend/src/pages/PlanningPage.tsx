@@ -17,6 +17,7 @@ import AssignmentEditModal, {
 } from "../components/planning/AssignmentEditModal";
 import CalendarGrid from "../components/planning/CalendarGrid";
 import PlanningToolbar from "../components/planning/PlanningToolbar";
+import PlanningTransportView from "../components/planning/PlanningTransportView";
 import { useAuth } from "../context/AuthContext";
 import { ApiError, type UserRole } from "../lib/api";
 import { downloadPdfExport, type PdfExportType } from "../lib/exportApi";
@@ -711,11 +712,20 @@ export default function PlanningPage() {
           onResetFilters={handleResetFilters}
         />
 
-        {viewMode !== "planning" ? (
+        {viewMode === "transport" ? (
+          <PlanningTransportView
+            meta={meta}
+            serviceId={serviceFilter ?? grid?.service?.id ?? null}
+            departementId={departementFilter}
+            equipeId={equipeFilter}
+            startDate={grid?.period_start ?? dateParam ?? getTodayIsoLocal()}
+            endDate={grid?.period_end ?? dateParam ?? getTodayIsoLocal()}
+            canEdit={canAddSlot}
+            onExportPdf={() => void handleExportPdf("transport")}
+          />
+        ) : viewMode === "base_vie" ? (
           <div className="rounded-xl border border-slate-200 bg-white p-12 text-center shadow-sm">
-            <p className="text-base font-semibold text-slate-900">
-              {viewMode === "transport" ? "Planning transport" : "Planning mise à blanc"}
-            </p>
+            <p className="text-base font-semibold text-slate-900">Planning mise à blanc</p>
             <p className="mt-2 text-sm text-slate-500">Module en prévision (Phase 6)</p>
           </div>
         ) : (

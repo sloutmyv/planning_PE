@@ -18,6 +18,7 @@ from app.routers.auth import router as auth_router
 from app.routers.export import router as export_router
 from app.routers.planning import router as planning_router
 from app.routers.suivi import router as suivi_router
+from app.routers.transport import router as transport_router
 
 APP_VERSION = "0.1.0"
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
@@ -55,6 +56,7 @@ app.include_router(planning_router, prefix="/api/v1/planning")
 app.include_router(assignments_router, prefix="/api/v1/assignments")
 app.include_router(suivi_router, prefix="/api/v1/suivi")
 app.include_router(export_router, prefix="/api/v1/export")
+app.include_router(transport_router, prefix="/api/v1/transport")
 
 
 @app.get("/api/v1/health")

@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.deps import assert_service_access
 from app.core.exceptions import AppError
 from app.models.affectation_agent_poste import AffectationAgentPoste
+from app.models.arret_navette import ArretNavette
 from app.models.assignment import Assignment
 from app.models.departement import Departement
 from app.models.equipe_poste import EquipePoste
@@ -17,6 +18,8 @@ from app.models.poste import Poste
 from app.models.service import Service
 from app.models.shift_type import ShiftType
 from app.models.team import Team
+from app.models.trajet import Trajet
+from app.models.transport import Transport, TransportStatut
 from app.models.user import User, UserRole
 from app.services.planning_rules import compute_deviations_for_users
 from app.services.time_utils import (
@@ -625,6 +628,7 @@ async def get_planning_grid(
             "n_chambre": getattr(user, "n_chambre", None),
             "arret_navette": getattr(user, "arret_navette", None),
             "assignments": assignments,
+            "transports": [],
         }
         sort_key = (
             svc.nom.lower(),
@@ -658,6 +662,47 @@ async def get_planning_grid(
                 a["id"],
             )
         )
+
+    grid_user_ids = sorted(
+        {r["user_id"] for r in rows if not r["is_vacant_placeholder"]}
+    )
+    if grid_user_ids:
+        transport_rows = (
+            await db.execute(
+                select(Transport, ArretNavette.nom, Trajet.nom)
+                .join(ArretNavette, Transport.arret_navette_id == ArretNavette.id)
+                .outerjoin(Trajet, Transport.trajet_id == Trajet.id)
+                .where(
+                    Transport.user_id.in_(grid_user_ids),
+                    Transport.date >= period_start,
+                    Transport.date <= period_end,
+                    Transport.statut != TransportStatut.annule,
+                )
+                .order_by(
+                    Transport.date.asc(),
+                    Transport.type.asc(),
+                    Transport.id.asc(),
+                )
+            )
+        ).all()
+        transports_by_user: dict[int, list[dict[str, Any]]] = {}
+        for tr, arret_nom, trajet_nom in transport_rows:
+            transports_by_user.setdefault(tr.user_id, []).append(
+                {
+                    "id": tr.id,
+                    "date": tr.date,
+                    "type": tr.type,
+                    "arret_navette_id": tr.arret_navette_id,
+                    "arret_navette_nom": arret_nom,
+                    "trajet_id": tr.trajet_id,
+                    "trajet_nom": trajet_nom,
+                    "heure_estimee": tr.heure_estimee,
+                    "statut": tr.statut,
+                }
+            )
+        for row in rows:
+            if not row["is_vacant_placeholder"]:
+                row["transports"] = transports_by_user.get(row["user_id"], [])
 
     deviations = (
         await compute_deviations_for_users(

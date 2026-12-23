@@ -195,6 +195,9 @@ function mockPlanningApi(user: AuthUser, gridOverrides: Partial<PlanningGrid> = 
       gridUrls.push(parsed);
       return jsonResponse(makeGrid(gridOverrides), 200);
     }
+    if (urlStr.includes("/api/v1/transport")) {
+      return jsonResponse([], 200);
+    }
     return jsonResponse({ detail: `Unexpected URL: ${urlStr}` }, 500);
   });
 
@@ -386,10 +389,10 @@ describe("Planning PE — Filtres et navigation", () => {
     expect(viewModeSelect).toHaveValue("planning");
 
     fireEvent.change(viewModeSelect, { target: { value: "transport" } });
-    expect(screen.getByText("Module en prévision (Phase 6)")).toBeInTheDocument();
-    expect(screen.getByText("Planning transport")).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "Planning transport" })).toBeInTheDocument();
 
     fireEvent.change(viewModeSelect, { target: { value: "base_vie" } });
+    expect(screen.getByText("Module en prévision (Phase 6)")).toBeInTheDocument();
     expect(screen.getByText("Planning mise à blanc")).toBeInTheDocument();
 
     fireEvent.change(viewModeSelect, { target: { value: "planning" } });

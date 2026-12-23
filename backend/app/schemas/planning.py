@@ -2,9 +2,10 @@
 import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.models.assignment import AssignmentStatut, DemiJournee
+from app.models.transport import TransportStatut, TypeTransport
 
 JoursFeriesMode = Literal["poste", "tous", "aucun"]
 
@@ -277,6 +278,18 @@ class PlanningCellAssignmentOut(BaseModel):
     equipe_id: int | None
 
 
+class PlanningTransportIndicatorOut(BaseModel):
+    id: int
+    date: datetime.date
+    type: TypeTransport
+    arret_navette_id: int
+    arret_navette_nom: str
+    trajet_id: int | None = None
+    trajet_nom: str | None = None
+    heure_estimee: datetime.time | None = None
+    statut: TransportStatut
+
+
 class PlanningGridRowOut(BaseModel):
     user_id: int
     matricule: str
@@ -295,6 +308,7 @@ class PlanningGridRowOut(BaseModel):
     n_chambre: str | None = None
     arret_navette: str | None = None
     assignments: list[PlanningCellAssignmentOut]
+    transports: list[PlanningTransportIndicatorOut] = Field(default_factory=list)
 
 
 class PlanningDeviationOut(BaseModel):

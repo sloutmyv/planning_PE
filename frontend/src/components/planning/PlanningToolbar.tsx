@@ -259,7 +259,7 @@ export default function PlanningToolbar({
               className="h-9 shrink-0 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
             >
               <option value="planning">Planning</option>
-              <option value="transport">Planning transport (en prévision)</option>
+              <option value="transport">Planning transport</option>
               <option value="base_vie">Planning mise à blanc (en prévision)</option>
             </select>
 

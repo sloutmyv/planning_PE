@@ -499,6 +499,9 @@ def render_transport_pdf(
         equipe = str(row.get("equipe") or row.get("equipe_nom") or "-")
         poste = str(row.get("poste") or row.get("poste_nom") or "-")
         arret = str(row.get("arret_navette") or "").strip() or "Non renseigné (Phase 6)"
+        trajet = str(row.get("trajet") or "").strip()
+        if trajet:
+            arret = f"{arret} ({trajet})"
         heure = str(row.get("heure") or "-")
         table_data.append(
             [

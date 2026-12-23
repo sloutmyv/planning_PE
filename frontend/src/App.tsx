@@ -28,6 +28,7 @@ import ForbiddenPage from "./pages/ForbiddenPage";
 import LoginPage from "./pages/LoginPage";
 import PlanningPage from "./pages/PlanningPage";
 import SuiviHeuresPage from "./pages/SuiviHeuresPage";
+import TransportPage from "./pages/TransportPage";
 
 function LoadingScreen() {
   return (
@@ -129,6 +130,14 @@ export function AppRoutes() {
         element={
           <RequireAuth>
             <PlanningPage />
+          </RequireAuth>
+        }
+      />
+      <Route
+        path="/transport"
+        element={
+          <RequireAuth>
+            <TransportPage />
           </RequireAuth>
         }
       />

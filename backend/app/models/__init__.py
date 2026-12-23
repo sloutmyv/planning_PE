@@ -15,6 +15,7 @@ from app.models.service import Service
 from app.models.shift_type import ShiftType
 from app.models.team import Team
 from app.models.trajet import DirectionTrajet, Trajet
+from app.models.transport import Transport, TransportStatut, TypeTransport
 from app.models.transport_config import TransportConfig
 from app.models.user import (
     ROLE_TO_ACCES_PLANNING,
@@ -47,9 +48,12 @@ __all__ = [
     "ShiftType",
     "Team",
     "Trajet",
+    "Transport",
     "TransportConfig",
+    "TransportStatut",
     "TypeAgent",
     "TypeJourFerie",
+    "TypeTransport",
     "User",
     "UserRole",
     "UserStatut",

@@ -18,6 +18,7 @@ from app.models.equipe_poste import EquipePoste
 from app.models.poste import Poste
 from app.models.service import Service
 from app.models.team import Team
+from app.models.transport import Transport
 from app.models.user import TypeAgent, User, UserRole, UserStatut
 from app.schemas.agent import (
     AgentAffectationOut,
@@ -417,6 +418,31 @@ async def delete_agent(
         ).all()
     ]
 
+    transport_count = int(
+        (
+            await db.execute(
+                select(func.count(Transport.id)).where(Transport.user_id == agent_id)
+            )
+        ).scalar_one()
+    )
+    transport_rows = [
+        (row.id, f"{row.date.isoformat()} ({row.type.value}) — {row.arret_nom}")
+        for row in (
+            await db.execute(
+                select(
+                    Transport.id,
+                    Transport.date,
+                    Transport.type,
+                    ArretNavette.nom.label("arret_nom"),
+                )
+                .join(ArretNavette, Transport.arret_navette_id == ArretNavette.id)
+                .where(Transport.user_id == agent_id)
+                .order_by(Transport.date, Transport.type, Transport.id)
+                .limit(10)
+            )
+        ).all()
+    ]
+
     raise_conflict_in_use(
         entity="agent",
         entity_id=agent_id,
@@ -443,6 +469,12 @@ async def delete_agent(
                 "Affectations arrêt navette",
                 aff_arret_rows,
                 aff_arret_count,
+            ),
+            build_link_group(
+                "transports",
+                "Transports",
+                transport_rows,
+                transport_count,
             ),
         ],
         detail="Impossible de supprimer cet agent car il est référencé par d'autres enregistrements",
@@ -486,6 +518,9 @@ async def detach_agent_links(
             AffectationAgentArret.user_id == agent_id
         )
     )
+    transport_res = await db.execute(
+        delete(Transport).where(Transport.user_id == agent_id)
+    )
     await db.commit()
 
     detached: dict[str, int] = {
@@ -494,8 +529,11 @@ async def detach_agent_links(
         "assignments": int(assign_res.rowcount or 0),
     }
     aff_arret_detached = int(aff_arret_res.rowcount or 0)
+    transport_detached = int(transport_res.rowcount or 0)
     if aff_arret_detached > 0:
         detached["affectations_agent_arret"] = aff_arret_detached
+    if transport_detached > 0:
+        detached["transports"] = transport_detached
 
     return {"detached": detached}
 

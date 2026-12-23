@@ -26,6 +26,7 @@ from app.models.service import Service
 from app.models.shift_type import ShiftType
 from app.models.team import Team
 from app.models.trajet import Trajet
+from app.models.transport import Transport
 from app.models.transport_config import TransportConfig
 from app.models.user import User, UserRole
 from app.schemas.json_export import (
@@ -1249,7 +1250,13 @@ async def _run_replace_import(
     await db.execute(update(Team).values(manager_id=None))
 
     # Nettoyage des tables transport hors EXPORT_TABLES en ordre inverse des FK
-    for model in (AffectationAgentArret, Trajet, ArretNavette, TransportConfig):
+    for model in (
+        Transport,
+        AffectationAgentArret,
+        Trajet,
+        ArretNavette,
+        TransportConfig,
+    ):
         await db.execute(delete(model))
 
     # Suppression dans l'ordre inverse des clés étrangères

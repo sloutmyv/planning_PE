@@ -1,4 +1,5 @@
 import { apiFetch } from "./api";
+import type { TransportStatut, TypeTransport } from "./transportApi";
 
 export type PlanningPeriod = "1j" | "1w" | "1m" | "3m";
 export type PlanningViewMode = "planning" | "transport" | "base_vie";
@@ -109,6 +110,18 @@ export interface PlanningCellAssignment {
   equipe_id: number | null;
 }
 
+export interface PlanningTransportIndicator {
+  id: number;
+  date: string;
+  type: TypeTransport;
+  arret_navette_id: number;
+  arret_navette_nom: string;
+  trajet_id: number | null;
+  trajet_nom: string | null;
+  heure_estimee: string | null;
+  statut: TransportStatut;
+}
+
 export interface PlanningGridRow {
   user_id: number;
   matricule: string;
@@ -127,6 +140,7 @@ export interface PlanningGridRow {
   n_chambre: string | null;
   arret_navette: string | null;
   assignments: PlanningCellAssignment[];
+  transports?: PlanningTransportIndicator[];
 }
 
 export interface PlanningDeviation {

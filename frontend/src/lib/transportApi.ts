@@ -129,6 +129,87 @@ export interface ListAffectationsAgentArretParams {
   status?: AffectationAgentArretStatus;
 }
 
+export type TypeTransport = "aller" | "retour";
+
+export type TransportStatut = "planifie" | "confirme" | "annule";
+
+export interface TransportItem {
+  id: number;
+  user_id: number;
+  user_matricule: string | null;
+  user_nom: string | null;
+  user_prenom: string | null;
+  equipe_id: number | null;
+  equipe_nom: string | null;
+  service_id: number;
+  service_nom: string | null;
+  date: string;
+  type: TypeTransport;
+  arret_navette_id: number;
+  arret_navette_nom: string;
+  trajet_id: number | null;
+  trajet_nom: string | null;
+  statut: TransportStatut;
+  heure_estimee: string | null;
+  is_manual: boolean;
+  commentaire: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ListTransportsParams {
+  service_id?: number;
+  equipe_id?: number;
+  user_id?: number;
+  arret_navette_id?: number;
+  type?: TypeTransport;
+  statut?: TransportStatut;
+  date_debut?: string;
+  date_fin?: string;
+}
+
+export interface TransportGenerateRequest {
+  service_id: number;
+  date_debut: string;
+  date_fin: string;
+  equipe_ids?: number[] | null;
+  conserver_modifications?: boolean;
+  dry_run?: boolean;
+}
+
+export interface TransportGenerateResult {
+  service_id: number;
+  date_debut: string;
+  date_fin: string;
+  dry_run: boolean;
+  to_create: number;
+  to_update: number;
+  to_delete: number;
+  preserved: number;
+  skipped_no_arret: number;
+  total_targeted: number;
+}
+
+export interface TransportCreate {
+  user_id: number;
+  service_id: number;
+  date: string;
+  type: TypeTransport;
+  arret_navette_id: number;
+  trajet_id?: number | null;
+  statut?: TransportStatut;
+  heure_estimee?: string | null;
+  commentaire?: string | null;
+}
+
+export interface TransportUpdate {
+  arret_navette_id?: number;
+  trajet_id?: number | null;
+  statut?: TransportStatut;
+  heure_estimee?: string | null;
+  commentaire?: string | null;
+}
+
 export interface TransportConfig {
   id: number | null;
   service_id: number;
@@ -300,5 +381,57 @@ export async function upsertTransportConfig(
   return apiFetch<TransportConfig>(`/admin/transport/config/${serviceId}`, {
     method: "PUT",
     body: JSON.stringify(payload),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Planning Transport (génération & opérations)
+// ---------------------------------------------------------------------------
+
+export async function listTransports(
+  params: ListTransportsParams = {},
+): Promise<TransportItem[]> {
+  const qs = buildQueryString({
+    service_id: params.service_id,
+    equipe_id: params.equipe_id,
+    user_id: params.user_id,
+    arret_navette_id: params.arret_navette_id,
+    type: params.type,
+    statut: params.statut,
+    date_debut: params.date_debut,
+    date_fin: params.date_fin,
+  });
+  return apiFetch<TransportItem[]>(`/transport${qs}`);
+}
+
+export async function generateTransports(
+  payload: TransportGenerateRequest,
+): Promise<TransportGenerateResult> {
+  return apiFetch<TransportGenerateResult>("/transport/generate", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function createTransport(payload: TransportCreate): Promise<TransportItem> {
+  return apiFetch<TransportItem>("/transport", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateTransport(
+  id: number,
+  payload: TransportUpdate,
+): Promise<TransportItem> {
+  return apiFetch<TransportItem>(`/transport/${id}`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteTransport(id: number): Promise<void> {
+  return apiFetch<void>(`/transport/${id}`, {
+    method: "DELETE",
   });
 }

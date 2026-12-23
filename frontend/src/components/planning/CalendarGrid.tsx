@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { Bus } from "lucide-react";
 import type {
   DemiJournee,
   PlanningCellAssignment,
   PlanningGrid,
   PlanningGridRow,
+  PlanningTransportIndicator,
 } from "../../lib/planningApi";
 import ShiftBadge from "./ShiftBadge";
 import {
@@ -148,6 +150,17 @@ function formatShortDateDdMm(iso: string): string {
   const parts = iso.split("-");
   if (parts.length !== 3) return iso;
   return `${parts[2]}/${parts[1]}`;
+}
+
+function formatTransportTooltip(transports: PlanningTransportIndicator[]): string {
+  return transports
+    .map((item) => {
+      const direction = item.type === "aller" ? "Aller" : "Retour";
+      const trajet = item.trajet_nom ? ` (${item.trajet_nom})` : "";
+      const hour = item.heure_estimee ? ` à ${item.heure_estimee.slice(0, 5)}` : "";
+      return `${direction} — ${item.arret_navette_nom}${trajet}${hour}`;
+    })
+    .join(" | ");
 }
 
 function computeTooltipPosition(rect: DOMRect): {
@@ -387,6 +400,25 @@ export default function CalendarGrid({
     return map;
   }, [grid.rows, slotIndexByKey]);
 
+  const rowTransportDayMaps = useMemo(() => {
+    const maps = new Map<string, Map<string, PlanningTransportIndicator[]>>();
+    for (const row of grid.rows) {
+      const list = row.transports;
+      if (!list || list.length === 0) continue;
+      const byDay = new Map<string, PlanningTransportIndicator[]>();
+      for (const item of list) {
+        const existing = byDay.get(item.date);
+        if (existing) {
+          existing.push(item);
+        } else {
+          byDay.set(item.date, [item]);
+        }
+      }
+      maps.set(getRowKey(row), byDay);
+    }
+    return maps;
+  }, [grid.rows]);
+
   const deptRowSpans = useMemo(() => {
     const spans = new Map<number, { show: boolean; rowSpan: number; label: string }>();
     let i = 0;
@@ -526,6 +558,7 @@ export default function CalendarGrid({
             const rowKey = getRowKey(row);
             const cellMap = rowAssignmentMaps.get(rowKey);
             const mergedSpans = rowMergedSpans.get(rowKey);
+            const transportDayMap = rowTransportDayMaps.get(rowKey);
             const fullName = `${row.prenom} ${row.nom}`;
             const deptSpan = deptRowSpans.get(rowIndex);
 
@@ -823,6 +856,10 @@ export default function CalendarGrid({
               const isHoliday = holidaysByIso.has(day.iso);
               const cellAssignments = cellMap?.get(`${day.iso}|${slot.value}`) ?? [];
               const cellKey = `${rowKey}|${day.iso}|${slot.value}`;
+              const dayTransports =
+                slot.value === "07-19" ? (transportDayMap?.get(day.iso) ?? []) : [];
+              const transportTooltip =
+                dayTransports.length > 0 ? formatTransportTooltip(dayTransports) : "";
 
               const cellTone = isHoliday
                 ? "bg-amber-50/40"
@@ -858,6 +895,16 @@ export default function CalendarGrid({
                   onMouseLeave={clearTooltip}
                   className={`group/cell relative w-[44px] min-w-[44px] border-b ${borderClass} ${cellTone} p-0.5 align-middle`}
                 >
+                  {dayTransports.length > 0 && (
+                    <span
+                      data-testid="transport-indicator"
+                      title={transportTooltip}
+                      aria-label={transportTooltip}
+                      className="pointer-events-auto absolute top-0 left-0 z-20 inline-flex h-3 w-3 items-center justify-center rounded-full bg-blue-600/90 text-white shadow-sm"
+                    >
+                      <Bus className="h-2 w-2" aria-hidden="true" />
+                    </span>
+                  )}
                   {cellAssignments.length === 0 ? (
                     onCellClick ? (
                       <button

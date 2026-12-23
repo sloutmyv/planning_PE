@@ -14,6 +14,7 @@ from app.models.affectation_agent_arret import AffectationAgentArret
 from app.models.arret_navette import ArretNavette
 from app.models.service import Service
 from app.models.trajet import DirectionTrajet, Trajet
+from app.models.transport import Transport
 from app.models.transport_config import TransportConfig
 from app.models.user import User
 from app.schemas.common import PaginatedResponse, build_paginated
@@ -454,6 +455,38 @@ async def delete_arret_navette(
         if arret_id in (arrets_ordonnes or [])
     ]
 
+    transport_count = int(
+        (
+            await db.execute(
+                select(func.count(Transport.id)).where(
+                    Transport.arret_navette_id == arret_id
+                )
+            )
+        ).scalar_one()
+    )
+    transport_rows = [
+        (
+            row.id,
+            f"{row.date.isoformat()} ({row.type.value}) — {row.matricule} {row.prenom} {row.nom}",
+        )
+        for row in (
+            await db.execute(
+                select(
+                    Transport.id,
+                    Transport.date,
+                    Transport.type,
+                    User.matricule,
+                    User.prenom,
+                    User.nom,
+                )
+                .join(User, Transport.user_id == User.id)
+                .where(Transport.arret_navette_id == arret_id)
+                .order_by(Transport.date, Transport.type, Transport.id)
+                .limit(10)
+            )
+        ).all()
+    ]
+
     raise_conflict_in_use(
         entity="arret_navette",
         entity_id=arret_id,
@@ -471,6 +504,12 @@ async def delete_arret_navette(
                 "Trajets",
                 matching_trajets,
                 len(matching_trajets),
+            ),
+            build_link_group(
+                "transports",
+                "Transports",
+                transport_rows,
+                transport_count,
             ),
         ],
         detail="Impossible de supprimer cet arrêt navette car il est référencé par d'autres enregistrements",

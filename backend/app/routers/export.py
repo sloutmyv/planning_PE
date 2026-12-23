@@ -11,7 +11,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.deps import get_current_user, require_admin
 from app.core.exceptions import AppError
+from app.models.affectation_agent_arret import AffectationAgentArret
 from app.models.affectation_agent_poste import AffectationAgentPoste
+from app.models.arret_navette import ArretNavette
 from app.models.assignment import Assignment, AssignmentStatut
 from app.models.departement import Departement
 from app.models.equipe_poste import EquipePoste
@@ -21,6 +23,8 @@ from app.models.poste import Poste
 from app.models.service import Service
 from app.models.shift_type import ShiftType
 from app.models.team import Team
+from app.models.trajet import Trajet
+from app.models.transport import Transport, TransportStatut, TypeTransport
 from app.models.user import User, UserRole
 from app.schemas.json_export import JsonExportDump, JsonImportOut
 from app.services.json_export import build_json_dump, import_json_dump
@@ -615,6 +619,121 @@ async def _fetch_transport_rows(
     poste_id: int | None,
     user_id: int | None,
 ) -> tuple[str, list[dict[str, Any]]]:
+    resolved_service, resolved_dept, effective_service_id, allowed_team_ids, is_empty = (
+        await _enforce_strict_rbac_filters(
+            db,
+            current_user,
+            service_id=service_id,
+            departement_id=departement_id,
+            equipe_id=equipe_id,
+            user_id=user_id,
+        )
+    )
+    scope_label = await _build_scope_label(
+        db,
+        resolved_service=resolved_service,
+        resolved_dept=resolved_dept,
+        equipe_id=equipe_id,
+        poste_id=poste_id,
+    )
+    if is_empty:
+        return scope_label, []
+
+    eff_dept_id = func.coalesce(User.departement_id, Team.departement_id)
+    tr_stmt = (
+        select(Transport, User, Team, ArretNavette, Trajet)
+        .join(User, Transport.user_id == User.id)
+        .join(ArretNavette, Transport.arret_navette_id == ArretNavette.id)
+        .outerjoin(Trajet, Transport.trajet_id == Trajet.id)
+        .outerjoin(Team, User.equipe_id == Team.id)
+        .where(
+            Transport.date >= start_date,
+            Transport.date <= end_date,
+            Transport.statut != TransportStatut.annule,
+            User.is_vacant_placeholder.is_(False),
+        )
+    )
+    if current_user.role == UserRole.agent:
+        tr_stmt = tr_stmt.where(User.id == current_user.id)
+    elif current_user.role == UserRole.manager:
+        assert allowed_team_ids is not None
+        if not allowed_team_ids:
+            return scope_label, []
+        tr_stmt = tr_stmt.where(User.equipe_id.in_(allowed_team_ids))
+
+    if effective_service_id is not None:
+        tr_stmt = tr_stmt.where(Transport.service_id == effective_service_id)
+    if departement_id is not None:
+        tr_stmt = tr_stmt.where(eff_dept_id == departement_id)
+    if equipe_id is not None:
+        tr_stmt = tr_stmt.where(User.equipe_id == equipe_id)
+    if user_id is not None:
+        tr_stmt = tr_stmt.where(User.id == user_id)
+
+    tr_stmt = tr_stmt.order_by(
+        Transport.date.asc(),
+        Transport.type.asc(),
+        User.nom.asc(),
+        User.prenom.asc(),
+        Transport.id.asc(),
+    )
+    persisted_rows = (await db.execute(tr_stmt)).all()
+
+    if persisted_rows:
+        tr_user_ids = sorted({user.id for _tr, user, _team, _arret, _trajet in persisted_rows})
+        aff_poste_rows = (
+            await db.execute(
+                select(AffectationAgentPoste, Poste)
+                .join(Poste, AffectationAgentPoste.poste_id == Poste.id)
+                .where(
+                    AffectationAgentPoste.user_id.in_(tr_user_ids),
+                    AffectationAgentPoste.date_debut <= end_date,
+                    or_(
+                        AffectationAgentPoste.date_fin.is_(None),
+                        AffectationAgentPoste.date_fin >= start_date,
+                    ),
+                )
+                .order_by(
+                    AffectationAgentPoste.date_debut.desc(),
+                    AffectationAgentPoste.id.desc(),
+                )
+            )
+        ).all()
+        postes_by_user: dict[int, list[tuple[AffectationAgentPoste, Poste]]] = {}
+        for aff_p, poste_obj in aff_poste_rows:
+            postes_by_user.setdefault(aff_p.user_id, []).append((aff_p, poste_obj))
+
+        persisted_result: list[dict[str, Any]] = []
+        for tr, user, team, arret, trajet in persisted_rows:
+            active_poste: Poste | None = None
+            for aff_p, poste_obj in postes_by_user.get(user.id, []):
+                if aff_p.date_debut <= tr.date and (
+                    aff_p.date_fin is None or aff_p.date_fin >= tr.date
+                ):
+                    active_poste = poste_obj
+                    break
+            if poste_id is not None and (
+                active_poste is None or active_poste.id != poste_id
+            ):
+                continue
+            persisted_result.append(
+                {
+                    "date": tr.date,
+                    "creneau": "Aller" if tr.type == TypeTransport.aller else "Retour",
+                    "agent": f"{user.nom} {user.prenom}".strip(),
+                    "equipe": team.nom if team is not None else "-",
+                    "poste": active_poste.nom if active_poste is not None else "-",
+                    "arret_navette": arret.nom,
+                    "trajet": trajet.nom if trajet is not None else None,
+                    "heure": (
+                        tr.heure_estimee.strftime("%H:%M")
+                        if tr.heure_estimee is not None
+                        else "-"
+                    ),
+                }
+            )
+        return scope_label, persisted_result
+
     scope_label, raw_rows = await _query_worked_assignments(
         db,
         current_user,
@@ -626,9 +745,46 @@ async def _fetch_transport_rows(
         poste_id=poste_id,
         user_id=user_id,
     )
+    aff_arret_by_user: dict[int, list[tuple[AffectationAgentArret, ArretNavette]]] = {}
+    if raw_rows:
+        raw_user_ids = sorted({user.id for _assign, user, _st, _p, _t, _pj in raw_rows})
+        aff_arret_rows = (
+            await db.execute(
+                select(AffectationAgentArret, ArretNavette)
+                .join(
+                    ArretNavette,
+                    AffectationAgentArret.arret_navette_id == ArretNavette.id,
+                )
+                .where(
+                    AffectationAgentArret.user_id.in_(raw_user_ids),
+                    ArretNavette.actif.is_(True),
+                    AffectationAgentArret.date_debut <= end_date,
+                    or_(
+                        AffectationAgentArret.date_fin.is_(None),
+                        AffectationAgentArret.date_fin >= start_date,
+                    ),
+                )
+                .order_by(
+                    AffectationAgentArret.date_debut.desc(),
+                    AffectationAgentArret.id.desc(),
+                )
+            )
+        ).all()
+        for aff_a, arret_obj in aff_arret_rows:
+            aff_arret_by_user.setdefault(aff_a.user_id, []).append((aff_a, arret_obj))
+
     result: list[dict[str, Any]] = []
     for assign, user, _st, poste, team, plan_j in raw_rows:
         creneau = "Jour (07-19)" if assign.demi_journee.value == "07-19" else "Nuit (19-07)"
+        resolved_arret_nom: str | None = None
+        for aff_a, arret_obj in aff_arret_by_user.get(user.id, []):
+            if aff_a.date_debut <= assign.date and (
+                aff_a.date_fin is None or aff_a.date_fin >= assign.date
+            ):
+                resolved_arret_nom = arret_obj.nom
+                break
+        if resolved_arret_nom is None:
+            resolved_arret_nom = getattr(user, "arret_navette", None)
         result.append(
             {
                 "date": assign.date,
@@ -636,7 +792,7 @@ async def _fetch_transport_rows(
                 "agent": f"{user.nom} {user.prenom}".strip(),
                 "equipe": team.nom if team is not None else "-",
                 "poste": poste.nom if poste is not None else "-",
-                "arret_navette": getattr(user, "arret_navette", None),
+                "arret_navette": resolved_arret_nom,
                 "heure": _format_assignment_hours(assign, plan_j),
             }
         )
