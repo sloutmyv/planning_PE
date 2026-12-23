@@ -349,10 +349,22 @@ Il manque des heures dans le PHI.
 
 ### 5.3 Détection visuelle de déviations
 
-- Indicateur rouge sur l'agent si écart
-- Indicateur rouge sur la semaine ou la journée
-- Détail du seuil dépassé au click
-- Export rapport non-conformité
+Les 5 seuils globaux visuels évalués par le moteur de déviations (`GET /api/v1/planning/deviations` et grille `/planning`) sont :
+
+| Code règle | Seuil global | Portée (`scope`) |
+|------------|--------------|------------------|
+| `DUREE_JOUR_MAX` | 12h max / jour | `jour` |
+| `REPOS_MIN` | 10h min entre deux créneaux travaillés | `jour` |
+| `DUREE_SEMAINE_MAX` | 48h max / semaine ISO | `semaine` |
+| `JOURS_CONSECUTIFS_MAX` | 6 jours travaillés consécutifs max | `jour` |
+| `REPOS_HEBDO_MIN` | 24h consécutives de repos / semaine ISO | `semaine` |
+
+- **Fenêtre élargie** : le calcul déborde volontairement aux bords de la période affichée et couvre les **semaines ISO complètes** (lundi → dimanche) afin d'éviter les faux négatifs ou faux positifs en limite de mois/semaine.
+- **Créneaux ignorés** : les types d'horaire non travaillés (`REPOS`, `FERIE`, `CP`, `CP_PREV`, `RC`, `JF`, `CS`, `MALADIE`, `ABS_INJ`, `GREVE`, `VACANT`) ainsi que les statuts `annule` et `absent` ne sont pas comptabilisés comme temps travaillé.
+- **Restitution UI** :
+  - Indicateur rouge sur l'agent, la journée ou la semaine concernée ;
+  - Détail de la règle violée accessible au survol et au clic (fermeture par touche `Escape`) ;
+  - Export rapport non-conformité.
 
 ## 6. Repos Compensateur (RC)
 
@@ -557,15 +569,11 @@ User A demande → User B accepte → Manager valide → Effectif
 ### 11.1 Vue service / département (accueil)
 
 - **Cloisonnement par Service** : les profils `cadre`, `manager` et `agent` ne voient que le **Service** auquel ils sont rattachés ; `admin` peut consulter tous les services.
-- Planning du service/département, toutes équipes, 1 mois par défaut
-- Topbar réductible
-- Filtres : département, équipe, poste, type horaire
-- Affichage : 1j / 1w / 1m / 3m
-- Grille : département, équipe, agent, chambre (via jointure période), navette (via jointure période) + jours
-- Demi-journées : 07-19 et 19-07
-- Click demi-journée → modification
-- Indicateur rouge déviation
-- Indicateur transport
+- **Période & navigation** : planning du service/département (1 mois par défaut), topbar / barre de filtres réductible, affichage `1j` / `1 sem.` / `1 mois` / `3 mois` (`1j` / `1w` / `1m` / `3m`), boutons `Précédent` / `Suivant` / `Aujourd'hui`.
+- **Filtres & deep link URL** : filtres en cascade `Service` → `Département` → `Équipe`, ainsi que `Poste` et `Type horaire` (avec mise en valeur visuelle des créneaux correspondants) ; l'état des filtres et de la période est synchronisé dans les paramètres d'URL (deep link partageable).
+- **Grille Phase 4** : colonnes sticky à gauche **`Département`**, **`Équipe`**, **`Poste`**, **`Agent`** + colonnes de jours découpées en demi-journées fixes **`07-19`** et **`19-07`**. *(Les colonnes `N° chambre` et `Arrêt navette` via jointure périodique sont différées en Phase 6.)*
+- **Édition demi-journée avec override** : clic sur une demi-journée → modale créneau (lecture seule pour le rôle `agent`, éditable selon `can_edit` pour `admin` / `cadre` / `manager`), pré-vérification temps réel des conflits (`CONFLICT_MAX_DAILY_HOURS`, `CONFLICT_REST_MIN`), possibilité d'override avec justification obligatoire (`is_manual = true`, `override_reason`, `override_by`).
+- **Indicateurs** : mise à jour immédiate des indicateurs rouges de déviation après toute création, modification ou suppression de créneau ; indicateur transport *(Phase 6)*.
 
 ### 11.2 Autres vues
 

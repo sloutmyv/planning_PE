@@ -123,60 +123,137 @@ Invalide les tokens (blacklist Redis + suppression cookie).
 
 ## 2. Planning
 
+### GET /planning/meta
+
+Retourne les référentiels légers nécessaires aux filtres et sélecteurs de la vue planning. Accessible à **tous les rôles authentifiés** (contourne `/admin/*`, protégé par `AdminGuardMiddleware`).
+
+- **Cloisonnement** : pour les profils non `admin` (`cadre`, `manager`, `agent`), `services`, `departements`, `equipes` et `postes` sont strictement filtrés sur `current_user.service_id` (listes vides si `service_id` est `null`). Pour `admin`, tous les services sont retournés.
+- **Valeurs par défaut** : `default_service_id` (service de l'utilisateur ou premier service accessible) et `default_departement_id` (département de l'utilisateur s'il est dans le périmètre).
+
+**Response 200 (`PlanningMetaOut`)**
+```json
+{
+  "services": [{"id": 1, "code": "PRONY", "nom": "Centrale Prony"}],
+  "departements": [{"id": 2, "code": "EXP", "nom": "Exploitation", "service_id": 1, "ordre": 10}],
+  "equipes": [{"id": 5, "nom": "Équipe A", "departement_id": 2, "service_id": 1, "couleur": "#3B82F6", "ordre": 10}],
+  "postes": [{"id": 10, "nom": "Opérateur"}],
+  "shift_types": [{"id": 3, "code": "JT", "nom": "Jour travaillé", "couleur": "#3B82F6", "utilisable_dans_roulement": true}],
+  "default_service_id": 1,
+  "default_departement_id": 2
+}
+```
+
 ### GET /planning/departement
 
-Vue département (page d'accueil).
+Vue planning par service / département (page d'accueil `/planning`). Cloisonnée par `service_id` pour les profils non `admin`.
 
 **Query params**
 | Param | Type | Défaut | Description |
 |-------|------|--------|-------------|
 | date | date | aujourd'hui | Jour de référence |
-| departement_id | int | user.departement_id | Département |
 | period | string | `1m` | `1j`, `1w`, `1m`, `3m` |
+| service_id | int | service de l'utilisateur | Service |
+| departement_id | int | — | Filtre département |
 | equipe_id | int | — | Filtre équipe |
 | poste_id | int | — | Filtre poste |
 | type_horaire_id | int | — | Filtre type horaire |
 
-**Response 200**
+**Response 200 (`PlanningGridOut`)**
 ```json
 {
+  "period": "1m",
+  "reference_date": "2026-12-15",
   "period_start": "2026-12-01",
   "period_end": "2026-12-31",
-  "departement": {"id": 2, "nom": "Exploitation", "code": "EXP"},
-  "equipes": [
+  "service": {"id": 1, "code": "PRONY", "nom": "Centrale Prony"},
+  "departement": {"id": 2, "code": "EXP", "nom": "Exploitation", "service_id": 1, "ordre": 10},
+  "rows": [
     {
-      "id": 5,
-      "nom": "Équipe A",
-      "couleur": "#3B82F6",
-      "postes": [
+      "user_id": 1,
+      "matricule": "E2884",
+      "nom": "Dupont",
+      "prenom": "Jean",
+      "departement_id": 2,
+      "departement_nom": "Exploitation",
+      "equipe_id": 5,
+      "equipe_nom": "Équipe A",
+      "equipe_couleur": "#3B82F6",
+      "poste_id": 10,
+      "poste_nom": "Opérateur",
+      "poste_ordre": 10,
+      "can_edit": true,
+      "n_chambre": null,
+      "arret_navette": null,
+      "assignments": [
         {
-          "id": 10,
-          "nom": "Opérateur",
-          "agents": [
-            {
-              "id": 1,
-              "matricule": "E2884",
-              "nom": "Dupont",
-              "prenom": "Jean",
-              "n_chambre": "B204",
-              "arret_navette": "Centre-ville",
-              "assignments": [
-                {"date": "2026-12-01", "demi_journee": "07-19", "type_horaire_code": "JT", "type_horaire_nom": "Jour travaillé", "type_horaire_couleur": "#3B82F6", "statut": "confirme"},
-                {"date": "2026-12-01", "demi_journee": "19-07", "type_horaire_code": "REPOS", "type_horaire_nom": "Repos", "type_horaire_couleur": "#6B7280", "statut": "planifie"}
-              ]
-            }
-          ]
+          "id": 102,
+          "date": "2026-12-01",
+          "demi_journee": "07-19",
+          "type_horaire_id": 3,
+          "type_horaire_code": "JT",
+          "type_horaire_nom": "Jour travaillé",
+          "type_horaire_couleur": "#3B82F6",
+          "heure_debut": "07:00:00",
+          "heure_fin": "19:00:00",
+          "statut": "confirme",
+          "is_manual": false,
+          "override_reason": null,
+          "poste_id": 10,
+          "equipe_id": 5
         }
       ]
     }
   ],
   "deviations": [
-    {"user_id": 1, "date": "2026-12-05", "regle": "REPOS_MIN", "detail": "Repos 10h non respecté"}
+    {
+      "user_id": 1,
+      "date": "2026-12-05",
+      "regle": "REPOS_MIN",
+      "libelle": "Repos quotidien minimum",
+      "detail": "Repos 10h non respecté",
+      "scope": "jour",
+      "week_start": null,
+      "week_end": null
+    }
   ]
 }
 ```
 
-**Note** : `n_chambre` et `arret_navette` sont calculés par jointure sur les tables d'affectation périodiques (`AffectationAgentChambre`, `AffectationAgentArret`) à la date du planning.
+**Note** : `can_edit` reflète les droits d'écriture de l'utilisateur courant sur la ligne. `n_chambre` et `arret_navette` restent présents dans le contrat mais valent `null` en Phase 4 (affectations périodiques chambre/navette différées en Phase 6).
+
+### GET /planning/deviations
+
+Calcule et retourne les déviations visuelles détectées sur les règles métier globales pour un agent et une plage de dates.
+
+**Query params**
+| Param | Type | Défaut | Description |
+|-------|------|--------|-------------|
+| user_id | int | requis | Identifiant de l'agent |
+| date_debut | date | requis | Début de la période analysée |
+| date_fin | date | requis | Fin de la période analysée |
+
+**Règles vérifiées (5 seuils globaux)** :
+- `DUREE_JOUR_MAX` : durée travaillée max/jour (12h)
+- `REPOS_MIN` : repos quotidien minimum entre deux créneaux travaillés (10h)
+- `DUREE_SEMAINE_MAX` : durée travaillée max/semaine ISO (48h)
+- `JOURS_CONSECUTIFS_MAX` : nombre maximal de jours travaillés consécutifs (6 jours)
+- `REPOS_HEBDO_MIN` : repos hebdomadaire consécutif minimum (24h)
+
+**Response 200 (`list[PlanningDeviationOut]`)**
+```json
+[
+  {
+    "user_id": 1,
+    "date": "2026-12-05",
+    "regle": "REPOS_MIN",
+    "libelle": "Repos quotidien minimum",
+    "detail": "Repos 10h non respecté (8h00)",
+    "scope": "jour",
+    "week_start": null,
+    "week_end": null
+  }
+]
+```
 
 ### GET /planning/user/{user_id}
 
@@ -358,11 +435,23 @@ Régénérer (ou prévisualiser avec `dry_run: true`) le planning d'une ou plusi
 
 ## 3. Affectations (Assignments)
 
-### POST /assignments
+**Droits RBAC** appliqués sur tous les endpoints d'écriture et de pré-vérification (`/assignments/check`, `POST /assignments`, `PUT /assignments/{id}`, `DELETE /assignments/{id}`) :
+| Rôle | Périmètre d'écriture | Erreur hors périmètre |
+|------|----------------------|-----------------------|
+| `admin` | Tous les services | — |
+| `cadre` | Son service de rattachement (`service_id`) | `403 SERVICE_ACCESS_DENIED` |
+| `manager` | Son équipe (`equipe_id == team.id` ou `team.manager_id == current_user.id`) | `403 TEAM_ACCESS_DENIED` |
+| `agent` | Lecture seule (aucune écriture) | `403 PLANNING_WRITE_DENIED` |
 
-Créer/modifier une affectation (demi-journée).
+### POST /assignments/check
 
-**Request**
+Vérification temps réel des conflits d'un créneau avant enregistrement (ignore les types non travaillés et les statuts `annule` / `absent`).
+
+**Règles vérifiées** :
+- `CONFLICT_MAX_DAILY_HOURS` : amplitude journalière maximale dépassée (12h / 720 min) ;
+- `CONFLICT_REST_MIN` : repos quotidien insuffisant entre deux créneaux travaillés (10h / 600 min).
+
+**Request (`AssignmentCheckRequest`)**
 ```json
 {
   "user_id": 1,
@@ -370,48 +459,117 @@ Créer/modifier une affectation (demi-journée).
   "demi_journee": "07-19",
   "type_horaire_id": 3,
   "statut": "planifie",
+  "heure_debut": "07:00:00",
+  "heure_fin": "19:00:00",
+  "assignment_id": null
+}
+```
+
+**Response 200 (`AssignmentCheckOut`)**
+```json
+{
+  "has_conflicts": true,
+  "conflicts": [
+    {
+      "code": "CONFLICT_REST_MIN",
+      "detail": "Repos quotidien insuffisant (8h00 < 10h00 requis) par rapport au créneau du 2026-12-21 (19-07)",
+      "context": {
+        "rest_minutes": 480,
+        "min_rest_minutes": 600,
+        "conflict_date": "2026-12-21",
+        "conflict_demi_journee": "19-07"
+      }
+    }
+  ]
+}
+```
+
+### POST /assignments
+
+Crée ou met à jour manuellement une affectation (upsert sur `(user_id, date, demi_journee)`). Positionne systématiquement `is_manual = true`.
+
+- **Création** : retourne **`201 Created`**.
+- **Mise à jour (upsert)** : retourne **`200 OK`**.
+
+**Request (`AssignmentCreateRequest`)**
+```json
+{
+  "user_id": 1,
+  "date": "2026-12-22",
+  "demi_journee": "07-19",
+  "type_horaire_id": 3,
+  "equipe_id": 5,
+  "poste_id": 10,
+  "heure_debut": "07:00:00",
+  "heure_fin": "19:00:00",
+  "statut": "planifie",
   "override": false,
   "override_reason": null
 }
 ```
 
-**Response 201**
+**Response 201 / 200 (`AssignmentOut`)**
 ```json
 {
   "id": 102,
   "user_id": 1,
+  "user_matricule": "E2884",
+  "user_nom": "Dupont",
+  "user_prenom": "Jean",
+  "equipe_id": 5,
+  "equipe_nom": "Équipe A",
+  "poste_id": 10,
+  "poste_nom": "Opérateur",
   "date": "2026-12-22",
   "demi_journee": "07-19",
-  "type_horaire": {"id": 3, "code": "JT", "nom": "Jour travaillé", "couleur": "#3B82F6"},
+  "type_horaire_id": 3,
+  "type_horaire_code": "JT",
+  "type_horaire_nom": "Jour travaillé",
+  "type_horaire_couleur": "#3B82F6",
+  "plan_journalier_id": null,
+  "heure_debut": "07:00:00",
+  "heure_fin": "19:00:00",
   "statut": "planifie",
-  "created_by": 5,
-  "created_at": "2026-12-20T10:30:00Z"
+  "is_manual": true,
+  "override_reason": null,
+  "created_at": "2026-12-20T10:30:00Z",
+  "updated_at": "2026-12-20T10:30:00Z"
 }
 ```
 
-**Response 409** (conflit, override possible)
+**Response 409** (conflit `CONFLICT_MAX_DAILY_HOURS` ou `CONFLICT_REST_MIN`, override possible)
 ```json
 {
-  "detail": "Conflit : repos minimum 10h non respecté",
+  "detail": "Repos quotidien insuffisant (8h00 < 10h00 requis) par rapport au créneau du 2026-12-21 (19-07)",
   "code": "CONFLICT_REST_MIN",
-  "override_possible": true,
+  "field": null,
   "context": {
-    "previous_end": "2026-12-21T23:00:00",
-    "new_start": "2026-12-22T07:00:00",
-    "rest_hours": 8
+    "override_possible": true,
+    "conflicts": [
+      {
+        "code": "CONFLICT_REST_MIN",
+        "detail": "Repos quotidien insuffisant (8h00 < 10h00 requis) par rapport au créneau du 2026-12-21 (19-07)",
+        "context": {
+          "rest_minutes": 480,
+          "min_rest_minutes": 600,
+          "conflict_date": "2026-12-21",
+          "conflict_demi_journee": "19-07"
+        }
+      }
+    ]
   }
 }
 ```
 
-**Override** : Renvoyer la requête avec `"override": true, "override_reason": "Urgence opérationnelle"`.
+**Override** : renvoyer la requête avec `"override": true, "override_reason": "Urgence opérationnelle"`. Si `override = true` et que `override_reason` est vide ou absent, l'API renvoie **`422 OVERRIDE_REASON_REQUIRED`** (`field: "override_reason"`).
 
 ### PUT /assignments/{id}
 
-Modifier une affectation.
+Modifie partiellement un créneau existant (`type_horaire_id?`, `statut?`, `heure_debut?`, `heure_fin?`, `override`, `override_reason?`). Positionne `is_manual = true`, applique les mêmes règles de détection de conflits et de justification d'override (`409` / `422 OVERRIDE_REASON_REQUIRED`) et retourne `200 OK` (`AssignmentOut`).
 
 ### DELETE /assignments/{id}
 
-Supprimer (soft delete).
+Supprime le créneau de planning existant et retourne **`204 No Content`**.
 
 ---
 

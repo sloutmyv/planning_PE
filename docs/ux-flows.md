@@ -24,32 +24,35 @@
 
 ```
 [Dashboard /planning]
-  → Vue département par défaut : toutes les équipes, 1 mois
-  → Topbar réductible
-  → Filtres : département, équipe, poste, type horaire
-  → Affichage : 1j / 1w / 1m / 3m
-  → Navigation : précédent / suivant / aujourd'hui
-  → Click demi-journée → popup modification (selon droits)
+  → Vue service/département par défaut : toutes les équipes, 1 mois
+  → Barre de navigation et de filtres réductible
+  → Période : 1j / 1 sem. / 1 mois / 3 mois
+  → Navigation : Précédent / Suivant / Aujourd'hui
+  → Filtres en cascade : Service → Département → Équipe, plus Poste et Type horaire
+      • Le filtre Type horaire met visuellement en valeur les créneaux correspondants
+  → Deep link URL : période et filtres synchronisés dans l'URL
+  → Click demi-journée → modale créneau (lecture seule pour agent, éditable selon droits)
 ```
 
-**Structure grille (de gauche à droite)**
+**Structure grille (de gauche à droite, Phase 4)**
 | Colonne | Contenu | Source |
 |---------|---------|--------|
-| Département | Nom | `Departement.nom` |
-| Équipe | Nom | `Team.nom` |
-| Agent | Nom + prénom | `User.nom` + `User.prenom` |
-| N° chambre | Numéro | `AffectationAgentChambre` (période courante) |
-| Arrêt navette | Point ramassage | `AffectationAgentArret` (période courante) |
-| Planning | Demi-journées | `Assignment` |
+| Département *(sticky)* | Nom | `Departement.nom` |
+| Équipe *(sticky)* | Nom | `Team.nom` |
+| Poste *(sticky)* | Nom | `Poste.nom` |
+| Agent *(sticky)* | Nom + prénom | `User.nom` + `User.prenom` |
+| Planning | Demi-journées `07-19` / `19-07` | `Assignment` |
+
+*(Les colonnes `N° chambre` et `Arrêt navette` issues de `AffectationAgentChambre` / `AffectationAgentArret` sont différées en Phase 6.)*
 
 **Demi-journées**
 - 07:00→19:00 (jour) et 19:00→07:00 (nuit)
 - Couleur par type d'horaire
-- Indicateur transport : icône si transport planifié
+- Indicateur transport *(Phase 6)* : icône si transport planifié
 
-**Indicateurs déviation**
-- Point rouge sur agent/journée/semaine
-- Click → détail règle violée
+**Indicateurs déviation (`DeviationIndicator`)**
+- Point rouge sur agent / journée / semaine
+- Survol + clic → panneau/tooltip de détail des règles violées (fermeture par touche `Escape`)
 
 ### 1.3 Onglet Transport
 
@@ -100,15 +103,18 @@
 
 ```
 [Vue planning] → Click demi-journée
-  → Popup : sélection type horaire
-  → Vérification conflits (double affectation, repos min)
-  → Si OK : affectation créée/modifiée
-  → Si conflit : message + possibilité override (avec justification)
+  → Modale créneau :
+      • Mode lecture seule pour `agent` (ou ligne non éditable : consultation des détails uniquement)
+      • Mode édition (`admin` / `cadre` / `manager` sur son périmètre) : sélection type horaire, horaires et statut
+  → Vérification temps réel (`POST /assignments/check` : amplitude max 12h, repos min 10h)
+  → Si OK : affectation créée (`201`) ou mise à jour (`200`), marquée `is_manual = true`
+  → Si conflit (`409`) : message détaillé + possibilité d'override (avec justification obligatoire)
+  → Après enregistrement ou suppression : mise à jour immédiate des indicateurs de déviation
 ```
 
 **Override**
-- Checkbox "Forcer" + champ "Justification"
-- Audit : `override_by`, `override_reason`, `override_at`
+- Checkbox "Forcer" + champ "Justification" obligatoire (`422 OVERRIDE_REASON_REQUIRED` si vide)
+- Audit : `override_by`, `override_reason`, `updated_by`
 
 ### 2.3 Régénération planning
 
