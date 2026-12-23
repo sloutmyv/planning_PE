@@ -3,6 +3,7 @@ import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
 import {
   ArrowLeft,
   Building2,
+  Bus,
   CalendarDays,
   CalendarRange,
   ClipboardList,
@@ -43,6 +44,7 @@ const ADMIN_NAV_ITEMS: NavItem[] = [
   { label: "Plans roulement", to: "/admin/plans-roulement", icon: Repeat },
   { label: "Affectations", to: "/admin/affectations", icon: CalendarRange },
   { label: "Jours fériés", to: "/admin/jours-feries", icon: CalendarDays },
+  { label: "Transport", to: "/admin/transport", icon: Bus },
   { label: "Exports & Sauvegarde", to: "/admin/sauvegarde", icon: Database },
   { label: "Paramètres", icon: Settings, disabled: true },
   { label: "Journal", icon: FileText, disabled: true },

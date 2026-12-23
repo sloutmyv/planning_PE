@@ -26,6 +26,7 @@ from app.routers.admin_plans_journalier import router as admin_plans_journalier_
 from app.routers.admin_plans_roulement import router as admin_plans_roulement_router
 from app.routers.admin_postes import router as admin_postes_router
 from app.routers.admin_services import router as admin_services_router
+from app.routers.admin_transport import router as admin_transport_router
 from app.routers.admin_types_horaire import router as admin_types_horaire_router
 from app.schemas.admin import (
     AdminDashboardCounts,
@@ -45,6 +46,7 @@ router.include_router(admin_types_horaire_router)
 router.include_router(admin_plans_journalier_router)
 router.include_router(admin_plans_roulement_router)
 router.include_router(admin_jours_feries_router)
+router.include_router(admin_transport_router)
 
 _DASHBOARD_MODELS: tuple[tuple[str, type[Any]], ...] = (
     ("services", Service),

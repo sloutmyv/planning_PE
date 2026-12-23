@@ -10,8 +10,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.exceptions import AppError
+from app.models.affectation_agent_arret import AffectationAgentArret
 from app.models.affectation_agent_poste import AffectationAgentPoste
 from app.models.affectation_plan_poste import AffectationPlanPoste
+from app.models.arret_navette import ArretNavette
 from app.models.assignment import Assignment
 from app.models.departement import Departement
 from app.models.equipe_poste import EquipePoste
@@ -23,6 +25,8 @@ from app.models.poste import Poste
 from app.models.service import Service
 from app.models.shift_type import ShiftType
 from app.models.team import Team
+from app.models.trajet import Trajet
+from app.models.transport_config import TransportConfig
 from app.models.user import User, UserRole
 from app.schemas.json_export import (
     JsonExportAffectationAgentPoste,
@@ -1243,6 +1247,10 @@ async def _run_replace_import(
 
     # Rupture de la circularité teams.manager_id -> users.id avant suppression
     await db.execute(update(Team).values(manager_id=None))
+
+    # Nettoyage des tables transport hors EXPORT_TABLES en ordre inverse des FK
+    for model in (AffectationAgentArret, Trajet, ArretNavette, TransportConfig):
+        await db.execute(delete(model))
 
     # Suppression dans l'ordre inverse des clés étrangères
     for _table_name, model in reversed(_TABLE_MODELS):

@@ -9,7 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.deps import require_admin
 from app.core.exceptions import AppError
+from app.models.affectation_agent_arret import AffectationAgentArret
 from app.models.affectation_agent_poste import AffectationAgentPoste
+from app.models.arret_navette import ArretNavette
 from app.models.assignment import Assignment
 from app.models.departement import Departement
 from app.models.equipe_poste import EquipePoste
@@ -386,6 +388,35 @@ async def delete_agent(
         ).all()
     ]
 
+    aff_arret_count = int(
+        (
+            await db.execute(
+                select(func.count(AffectationAgentArret.id)).where(
+                    AffectationAgentArret.user_id == agent_id
+                )
+            )
+        ).scalar_one()
+    )
+    aff_arret_rows = [
+        (row.id, f"{row.arret_nom} ({row.date_debut.isoformat()})")
+        for row in (
+            await db.execute(
+                select(
+                    AffectationAgentArret.id,
+                    AffectationAgentArret.date_debut,
+                    ArretNavette.nom.label("arret_nom"),
+                )
+                .join(
+                    ArretNavette,
+                    AffectationAgentArret.arret_navette_id == ArretNavette.id,
+                )
+                .where(AffectationAgentArret.user_id == agent_id)
+                .order_by(AffectationAgentArret.date_debut, AffectationAgentArret.id)
+                .limit(10)
+            )
+        ).all()
+    ]
+
     raise_conflict_in_use(
         entity="agent",
         entity_id=agent_id,
@@ -406,6 +437,12 @@ async def delete_agent(
                 "Créneaux de planning",
                 assign_rows,
                 assign_count,
+            ),
+            build_link_group(
+                "affectations_agent_arret",
+                "Affectations arrêt navette",
+                aff_arret_rows,
+                aff_arret_count,
             ),
         ],
         detail="Impossible de supprimer cet agent car il est référencé par d'autres enregistrements",
@@ -444,15 +481,23 @@ async def detach_agent_links(
     assign_res = await db.execute(
         delete(Assignment).where(Assignment.user_id == agent_id)
     )
+    aff_arret_res = await db.execute(
+        delete(AffectationAgentArret).where(
+            AffectationAgentArret.user_id == agent_id
+        )
+    )
     await db.commit()
 
-    return {
-        "detached": {
-            "managed_teams": int(mgr_res.rowcount or 0),
-            "affectations_agent_poste": int(aff_res.rowcount or 0),
-            "assignments": int(assign_res.rowcount or 0),
-        }
+    detached: dict[str, int] = {
+        "managed_teams": int(mgr_res.rowcount or 0),
+        "affectations_agent_poste": int(aff_res.rowcount or 0),
+        "assignments": int(assign_res.rowcount or 0),
     }
+    aff_arret_detached = int(aff_arret_res.rowcount or 0)
+    if aff_arret_detached > 0:
+        detached["affectations_agent_arret"] = aff_arret_detached
+
+    return {"detached": detached}
 
 
 @router.get("/{agent_id}/affectations", response_model=list[AgentAffectationOut])

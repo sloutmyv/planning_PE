@@ -1,17 +1,20 @@
 """Endpoints CRUD d'administration pour les Services."""
 from fastapi import APIRouter, Depends, Query, Response, status
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.deps import require_admin
 from app.core.exceptions import AppError
+from app.models.arret_navette import ArretNavette
 from app.models.departement import Departement
 from app.models.jour_ferie import JourFerie
 from app.models.plan_roulement import PlanRoulement
 from app.models.plan_roulement_journalier import PlanRoulementJournalier
 from app.models.service import Service
+from app.models.trajet import Trajet
+from app.models.transport_config import TransportConfig
 from app.models.user import User
 from app.schemas.common import PaginatedResponse, build_paginated
 from app.schemas.service import (
@@ -256,6 +259,74 @@ async def delete_service(
         ).all()
     ]
 
+    arret_count = int(
+        (
+            await db.execute(
+                select(func.count(ArretNavette.id)).where(
+                    ArretNavette.service_id == service_id
+                )
+            )
+        ).scalar_one()
+    )
+    arret_rows = [
+        (row.id, row.nom)
+        for row in (
+            await db.execute(
+                select(ArretNavette.id, ArretNavette.nom)
+                .where(ArretNavette.service_id == service_id)
+                .order_by(ArretNavette.nom, ArretNavette.id)
+                .limit(10)
+            )
+        ).all()
+    ]
+
+    trajet_count = int(
+        (
+            await db.execute(
+                select(func.count(Trajet.id)).where(Trajet.service_id == service_id)
+            )
+        ).scalar_one()
+    )
+    trajet_rows = [
+        (row.id, row.nom)
+        for row in (
+            await db.execute(
+                select(Trajet.id, Trajet.nom)
+                .where(Trajet.service_id == service_id)
+                .order_by(Trajet.nom, Trajet.id)
+                .limit(10)
+            )
+        ).all()
+    ]
+
+    tc_count = int(
+        (
+            await db.execute(
+                select(func.count(TransportConfig.id)).where(
+                    TransportConfig.service_id == service_id
+                )
+            )
+        ).scalar_one()
+    )
+    tc_rows = [
+        (
+            row.id,
+            row.email_transporteur or row.email_interne or "Configuration transport",
+        )
+        for row in (
+            await db.execute(
+                select(
+                    TransportConfig.id,
+                    TransportConfig.email_transporteur,
+                    TransportConfig.email_interne,
+                )
+                .where(TransportConfig.service_id == service_id)
+                .order_by(TransportConfig.id)
+                .limit(10)
+            )
+        ).all()
+    ]
+
     raise_conflict_in_use(
         entity="service",
         entity_id=service_id,
@@ -271,6 +342,13 @@ async def delete_service(
                 "plans_roulement", "Plans de roulement", pr_rows, pr_count
             ),
             build_link_group("jours_feries", "Jours fériés", jf_rows, jf_count),
+            build_link_group(
+                "arrets_navette", "Arrêts navette", arret_rows, arret_count
+            ),
+            build_link_group("trajets", "Trajets", trajet_rows, trajet_count),
+            build_link_group(
+                "transport_configs", "Configuration transport", tc_rows, tc_count
+            ),
         ],
         detail="Impossible de supprimer ce service car il est référencé par d'autres enregistrements",
     )
@@ -333,6 +411,35 @@ async def detach_service_links(
         .where(JourFerie.service_id == service_id)
         .values(service_id=payload.target_service_id)
     )
+    arret_res = await db.execute(
+        update(ArretNavette)
+        .where(ArretNavette.service_id == service_id)
+        .values(service_id=payload.target_service_id)
+    )
+    trajet_res = await db.execute(
+        update(Trajet)
+        .where(Trajet.service_id == service_id)
+        .values(service_id=payload.target_service_id)
+    )
+    target_tc_exists = (
+        await db.execute(
+            select(TransportConfig.id).where(
+                TransportConfig.service_id == payload.target_service_id
+            )
+        )
+    ).scalar_one_or_none()
+    if target_tc_exists is None:
+        tc_res = await db.execute(
+            update(TransportConfig)
+            .where(TransportConfig.service_id == service_id)
+            .values(service_id=payload.target_service_id)
+        )
+        tc_moved = int(tc_res.rowcount or 0)
+    else:
+        await db.execute(
+            delete(TransportConfig).where(TransportConfig.service_id == service_id)
+        )
+        tc_moved = 0
 
     try:
         await db.commit()
@@ -345,12 +452,20 @@ async def detach_service_links(
             field="target_service_id",
         ) from exc
 
-    return {
-        "moved": {
-            "departements": int(dept_res.rowcount or 0),
-            "users": int(user_res.rowcount or 0),
-            "plans_journalier": int(pj_res.rowcount or 0),
-            "plans_roulement": int(pr_res.rowcount or 0),
-            "jours_feries": int(jf_res.rowcount or 0),
-        }
+    moved: dict[str, int] = {
+        "departements": int(dept_res.rowcount or 0),
+        "users": int(user_res.rowcount or 0),
+        "plans_journalier": int(pj_res.rowcount or 0),
+        "plans_roulement": int(pr_res.rowcount or 0),
+        "jours_feries": int(jf_res.rowcount or 0),
     }
+    arret_moved = int(arret_res.rowcount or 0)
+    trajet_moved = int(trajet_res.rowcount or 0)
+    if arret_moved > 0:
+        moved["arrets_navette"] = arret_moved
+    if trajet_moved > 0:
+        moved["trajets"] = trajet_moved
+    if tc_moved > 0:
+        moved["transport_configs"] = tc_moved
+
+    return {"moved": moved}

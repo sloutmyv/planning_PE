@@ -1,6 +1,8 @@
 """Réexport de tous les modèles SQLAlchemy."""
+from app.models.affectation_agent_arret import AffectationAgentArret
 from app.models.affectation_agent_poste import AffectationAgentPoste
 from app.models.affectation_plan_poste import AffectationPlanPoste
+from app.models.arret_navette import ArretNavette
 from app.models.assignment import Assignment, AssignmentStatut, DemiJournee
 from app.models.departement import Departement
 from app.models.equipe_poste import EquipePoste
@@ -12,6 +14,8 @@ from app.models.poste import Poste
 from app.models.service import Service
 from app.models.shift_type import ShiftType
 from app.models.team import Team
+from app.models.trajet import DirectionTrajet, Trajet
+from app.models.transport_config import TransportConfig
 from app.models.user import (
     ROLE_TO_ACCES_PLANNING,
     AccesPlanning,
@@ -24,12 +28,15 @@ from app.models.user import (
 __all__ = [
     "ROLE_TO_ACCES_PLANNING",
     "AccesPlanning",
+    "AffectationAgentArret",
     "AffectationAgentPoste",
     "AffectationPlanPoste",
+    "ArretNavette",
     "Assignment",
     "AssignmentStatut",
     "DemiJournee",
     "Departement",
+    "DirectionTrajet",
     "EquipePoste",
     "EquipePosteJourFerie",
     "JourFerie",
@@ -39,6 +46,8 @@ __all__ = [
     "Service",
     "ShiftType",
     "Team",
+    "Trajet",
+    "TransportConfig",
     "TypeAgent",
     "TypeJourFerie",
     "User",

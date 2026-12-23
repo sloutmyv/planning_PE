@@ -22,6 +22,7 @@ import PostesPage from "./pages/admin/PostesPage";
 import SauvegardePage from "./pages/admin/SauvegardePage";
 import ServicesPage from "./pages/admin/ServicesPage";
 import SetupGuidePage from "./pages/admin/SetupGuidePage";
+import TransportAdminPage from "./pages/admin/TransportAdminPage";
 import TypesHorairePage from "./pages/admin/TypesHorairePage";
 import ForbiddenPage from "./pages/ForbiddenPage";
 import LoginPage from "./pages/LoginPage";
@@ -159,6 +160,7 @@ export function AppRoutes() {
         <Route path="plans-roulement" element={<PlansRoulementPage />} />
         <Route path="affectations" element={<AffectationsPage />} />
         <Route path="jours-feries" element={<JoursFeriesPage />} />
+        <Route path="transport" element={<TransportAdminPage />} />
         <Route path="sauvegarde" element={<SauvegardePage />} />
         <Route path="*" element={<Navigate to="/admin" replace />} />
       </Route>
