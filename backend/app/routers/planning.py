@@ -19,6 +19,9 @@ from app.schemas.planning import (
     AssignmentOut,
     PlanningGenerateOut,
     PlanningGenerateRequest,
+    PlanningGridOut,
+    PlanningMetaOut,
+    PlanningPeriod,
     PlanningRegenerateOut,
     PlanningRegenerateRequest,
 )
@@ -26,6 +29,7 @@ from app.services.planning_generator import (
     generate_planning_multi,
     regenerate_planning_multi,
 )
+from app.services.planning_view import get_planning_grid, get_planning_meta
 
 router = APIRouter(tags=["planning"])
 
@@ -248,3 +252,41 @@ async def list_assignments(
         page=page,
         page_size=page_size,
     )
+
+
+@router.get("/meta", response_model=PlanningMetaOut)
+async def get_planning_metadata(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> PlanningMetaOut:
+    """Retourne les métadonnées (services, départements, équipes, postes, types) pour la grille."""
+    result = await get_planning_meta(db=db, current_user=current_user)
+    return PlanningMetaOut(**result)
+
+
+@router.get("/departement", response_model=PlanningGridOut)
+async def get_planning_departement_grid(
+    date_ref: datetime.date | None = Query(None, alias="date"),
+    period: PlanningPeriod = Query("1m"),
+    service_id: int | None = Query(None),
+    departement_id: int | None = Query(None),
+    equipe_id: int | None = Query(None),
+    poste_id: int | None = Query(None),
+    type_horaire_id: int | None = Query(None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> PlanningGridOut:
+    """Retourne la grille planning sur la période demandée pour le périmètre filtré."""
+    ref_date = date_ref if date_ref is not None else datetime.date.today()
+    result = await get_planning_grid(
+        db=db,
+        current_user=current_user,
+        reference_date=ref_date,
+        period=period,
+        service_id=service_id,
+        departement_id=departement_id,
+        equipe_id=equipe_id,
+        poste_id=poste_id,
+        type_horaire_id=type_horaire_id,
+    )
+    return PlanningGridOut(**result)

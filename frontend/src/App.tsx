@@ -24,7 +24,7 @@ import SetupGuidePage from "./pages/admin/SetupGuidePage";
 import TypesHorairePage from "./pages/admin/TypesHorairePage";
 import ForbiddenPage from "./pages/ForbiddenPage";
 import LoginPage from "./pages/LoginPage";
-import PlanningPlaceholderPage from "./pages/PlanningPlaceholderPage";
+import PlanningPage from "./pages/PlanningPage";
 
 function LoadingScreen() {
   return (
@@ -106,7 +106,7 @@ export function AppRoutes() {
         path="/planning"
         element={
           <RequireAuth>
-            <PlanningPlaceholderPage />
+            <PlanningPage />
           </RequireAuth>
         }
       />

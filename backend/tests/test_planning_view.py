@@ -1,0 +1,660 @@
+"""Tests unitaires et d'intégration pour la vue grille planning (Bloc 4.1)."""
+from datetime import date, time
+
+import httpx
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.security import create_access_token
+from app.models import (
+    AffectationAgentPoste,
+    Assignment,
+    AssignmentStatut,
+    DemiJournee,
+    Departement,
+    EquipePoste,
+    Poste,
+    Service,
+    ShiftType,
+    Team,
+    User,
+    UserRole,
+)
+from app.services.planning_view import can_user_edit_team, compute_period_bounds
+
+
+def _auth_headers(user: User) -> dict[str, str]:
+    token, _, _ = create_access_token(user.id, user.matricule, user.role.value)
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_compute_period_bounds() -> None:
+    """Vérifie le calcul des bornes de période 1j, 1w, 1m et 3m (dont passage d'année)."""
+    # 1j
+    assert compute_period_bounds(date(2026, 4, 15), "1j") == (
+        date(2026, 4, 15),
+        date(2026, 4, 15),
+    )
+
+    # 1w : mercredi 2026-04-15 -> lundi 2026-04-13 .. dimanche 2026-04-19
+    assert compute_period_bounds(date(2026, 4, 15), "1w") == (
+        date(2026, 4, 13),
+        date(2026, 4, 19),
+    )
+    # 1w sur un lundi et un dimanche avec changement d'année
+    assert compute_period_bounds(date(2025, 12, 31), "1w") == (
+        date(2025, 12, 29),
+        date(2026, 1, 4),
+    )
+
+    # 1m : mois normal, février non bissextile et bissextile
+    assert compute_period_bounds(date(2026, 4, 15), "1m") == (
+        date(2026, 4, 1),
+        date(2026, 4, 30),
+    )
+    assert compute_period_bounds(date(2026, 2, 10), "1m") == (
+        date(2026, 2, 1),
+        date(2026, 2, 28),
+    )
+    assert compute_period_bounds(date(2024, 2, 10), "1m") == (
+        date(2024, 2, 1),
+        date(2024, 2, 29),
+    )
+
+    # 3m : nov -> jan (passage d'année), déc -> fév
+    assert compute_period_bounds(date(2026, 11, 15), "3m") == (
+        date(2026, 11, 1),
+        date(2027, 1, 31),
+    )
+    assert compute_period_bounds(date(2026, 12, 5), "3m") == (
+        date(2026, 12, 1),
+        date(2027, 2, 28),
+    )
+    assert compute_period_bounds(date(2023, 12, 5), "3m") == (
+        date(2023, 12, 1),
+        date(2024, 2, 29),
+    )
+
+    with pytest.raises(ValueError):
+        compute_period_bounds(date(2026, 4, 15), "6m")
+
+
+async def _seed_view_env(db_session: AsyncSession) -> dict:
+    """Construit un jeu de données complet multi-services/départements/équipes/postes."""
+    s1 = Service(code="S_A", nom="Centrale Alpha")
+    s2 = Service(code="S_B", nom="Réseau Beta")
+    db_session.add_all([s1, s2])
+    await db_session.flush()
+
+    d1_b = Departement(code="D1B", nom="Maintenance", service_id=s1.id, ordre=20)
+    d1_a = Departement(code="D1A", nom="Conduite", service_id=s1.id, ordre=10)
+    d2 = Departement(code="D2", nom="Distribution", service_id=s2.id, ordre=10)
+    db_session.add_all([d1_b, d1_a, d2])
+    await db_session.flush()
+
+    # Manager dédié pour t1_b via team.manager_id
+    mgr_other = User(
+        matricule="MGR_B",
+        nom="Chef",
+        prenom="Beta",
+        role=UserRole.manager,
+        service_id=s1.id,
+        departement_id=d1_a.id,
+    )
+    db_session.add(mgr_other)
+    await db_session.flush()
+
+    t1_b = Team(
+        nom="Quart B",
+        departement_id=d1_a.id,
+        ordre=2,
+        couleur="#10B981",
+        manager_id=mgr_other.id,
+    )
+    t1_a = Team(nom="Quart A", departement_id=d1_a.id, ordre=1, couleur="#3B82F6")
+    t1_maint = Team(nom="Mécanique", departement_id=d1_b.id, ordre=1, couleur="#F59E0B")
+    t2 = Team(nom="Équipe Sud", departement_id=d2.id, ordre=1, couleur="#EF4444")
+    db_session.add_all([t1_b, t1_a, t1_maint, t2])
+    await db_session.flush()
+
+    p_chef = Poste(nom="Chef de Bloc")
+    p_rondier = Poste(nom="Rondier")
+    p_hors = Poste(nom="Renfort")
+    p_s2 = Poste(nom="Chef Réseau")
+    db_session.add_all([p_chef, p_rondier, p_hors, p_s2])
+    await db_session.flush()
+
+    ep_a1 = EquipePoste(equipe_id=t1_a.id, poste_id=p_chef.id, ordre=1)
+    ep_a2 = EquipePoste(equipe_id=t1_a.id, poste_id=p_rondier.id, ordre=2)
+    ep_s2 = EquipePoste(equipe_id=t2.id, poste_id=p_s2.id, ordre=1)
+    db_session.add_all([ep_a1, ep_a2, ep_s2])
+    await db_session.flush()
+
+    st_jt = ShiftType(
+        code="JT", nom="Jour travaillé", couleur="#2563EB", utilisable_dans_roulement=True
+    )
+    st_nt = ShiftType(
+        code="NT", nom="Nuit travaillée", couleur="#1E293B", utilisable_dans_roulement=True
+    )
+    st_cp = ShiftType(
+        code="CP", nom="Congé payé", couleur="#22C55E", utilisable_dans_roulement=False
+    )
+    db_session.add_all([st_jt, st_nt, st_cp])
+    await db_session.flush()
+
+    admin = User(matricule="ADM1", nom="Admin", prenom="Root", role=UserRole.admin)
+    cadre_s1 = User(
+        matricule="CAD1",
+        nom="Cadre",
+        prenom="Alpha",
+        role=UserRole.cadre,
+        service_id=s1.id,
+        departement_id=d1_a.id,
+    )
+    mgr_a = User(
+        matricule="MGR1",
+        nom="Manager",
+        prenom="Alpha",
+        role=UserRole.manager,
+        service_id=s1.id,
+        departement_id=d1_a.id,
+        equipe_id=t1_a.id,
+    )
+    agent_a1 = User(
+        matricule="AG_A1",
+        nom="Zola",
+        prenom="Emile",
+        role=UserRole.agent,
+        service_id=s1.id,
+        departement_id=d1_a.id,
+        equipe_id=t1_a.id,
+    )
+    agent_a2 = User(
+        matricule="AG_A2",
+        nom="Balzac",
+        prenom="Honoré",
+        role=UserRole.agent,
+        service_id=s1.id,
+        departement_id=d1_a.id,
+        equipe_id=t1_a.id,
+    )
+    agent_a3_assign_only = User(
+        matricule="AG_A3",
+        nom="Camus",
+        prenom="Albert",
+        role=UserRole.agent,
+        service_id=s1.id,
+        departement_id=d1_a.id,
+        equipe_id=t1_a.id,
+    )
+    agent_departed = User(
+        matricule="AG_DEP",
+        nom="Parti",
+        prenom="Ancien",
+        role=UserRole.agent,
+        service_id=s1.id,
+        departement_id=d1_a.id,
+        equipe_id=t1_a.id,
+        date_depart=date(2026, 3, 15),
+    )
+    agent_fallback = User(
+        matricule="AG_FB",
+        nom="Fallback",
+        prenom="Actif",
+        role=UserRole.agent,
+        service_id=s1.id,
+        departement_id=d1_b.id,
+        equipe_id=t1_maint.id,
+    )
+    agent_fallback_inactive = User(
+        matricule="AG_FB_OFF",
+        nom="Fallback",
+        prenom="Inactif",
+        role=UserRole.agent,
+        service_id=s1.id,
+        departement_id=d1_b.id,
+        equipe_id=t1_maint.id,
+        is_active=False,
+    )
+    agent_no_service = User(
+        matricule="AG_NOSVC",
+        nom="Orphelin",
+        prenom="SansService",
+        role=UserRole.agent,
+        service_id=None,
+    )
+    agent_s2 = User(
+        matricule="AG_S2",
+        nom="Hugo",
+        prenom="Victor",
+        role=UserRole.agent,
+        service_id=s2.id,
+        departement_id=d2.id,
+        equipe_id=t2.id,
+    )
+    db_session.add_all(
+        [
+            admin,
+            cadre_s1,
+            mgr_a,
+            agent_a1,
+            agent_a2,
+            agent_a3_assign_only,
+            agent_departed,
+            agent_fallback,
+            agent_fallback_inactive,
+            agent_no_service,
+            agent_s2,
+        ]
+    )
+    await db_session.flush()
+
+    # Affectations sur Quart A pour avril 2026 :
+    # - agent_a1 (Zola) sur Chef de Bloc (ordre 1)
+    # - agent_a2 (Balzac) sur Rondier (ordre 2)
+    # - agent_departed sur Rondier (parti le 2026-03-15 -> exclu pour avril 2026)
+    # - agent_a3_assign_only uniquement présent via Assignment (poste p_hors absent d'EquipePoste)
+    aff_a1 = AffectationAgentPoste(
+        user_id=agent_a1.id,
+        poste_id=p_chef.id,
+        equipe_id=t1_a.id,
+        date_debut=date(2026, 4, 1),
+        date_fin=date(2026, 4, 30),
+    )
+    aff_a2 = AffectationAgentPoste(
+        user_id=agent_a2.id,
+        poste_id=p_rondier.id,
+        equipe_id=t1_a.id,
+        date_debut=date(2026, 4, 1),
+        date_fin=None,
+    )
+    aff_dep = AffectationAgentPoste(
+        user_id=agent_departed.id,
+        poste_id=p_hors.id,
+        equipe_id=t1_a.id,
+        date_debut=date(2026, 1, 1),
+        date_fin=None,
+    )
+    aff_s2 = AffectationAgentPoste(
+        user_id=agent_s2.id,
+        poste_id=p_s2.id,
+        equipe_id=t2.id,
+        date_debut=date(2026, 4, 1),
+        date_fin=None,
+    )
+    db_session.add_all([aff_a1, aff_a2, aff_dep, aff_s2])
+    await db_session.flush()
+
+    # Assignments en avril 2026 (plus un en mars hors période 1m avril)
+    asg_a1_nuit = Assignment(
+        user_id=agent_a1.id,
+        equipe_id=t1_a.id,
+        poste_id=p_chef.id,
+        date=date(2026, 4, 2),
+        demi_journee=DemiJournee.nuit,
+        type_horaire_id=st_nt.id,
+        heure_debut=time(19, 0),
+        heure_fin=time(7, 0),
+        statut=AssignmentStatut.planifie,
+        is_manual=False,
+    )
+    asg_a1_jour = Assignment(
+        user_id=agent_a1.id,
+        equipe_id=t1_a.id,
+        poste_id=p_chef.id,
+        date=date(2026, 4, 2),
+        demi_journee=DemiJournee.jour,
+        type_horaire_id=st_jt.id,
+        heure_debut=time(7, 0),
+        heure_fin=time(19, 0),
+        statut=AssignmentStatut.confirme,
+        is_manual=True,
+        override_reason="Remplacement",
+    )
+    asg_a1_cp = Assignment(
+        user_id=agent_a1.id,
+        equipe_id=t1_a.id,
+        poste_id=p_chef.id,
+        date=date(2026, 4, 5),
+        demi_journee=DemiJournee.jour,
+        type_horaire_id=st_cp.id,
+        statut=AssignmentStatut.planifie,
+        is_manual=True,
+    )
+    asg_a1_march = Assignment(
+        user_id=agent_a1.id,
+        equipe_id=t1_a.id,
+        poste_id=p_chef.id,
+        date=date(2026, 3, 31),
+        demi_journee=DemiJournee.jour,
+        type_horaire_id=st_jt.id,
+    )
+    asg_a3 = Assignment(
+        user_id=agent_a3_assign_only.id,
+        equipe_id=t1_a.id,
+        poste_id=p_hors.id,
+        date=date(2026, 4, 3),
+        demi_journee=DemiJournee.jour,
+        type_horaire_id=st_jt.id,
+    )
+    asg_s2 = Assignment(
+        user_id=agent_s2.id,
+        equipe_id=t2.id,
+        poste_id=p_s2.id,
+        date=date(2026, 4, 3),
+        demi_journee=DemiJournee.jour,
+        type_horaire_id=st_jt.id,
+    )
+    db_session.add_all([asg_a1_nuit, asg_a1_jour, asg_a1_cp, asg_a1_march, asg_a3, asg_s2])
+    await db_session.commit()
+
+    return {
+        "s1": s1,
+        "s2": s2,
+        "d1_a": d1_a,
+        "d1_b": d1_b,
+        "d2": d2,
+        "t1_a": t1_a,
+        "t1_b": t1_b,
+        "t1_maint": t1_maint,
+        "t2": t2,
+        "p_chef": p_chef,
+        "p_rondier": p_rondier,
+        "p_hors": p_hors,
+        "p_s2": p_s2,
+        "st_jt": st_jt,
+        "st_nt": st_nt,
+        "st_cp": st_cp,
+        "admin": admin,
+        "cadre_s1": cadre_s1,
+        "mgr_a": mgr_a,
+        "mgr_other": mgr_other,
+        "agent_a1": agent_a1,
+        "agent_a2": agent_a2,
+        "agent_a3": agent_a3_assign_only,
+        "agent_departed": agent_departed,
+        "agent_fallback": agent_fallback,
+        "agent_no_service": agent_no_service,
+        "agent_s2": agent_s2,
+    }
+
+
+@pytest.mark.asyncio
+async def test_planning_meta_scoping_and_auth(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Vérifie GET /api/v1/planning/meta : 401, admin multi-services, cloisonnement non-admin."""
+    env = await _seed_view_env(db_session)
+
+    # 1. Non authentifié -> 401
+    unauth = await api_client.get("/api/v1/planning/meta")
+    assert unauth.status_code == 401
+
+    # 2. Admin voit tous les services, départements, équipes, postes et shift_types triés
+    res_admin = await api_client.get(
+        "/api/v1/planning/meta", headers=_auth_headers(env["admin"])
+    )
+    assert res_admin.status_code == 200
+    meta_admin = res_admin.json()
+    assert [s["code"] for s in meta_admin["services"]] == ["S_A", "S_B"]
+    assert [d["code"] for d in meta_admin["departements"]] == ["D1A", "D1B", "D2"]
+    assert len(meta_admin["equipes"]) == 4
+    assert [p["nom"] for p in meta_admin["postes"]] == [
+        "Chef Réseau",
+        "Chef de Bloc",
+        "Renfort",
+        "Rondier",
+    ]
+    assert [st["code"] for st in meta_admin["shift_types"]] == ["JT", "NT", "CP"]
+    assert meta_admin["default_service_id"] == env["s1"].id
+    assert meta_admin["default_departement_id"] is None
+
+    # 3. Cadre / Manager / Agent ne voient que leur service et les postes de ses équipes
+    for role_key in ("cadre_s1", "mgr_a", "agent_a1"):
+        res_user = await api_client.get(
+            "/api/v1/planning/meta", headers=_auth_headers(env[role_key])
+        )
+        assert res_user.status_code == 200
+        meta_user = res_user.json()
+        assert [s["id"] for s in meta_user["services"]] == [env["s1"].id]
+        assert [d["id"] for d in meta_user["departements"]] == [
+            env["d1_a"].id,
+            env["d1_b"].id,
+        ]
+        assert all(eq["service_id"] == env["s1"].id for eq in meta_user["equipes"])
+        assert [p["nom"] for p in meta_user["postes"]] == ["Chef de Bloc", "Rondier"]
+        assert [st["code"] for st in meta_user["shift_types"]] == ["JT", "NT", "CP"]
+        assert meta_user["default_service_id"] == env["s1"].id
+        assert meta_user["default_departement_id"] == env["d1_a"].id
+
+    # 4. Utilisateur sans service_id -> listes vides sauf shift_types
+    res_nosvc = await api_client.get(
+        "/api/v1/planning/meta", headers=_auth_headers(env["agent_no_service"])
+    )
+    assert res_nosvc.status_code == 200
+    meta_nosvc = res_nosvc.json()
+    assert meta_nosvc["services"] == []
+    assert meta_nosvc["departements"] == []
+    assert meta_nosvc["equipes"] == []
+    assert meta_nosvc["postes"] == []
+    assert [st["code"] for st in meta_nosvc["shift_types"]] == ["JT", "NT", "CP"]
+    assert meta_nosvc["default_service_id"] is None
+    assert meta_nosvc["default_departement_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_planning_grid_ordering_inclusion_and_departure(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Vérifie le tri, l'inclusion (affectation, assignment, fallback) et le filtrage départ."""
+    env = await _seed_view_env(db_session)
+
+    res = await api_client.get(
+        "/api/v1/planning/departement",
+        params={"date": "2026-04-10", "period": "1m", "service_id": env["s1"].id},
+        headers=_auth_headers(env["admin"]),
+    )
+    assert res.status_code == 200
+    grid = res.json()
+    assert grid["period"] == "1m"
+    assert grid["reference_date"] == "2026-04-10"
+    assert grid["period_start"] == "2026-04-01"
+    assert grid["period_end"] == "2026-04-30"
+    assert grid["service"] == {"id": env["s1"].id, "code": "S_A", "nom": "Centrale Alpha"}
+    assert grid["departement"] is None
+    assert grid["deviations"] == []
+
+    rows = grid["rows"]
+    # Quart A (d1_a, ordre 1) :
+    #   1. agent_a1 (Zola) : poste Chef de Bloc (poste_ordre=1)
+    #   2. agent_a2 (Balzac) : poste Rondier (poste_ordre=2)
+    #   3. agent_a3 (Camus) : via Assignment uniquement, poste Renfort absent d'EquipePoste (poste_ordre=None -> trié en 999999)
+    #   (agent_departed parti le 15/03/2026 -> exclu)
+    # Mécanique (d1_b, ordre 20) :
+    #   4. agent_fallback : fallback User.equipe_id (poste_id=None), agent_fallback_inactive exclu
+    assert [(r["user_id"], r["poste_id"], r["poste_ordre"]) for r in rows] == [
+        (env["agent_a1"].id, env["p_chef"].id, 1),
+        (env["agent_a2"].id, env["p_rondier"].id, 2),
+        (env["agent_a3"].id, env["p_hors"].id, None),
+        (env["agent_fallback"].id, None, None),
+    ]
+
+    # agent_a1 regroupe ses 3 créneaux d'avril (hors mars) triés par (date ASC, demi_journee ASC)
+    a1_assigns = rows[0]["assignments"]
+    assert [
+        (a["date"], a["demi_journee"], a["type_horaire_code"]) for a in a1_assigns
+    ] == [
+        ("2026-04-02", "07-19", "JT"),
+        ("2026-04-02", "19-07", "NT"),
+        ("2026-04-05", "07-19", "CP"),
+    ]
+    assert a1_assigns[0]["is_manual"] is True
+    assert a1_assigns[0]["override_reason"] == "Remplacement"
+    assert a1_assigns[0]["statut"] == "confirme"
+    assert rows[1]["assignments"] == []
+    assert rows[3]["assignments"] == []
+
+
+@pytest.mark.asyncio
+async def test_planning_grid_filters(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Vérifie les filtres departement_id, equipe_id, poste_id, type_horaire_id et périodes."""
+    env = await _seed_view_env(db_session)
+    headers = _auth_headers(env["admin"])
+
+    # Filtre departement_id
+    res_dept = await api_client.get(
+        "/api/v1/planning/departement",
+        params={"date": "2026-04-10", "period": "1m", "departement_id": env["d1_a"].id},
+        headers=headers,
+    )
+    assert res_dept.status_code == 200
+    grid_dept = res_dept.json()
+    assert grid_dept["service"]["id"] == env["s1"].id
+    assert grid_dept["departement"]["id"] == env["d1_a"].id
+    assert [r["user_id"] for r in grid_dept["rows"]] == [
+        env["agent_a1"].id,
+        env["agent_a2"].id,
+        env["agent_a3"].id,
+    ]
+
+    # Filtre equipe_id
+    res_eq = await api_client.get(
+        "/api/v1/planning/departement",
+        params={"date": "2026-04-10", "period": "1m", "equipe_id": env["t2"].id},
+        headers=headers,
+    )
+    assert res_eq.status_code == 200
+    grid_eq = res_eq.json()
+    assert grid_eq["service"]["id"] == env["s2"].id
+    assert grid_eq["departement"]["id"] == env["d2"].id
+    assert [r["user_id"] for r in grid_eq["rows"]] == [env["agent_s2"].id]
+
+    # Filtre poste_id
+    res_poste = await api_client.get(
+        "/api/v1/planning/departement",
+        params={
+            "date": "2026-04-10",
+            "period": "1m",
+            "service_id": env["s1"].id,
+            "poste_id": env["p_rondier"].id,
+        },
+        headers=headers,
+    )
+    assert res_poste.status_code == 200
+    assert [r["user_id"] for r in res_poste.json()["rows"]] == [env["agent_a2"].id]
+
+    # Filtre type_horaire_id=CP : ne garde que la ligne d'agent_a1 mais avec TOUS ses assignments
+    res_st = await api_client.get(
+        "/api/v1/planning/departement",
+        params={
+            "date": "2026-04-10",
+            "period": "1m",
+            "service_id": env["s1"].id,
+            "type_horaire_id": env["st_cp"].id,
+        },
+        headers=headers,
+    )
+    assert res_st.status_code == 200
+    st_rows = res_st.json()["rows"]
+    assert len(st_rows) == 1
+    assert st_rows[0]["user_id"] == env["agent_a1"].id
+    assert [a["type_horaire_code"] for a in st_rows[0]["assignments"]] == [
+        "JT",
+        "NT",
+        "CP",
+    ]
+
+    # Période 3m depuis mars : inclut l'assignment du 2026-03-31 ET ceux d'avril
+    res_3m = await api_client.get(
+        "/api/v1/planning/departement",
+        params={
+            "date": "2026-03-10",
+            "period": "3m",
+            "equipe_id": env["t1_a"].id,
+        },
+        headers=headers,
+    )
+    assert res_3m.status_code == 200
+    grid_3m = res_3m.json()
+    assert grid_3m["period_start"] == "2026-03-01"
+    assert grid_3m["period_end"] == "2026-05-31"
+    assert [a["date"] for a in grid_3m["rows"][0]["assignments"]] == [
+        "2026-03-31",
+        "2026-04-02",
+        "2026-04-02",
+        "2026-04-05",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_planning_grid_can_edit_and_service_isolation(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Vérifie can_edit pour les 4 rôles et le cloisonnement 403 SERVICE_ACCESS_DENIED."""
+    env = await _seed_view_env(db_session)
+
+    # Vérification unitaire de can_user_edit_team
+    assert can_user_edit_team(env["admin"], env["t1_a"], env["s1"].id) is True
+    assert can_user_edit_team(env["admin"], env["t2"], env["s2"].id) is True
+    assert can_user_edit_team(env["cadre_s1"], env["t1_a"], env["s1"].id) is True
+    assert can_user_edit_team(env["cadre_s1"], env["t2"], env["s2"].id) is False
+    assert can_user_edit_team(env["mgr_a"], env["t1_a"], env["s1"].id) is True
+    assert can_user_edit_team(env["mgr_a"], env["t1_b"], env["s1"].id) is False
+    assert can_user_edit_team(env["mgr_other"], env["t1_b"], env["s1"].id) is True
+    assert can_user_edit_team(env["agent_a1"], env["t1_a"], env["s1"].id) is False
+
+    # Vérification API can_edit selon le rôle
+    for role_key, expected_can_edit in (
+        ("admin", True),
+        ("cadre_s1", True),
+        ("mgr_a", True),
+        ("mgr_other", False),
+        ("agent_a1", False),
+    ):
+        res = await api_client.get(
+            "/api/v1/planning/departement",
+            params={"date": "2026-04-10", "period": "1m", "equipe_id": env["t1_a"].id},
+            headers=_auth_headers(env[role_key]),
+        )
+        assert res.status_code == 200
+        rows = res.json()["rows"]
+        assert len(rows) > 0
+        assert all(r["can_edit"] is expected_can_edit for r in rows)
+
+    # Cloisonnement strict 403 SERVICE_ACCESS_DENIED sur service_id, departement_id, equipe_id d'un autre service
+    for role_key in ("cadre_s1", "mgr_a", "agent_a1", "agent_no_service"):
+        headers = _auth_headers(env[role_key])
+        for param_name, param_val in (
+            ("service_id", env["s2"].id),
+            ("departement_id", env["d2"].id),
+            ("equipe_id", env["t2"].id),
+        ):
+            res_forbidden = await api_client.get(
+                "/api/v1/planning/departement",
+                params={"date": "2026-04-10", "period": "1m", param_name: param_val},
+                headers=headers,
+            )
+            assert res_forbidden.status_code == 403
+            assert res_forbidden.json()["code"] == "SERVICE_ACCESS_DENIED"
+
+    # Ressources inexistantes -> 404
+    for param_name in ("service_id", "departement_id", "equipe_id"):
+        res_not_found = await api_client.get(
+            "/api/v1/planning/departement",
+            params={param_name: 999999},
+            headers=_auth_headers(env["admin"]),
+        )
+        assert res_not_found.status_code == 404
+        assert res_not_found.json()["code"] == "NOT_FOUND"
+
+    # Non-admin sans service_id -> grille vide (200)
+    res_empty = await api_client.get(
+        "/api/v1/planning/departement",
+        params={"date": "2026-04-10", "period": "1m"},
+        headers=_auth_headers(env["agent_no_service"]),
+    )
+    assert res_empty.status_code == 200
+    assert res_empty.json()["rows"] == []
+    assert res_empty.json()["deviations"] == []

@@ -162,3 +162,110 @@ class AssignmentOut(BaseModel):
     override_reason: str | None
     created_at: datetime.datetime
     updated_at: datetime.datetime
+
+
+PlanningPeriod = Literal["1j", "1w", "1m", "3m"]
+
+
+class PlanningMetaServiceOut(BaseModel):
+    id: int
+    code: str
+    nom: str
+
+
+class PlanningMetaDepartementOut(BaseModel):
+    id: int
+    code: str
+    nom: str
+    service_id: int
+    ordre: int
+
+
+class PlanningMetaTeamOut(BaseModel):
+    id: int
+    nom: str
+    departement_id: int
+    service_id: int
+    couleur: str | None
+    ordre: int
+
+
+class PlanningMetaPosteOut(BaseModel):
+    id: int
+    nom: str
+
+
+class PlanningMetaShiftTypeOut(BaseModel):
+    id: int
+    code: str
+    nom: str
+    couleur: str
+    utilisable_dans_roulement: bool
+
+
+class PlanningMetaOut(BaseModel):
+    services: list[PlanningMetaServiceOut]
+    departements: list[PlanningMetaDepartementOut]
+    equipes: list[PlanningMetaTeamOut]
+    postes: list[PlanningMetaPosteOut]
+    shift_types: list[PlanningMetaShiftTypeOut]
+    default_service_id: int | None
+    default_departement_id: int | None
+
+
+class PlanningCellAssignmentOut(BaseModel):
+    id: int
+    date: datetime.date
+    demi_journee: DemiJournee
+    type_horaire_id: int
+    type_horaire_code: str
+    type_horaire_nom: str
+    type_horaire_couleur: str
+    heure_debut: datetime.time | None
+    heure_fin: datetime.time | None
+    statut: AssignmentStatut
+    is_manual: bool
+    override_reason: str | None
+    poste_id: int | None
+    equipe_id: int | None
+
+
+class PlanningGridRowOut(BaseModel):
+    user_id: int
+    matricule: str
+    nom: str
+    prenom: str
+    departement_id: int | None
+    departement_nom: str | None
+    equipe_id: int | None
+    equipe_nom: str | None
+    equipe_couleur: str | None
+    poste_id: int | None
+    poste_nom: str | None
+    poste_ordre: int | None
+    can_edit: bool
+    n_chambre: str | None = None
+    arret_navette: str | None = None
+    assignments: list[PlanningCellAssignmentOut]
+
+
+class PlanningDeviationOut(BaseModel):
+    user_id: int
+    date: datetime.date
+    regle: str
+    libelle: str
+    detail: str
+    scope: Literal["jour", "semaine"] = "jour"
+    week_start: datetime.date | None = None
+    week_end: datetime.date | None = None
+
+
+class PlanningGridOut(BaseModel):
+    period: PlanningPeriod
+    reference_date: datetime.date
+    period_start: datetime.date
+    period_end: datetime.date
+    service: PlanningMetaServiceOut | None
+    departement: PlanningMetaDepartementOut | None
+    rows: list[PlanningGridRowOut]
+    deviations: list[PlanningDeviationOut]

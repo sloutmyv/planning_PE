@@ -1,0 +1,539 @@
+"""Service de consultation du planning (métadonnées et grille par période)."""
+import calendar
+from datetime import date, timedelta
+from typing import Any
+
+from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.deps import assert_service_access
+from app.core.exceptions import AppError
+from app.models.affectation_agent_poste import AffectationAgentPoste
+from app.models.assignment import Assignment
+from app.models.departement import Departement
+from app.models.equipe_poste import EquipePoste
+from app.models.poste import Poste
+from app.models.service import Service
+from app.models.shift_type import ShiftType
+from app.models.team import Team
+from app.models.user import User, UserRole
+
+_MISSING_POSTE_ORDER = 999999
+
+
+def compute_period_bounds(reference_date: date, period: str) -> tuple[date, date]:
+    """Calcule les bornes inclusives (début, fin) d'une période de vue planning."""
+    if period == "1j":
+        return reference_date, reference_date
+    if period == "1w":
+        start = reference_date - timedelta(days=reference_date.weekday())
+        return start, start + timedelta(days=6)
+    if period == "1m":
+        start = reference_date.replace(day=1)
+        last_day = calendar.monthrange(reference_date.year, reference_date.month)[1]
+        return start, reference_date.replace(day=last_day)
+    if period == "3m":
+        start = reference_date.replace(day=1)
+        total_months = (reference_date.year * 12 + (reference_date.month - 1)) + 2
+        end_year, end_month_zero = divmod(total_months, 12)
+        end_month = end_month_zero + 1
+        last_day = calendar.monthrange(end_year, end_month)[1]
+        return start, date(end_year, end_month, last_day)
+    raise ValueError(f"Période invalide : {period}")
+
+
+def can_user_edit_team(current_user: User, team: Team, dept_service_id: int) -> bool:
+    """Détermine si l'utilisateur courant peut éditer le planning de l'équipe."""
+    if current_user.role == UserRole.admin:
+        return True
+    if current_user.role == UserRole.cadre:
+        return current_user.service_id == dept_service_id
+    if current_user.role == UserRole.manager:
+        return current_user.equipe_id == team.id or team.manager_id == current_user.id
+    return False
+
+
+def _serialize_service(service: Service) -> dict[str, Any]:
+    return {
+        "id": service.id,
+        "code": service.code,
+        "nom": service.nom,
+    }
+
+
+def _serialize_departement(dept: Departement) -> dict[str, Any]:
+    return {
+        "id": dept.id,
+        "code": dept.code,
+        "nom": dept.nom,
+        "service_id": dept.service_id,
+        "ordre": dept.ordre,
+    }
+
+
+async def get_planning_meta(db: AsyncSession, current_user: User) -> dict[str, Any]:
+    """Retourne les filtres disponibles pour la vue planning, cloisonnés par service."""
+    shift_types_rows = (
+        await db.execute(
+            select(ShiftType).order_by(
+                ShiftType.utilisable_dans_roulement.desc(),
+                ShiftType.code.asc(),
+            )
+        )
+    ).scalars().all()
+    shift_types = [
+        {
+            "id": st.id,
+            "code": st.code,
+            "nom": st.nom,
+            "couleur": st.couleur,
+            "utilisable_dans_roulement": st.utilisable_dans_roulement,
+        }
+        for st in shift_types_rows
+    ]
+
+    is_admin = current_user.role == UserRole.admin
+    if not is_admin and current_user.service_id is None:
+        return {
+            "services": [],
+            "departements": [],
+            "equipes": [],
+            "postes": [],
+            "shift_types": shift_types,
+            "default_service_id": None,
+            "default_departement_id": None,
+        }
+
+    services_stmt = select(Service).order_by(Service.nom.asc(), Service.id.asc())
+    depts_stmt = (
+        select(Departement)
+        .join(Service, Departement.service_id == Service.id)
+        .order_by(
+            Service.nom.asc(),
+            Departement.ordre.asc(),
+            Departement.nom.asc(),
+            Departement.id.asc(),
+        )
+    )
+    teams_stmt = (
+        select(Team, Departement.service_id)
+        .join(Departement, Team.departement_id == Departement.id)
+        .order_by(Team.ordre.asc(), Team.nom.asc(), Team.id.asc())
+    )
+
+    if not is_admin:
+        services_stmt = services_stmt.where(Service.id == current_user.service_id)
+        depts_stmt = depts_stmt.where(Departement.service_id == current_user.service_id)
+        teams_stmt = teams_stmt.where(Departement.service_id == current_user.service_id)
+
+    services_rows = (await db.execute(services_stmt)).scalars().all()
+    depts_rows = (await db.execute(depts_stmt)).scalars().all()
+    teams_rows = (await db.execute(teams_stmt)).all()
+
+    services = [_serialize_service(s) for s in services_rows]
+    departements = [_serialize_departement(d) for d in depts_rows]
+    equipes = [
+        {
+            "id": team.id,
+            "nom": team.nom,
+            "departement_id": team.departement_id,
+            "service_id": svc_id,
+            "couleur": team.couleur,
+            "ordre": team.ordre,
+        }
+        for team, svc_id in teams_rows
+    ]
+
+    if is_admin:
+        postes_rows = (
+            await db.execute(select(Poste).order_by(Poste.nom.asc(), Poste.id.asc()))
+        ).scalars().all()
+    else:
+        scoped_team_ids = [eq["id"] for eq in equipes]
+        if scoped_team_ids:
+            postes_rows = (
+                await db.execute(
+                    select(Poste)
+                    .join(EquipePoste, EquipePoste.poste_id == Poste.id)
+                    .where(EquipePoste.equipe_id.in_(scoped_team_ids))
+                    .distinct()
+                    .order_by(Poste.nom.asc(), Poste.id.asc())
+                )
+            ).scalars().all()
+        else:
+            postes_rows = []
+
+    postes = [{"id": p.id, "nom": p.nom} for p in postes_rows]
+
+    service_ids = {s["id"] for s in services}
+    if current_user.service_id is not None and current_user.service_id in service_ids:
+        default_service_id: int | None = current_user.service_id
+    elif services:
+        default_service_id = services[0]["id"]
+    else:
+        default_service_id = None
+
+    dept_ids = {d["id"] for d in departements}
+    default_departement_id = (
+        current_user.departement_id
+        if current_user.departement_id is not None
+        and current_user.departement_id in dept_ids
+        else None
+    )
+
+    return {
+        "services": services,
+        "departements": departements,
+        "equipes": equipes,
+        "postes": postes,
+        "shift_types": shift_types,
+        "default_service_id": default_service_id,
+        "default_departement_id": default_departement_id,
+    }
+
+
+async def _resolve_grid_scope(
+    db: AsyncSession,
+    current_user: User,
+    *,
+    service_id: int | None,
+    departement_id: int | None,
+    equipe_id: int | None,
+) -> tuple[Service | None, Departement | None, int | None, bool]:
+    """Valide l'accès aux filtres de périmètre et résout (service, departement, effective_service_id, empty)."""
+    resolved_service: Service | None = None
+    resolved_dept: Departement | None = None
+    effective_service_id: int | None = service_id
+
+    if service_id is not None:
+        svc = await db.get(Service, service_id)
+        if svc is None:
+            raise AppError(404, "Service introuvable", "NOT_FOUND", field="service_id")
+        assert_service_access(current_user, svc.id)
+        resolved_service = svc
+
+    if departement_id is not None:
+        dept_row = (
+            await db.execute(
+                select(Departement, Service)
+                .join(Service, Departement.service_id == Service.id)
+                .where(Departement.id == departement_id)
+            )
+        ).one_or_none()
+        if dept_row is None:
+            raise AppError(
+                404, "Département introuvable", "NOT_FOUND", field="departement_id"
+            )
+        dept_obj, dept_svc = dept_row
+        assert_service_access(current_user, dept_obj.service_id)
+        resolved_dept = dept_obj
+        if resolved_service is None:
+            resolved_service = dept_svc
+            effective_service_id = dept_svc.id
+
+    if equipe_id is not None:
+        team_row = (
+            await db.execute(
+                select(Team, Departement, Service)
+                .join(Departement, Team.departement_id == Departement.id)
+                .join(Service, Departement.service_id == Service.id)
+                .where(Team.id == equipe_id)
+            )
+        ).one_or_none()
+        if team_row is None:
+            raise AppError(404, "Équipe introuvable", "NOT_FOUND", field="equipe_id")
+        _team_obj, team_dept, team_svc = team_row
+        assert_service_access(current_user, team_dept.service_id)
+        if resolved_dept is None:
+            resolved_dept = team_dept
+        if resolved_service is None:
+            resolved_service = team_svc
+            effective_service_id = team_svc.id
+
+    if current_user.role != UserRole.admin and effective_service_id is None:
+        if current_user.service_id is None:
+            return None, None, None, True
+        effective_service_id = current_user.service_id
+        resolved_service = await db.get(Service, current_user.service_id)
+        if resolved_service is None:
+            return None, None, None, True
+
+    return resolved_service, resolved_dept, effective_service_id, False
+
+
+async def get_planning_grid(
+    db: AsyncSession,
+    current_user: User,
+    *,
+    reference_date: date,
+    period: str = "1m",
+    service_id: int | None = None,
+    departement_id: int | None = None,
+    equipe_id: int | None = None,
+    poste_id: int | None = None,
+    type_horaire_id: int | None = None,
+) -> dict[str, Any]:
+    """Construit la grille planning pour la période et les filtres demandés."""
+    period_start, period_end = compute_period_bounds(reference_date, period)
+
+    resolved_service, resolved_dept, effective_service_id, is_empty = (
+        await _resolve_grid_scope(
+            db,
+            current_user,
+            service_id=service_id,
+            departement_id=departement_id,
+            equipe_id=equipe_id,
+        )
+    )
+    service_meta = _serialize_service(resolved_service) if resolved_service else None
+    dept_meta = _serialize_departement(resolved_dept) if resolved_dept else None
+
+    if is_empty:
+        return {
+            "period": period,
+            "reference_date": reference_date,
+            "period_start": period_start,
+            "period_end": period_end,
+            "service": service_meta,
+            "departement": dept_meta,
+            "rows": [],
+            "deviations": [],
+        }
+
+    teams_stmt = (
+        select(Team, Departement, Service)
+        .join(Departement, Team.departement_id == Departement.id)
+        .join(Service, Departement.service_id == Service.id)
+    )
+    if effective_service_id is not None:
+        teams_stmt = teams_stmt.where(Departement.service_id == effective_service_id)
+    if departement_id is not None:
+        teams_stmt = teams_stmt.where(Team.departement_id == departement_id)
+    if equipe_id is not None:
+        teams_stmt = teams_stmt.where(Team.id == equipe_id)
+
+    teams_stmt = teams_stmt.order_by(
+        Service.nom.asc(),
+        Departement.ordre.asc(),
+        Departement.nom.asc(),
+        Team.ordre.asc(),
+        Team.nom.asc(),
+        Team.id.asc(),
+    )
+    target_teams = (await db.execute(teams_stmt)).all()
+    if not target_teams:
+        return {
+            "period": period,
+            "reference_date": reference_date,
+            "period_start": period_start,
+            "period_end": period_end,
+            "service": service_meta,
+            "departement": dept_meta,
+            "rows": [],
+            "deviations": [],
+        }
+
+    team_info: dict[int, tuple[Team, Departement, Service]] = {
+        team.id: (team, dept, svc) for team, dept, svc in target_teams
+    }
+    team_ids = list(team_info.keys())
+
+    ep_rows = (
+        await db.execute(
+            select(EquipePoste).where(EquipePoste.equipe_id.in_(team_ids))
+        )
+    ).scalars().all()
+    poste_ordre_map: dict[tuple[int, int], int] = {
+        (ep.equipe_id, ep.poste_id): ep.ordre for ep in ep_rows
+    }
+
+    aff_rows = (
+        await db.execute(
+            select(AffectationAgentPoste, User, Poste)
+            .join(User, AffectationAgentPoste.user_id == User.id)
+            .join(Poste, AffectationAgentPoste.poste_id == Poste.id)
+            .where(
+                AffectationAgentPoste.equipe_id.in_(team_ids),
+                AffectationAgentPoste.date_debut <= period_end,
+                or_(
+                    AffectationAgentPoste.date_fin.is_(None),
+                    AffectationAgentPoste.date_fin >= period_start,
+                ),
+                or_(User.date_depart.is_(None), User.date_depart >= period_start),
+            )
+            .order_by(
+                AffectationAgentPoste.date_debut.desc(),
+                AffectationAgentPoste.id.desc(),
+            )
+        )
+    ).all()
+
+    assign_rows = (
+        await db.execute(
+            select(Assignment, ShiftType, User, Poste)
+            .join(ShiftType, Assignment.type_horaire_id == ShiftType.id)
+            .join(User, Assignment.user_id == User.id)
+            .outerjoin(Poste, Assignment.poste_id == Poste.id)
+            .where(
+                Assignment.equipe_id.in_(team_ids),
+                Assignment.date >= period_start,
+                Assignment.date <= period_end,
+            )
+            .order_by(
+                Assignment.date.asc(),
+                Assignment.demi_journee.asc(),
+                Assignment.id.asc(),
+            )
+        )
+    ).all()
+
+    rows_by_key: dict[tuple[int, int], dict[str, Any]] = {}
+    teams_with_activity: set[int] = set()
+
+    for aff, user, poste in aff_rows:
+        teams_with_activity.add(aff.equipe_id)
+        key = (aff.equipe_id, user.id)
+        if key not in rows_by_key:
+            rows_by_key[key] = {
+                "user": user,
+                "poste_id": poste.id,
+                "poste_nom": poste.nom,
+                "assignments": [],
+            }
+
+    assign_poste_fallback: dict[tuple[int, int], tuple[int, str]] = {}
+    for assign, st, user, poste in assign_rows:
+        if assign.equipe_id is None:
+            continue
+        teams_with_activity.add(assign.equipe_id)
+        key = (assign.equipe_id, user.id)
+        if key not in rows_by_key:
+            rows_by_key[key] = {
+                "user": user,
+                "poste_id": None,
+                "poste_nom": None,
+                "assignments": [],
+            }
+        if rows_by_key[key]["poste_id"] is None and poste is not None:
+            assign_poste_fallback[key] = (poste.id, poste.nom)
+        rows_by_key[key]["assignments"].append(
+            {
+                "id": assign.id,
+                "date": assign.date,
+                "demi_journee": assign.demi_journee,
+                "type_horaire_id": assign.type_horaire_id,
+                "type_horaire_code": st.code,
+                "type_horaire_nom": st.nom,
+                "type_horaire_couleur": st.couleur,
+                "heure_debut": assign.heure_debut,
+                "heure_fin": assign.heure_fin,
+                "statut": assign.statut,
+                "is_manual": assign.is_manual,
+                "override_reason": assign.override_reason,
+                "poste_id": assign.poste_id,
+                "equipe_id": assign.equipe_id,
+            }
+        )
+
+    for key, (fb_poste_id, fb_poste_nom) in assign_poste_fallback.items():
+        if rows_by_key[key]["poste_id"] is None:
+            rows_by_key[key]["poste_id"] = fb_poste_id
+            rows_by_key[key]["poste_nom"] = fb_poste_nom
+
+    fallback_team_ids = [tid for tid in team_ids if tid not in teams_with_activity]
+    if fallback_team_ids:
+        fallback_users = (
+            await db.execute(
+                select(User).where(
+                    User.equipe_id.in_(fallback_team_ids),
+                    User.is_active.is_(True),
+                    or_(User.date_depart.is_(None), User.date_depart >= period_start),
+                )
+            )
+        ).scalars().all()
+        for user in fallback_users:
+            if user.equipe_id is None:
+                continue
+            key = (user.equipe_id, user.id)
+            if key not in rows_by_key:
+                rows_by_key[key] = {
+                    "user": user,
+                    "poste_id": None,
+                    "poste_nom": None,
+                    "assignments": [],
+                }
+
+    sortable_rows: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    for (eq_id, _uid), entry in rows_by_key.items():
+        row_poste_id: int | None = entry["poste_id"]
+        if poste_id is not None and row_poste_id != poste_id:
+            continue
+        assignments: list[dict[str, Any]] = entry["assignments"]
+        if type_horaire_id is not None and not any(
+            a["type_horaire_id"] == type_horaire_id for a in assignments
+        ):
+            continue
+
+        team, dept, svc = team_info[eq_id]
+        user: User = entry["user"]
+        row_poste_nom: str | None = entry["poste_nom"]
+        poste_ordre = (
+            poste_ordre_map.get((eq_id, row_poste_id))
+            if row_poste_id is not None
+            else None
+        )
+        poste_ordre_sort = (
+            poste_ordre if poste_ordre is not None else _MISSING_POSTE_ORDER
+        )
+        poste_nom_sort = (row_poste_nom or "").lower()
+
+        row_dict = {
+            "user_id": user.id,
+            "matricule": user.matricule,
+            "nom": user.nom,
+            "prenom": user.prenom,
+            "departement_id": dept.id,
+            "departement_nom": dept.nom,
+            "equipe_id": team.id,
+            "equipe_nom": team.nom,
+            "equipe_couleur": team.couleur,
+            "poste_id": row_poste_id,
+            "poste_nom": row_poste_nom,
+            "poste_ordre": poste_ordre,
+            "can_edit": can_user_edit_team(current_user, team, dept.service_id),
+            "n_chambre": getattr(user, "n_chambre", None),
+            "arret_navette": getattr(user, "arret_navette", None),
+            "assignments": assignments,
+        }
+        sort_key = (
+            svc.nom.lower(),
+            svc.nom,
+            dept.ordre,
+            dept.nom.lower(),
+            dept.nom,
+            team.ordre,
+            team.nom.lower(),
+            team.nom,
+            poste_ordre_sort,
+            poste_nom_sort,
+            row_poste_nom or "",
+            user.nom.lower(),
+            user.nom,
+            user.prenom.lower(),
+            user.prenom,
+            user.id,
+        )
+        sortable_rows.append((sort_key, row_dict))
+
+    sortable_rows.sort(key=lambda item: item[0])
+
+    return {
+        "period": period,
+        "reference_date": reference_date,
+        "period_start": period_start,
+        "period_end": period_end,
+        "service": service_meta,
+        "departement": dept_meta,
+        "rows": [row for _, row in sortable_rows],
+        "deviations": [],
+    }

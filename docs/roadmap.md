@@ -458,10 +458,16 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Objectif** : Affichage planning département.
 
 **Livrables** :
-- [ ] Composant CalendarGrid (React)
-- [ ] Colonnes fixes : département, équipe, agent
-- [ ] Colonnes jours (2 demi-journées)
-- [ ] Couleurs par type horaire
+- [x] Composant CalendarGrid (React)
+- [x] Colonnes fixes : département, équipe, poste, agent (sticky opaques)
+- [x] Colonnes jours (2 demi-journées `07-19` / `19-07`)
+- [x] Couleurs par type horaire (`ShiftBadge`)
+
+**Validation (2026-12-23)** :
+- Build Docker `planning-pe:dev` : OK (`tsc` / `npm run build` OK)
+- Vitest (`frontend-test`) : 9 fichiers / 30 tests passés (`3.94s`)
+- Revue de code Bloc 4.1 (`Gemini Helium Low`) : 0 bloquant, 2 mineurs corrigés (clé composite `${equipe_id}|${user_id}` dans `CalendarGrid.tsx` et formatage `HH:MM` dans `ShiftBadge.tsx`)
+- Pytest (`planning_pe_test`, Redis `/1`) : 97/97 passés (`92` autres tests + `5/5` sur `test_planning_view.py` après correction du poste non chevauchant et de l'ordre collation PostgreSQL)
 
 **Critères d'acceptation** :
 - Affichage 1 mois par défaut
@@ -699,8 +705,8 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 3 | 3.2 Génération | Validé | 2026-12-22 | 2026-12-22 | 73c7b65 |
 | 3 | 3.3 Régénération | Validé | 2026-12-22 | 2026-12-22 | 8b3fb15 |
 | 3 | 3.4 Raffinements affect. | Validé | 2026-12-23 | 2026-12-23 | ce2b9c9 |
-| 4 | 4.1 Grille | À faire | — | — | — |
-| 4 | 4.2 Modif demi-j | À faire | — | — | — |
+| 4 | 4.1 Grille | Validé | 2026-12-23 | 2026-12-23 | — |
+| 4 | 4.2 Modif demi-j | En cours | 2026-12-23 | — | — |
 | 4 | 4.3 Filtres | À faire | — | — | — |
 | 4 | 4.4 Indicateurs | À faire | — | — | — |
 | 5 | 5.1 Compteurs | À faire | — | — | — |

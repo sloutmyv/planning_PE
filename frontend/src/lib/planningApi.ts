@@ -1,0 +1,145 @@
+import { apiFetch } from "./api";
+
+export type PlanningPeriod = "1j" | "1w" | "1m" | "3m";
+export type DemiJournee = "07-19" | "19-07";
+export type AssignmentStatut = "planifie" | "confirme" | "realise" | "annule" | "absent";
+
+export interface PlanningMetaService {
+  id: number;
+  code: string;
+  nom: string;
+}
+
+export interface PlanningMetaDepartement {
+  id: number;
+  code: string;
+  nom: string;
+  service_id: number;
+  ordre: number;
+}
+
+export interface PlanningMetaTeam {
+  id: number;
+  nom: string;
+  departement_id: number;
+  service_id: number;
+  couleur: string | null;
+  ordre: number;
+}
+
+export interface PlanningMetaPoste {
+  id: number;
+  nom: string;
+}
+
+export interface PlanningMetaShiftType {
+  id: number;
+  code: string;
+  nom: string;
+  couleur: string;
+  utilisable_dans_roulement: boolean;
+}
+
+export interface PlanningMeta {
+  services: PlanningMetaService[];
+  departements: PlanningMetaDepartement[];
+  equipes: PlanningMetaTeam[];
+  postes: PlanningMetaPoste[];
+  shift_types: PlanningMetaShiftType[];
+  default_service_id: number | null;
+  default_departement_id: number | null;
+}
+
+export interface PlanningCellAssignment {
+  id: number;
+  date: string;
+  demi_journee: DemiJournee;
+  type_horaire_id: number;
+  type_horaire_code: string;
+  type_horaire_nom: string;
+  type_horaire_couleur: string;
+  heure_debut: string | null;
+  heure_fin: string | null;
+  statut: AssignmentStatut;
+  is_manual: boolean;
+  override_reason: string | null;
+  poste_id: number | null;
+  equipe_id: number | null;
+}
+
+export interface PlanningGridRow {
+  user_id: number;
+  matricule: string;
+  nom: string;
+  prenom: string;
+  departement_id: number | null;
+  departement_nom: string | null;
+  equipe_id: number | null;
+  equipe_nom: string | null;
+  equipe_couleur: string | null;
+  poste_id: number | null;
+  poste_nom: string | null;
+  poste_ordre: number | null;
+  can_edit: boolean;
+  n_chambre: string | null;
+  arret_navette: string | null;
+  assignments: PlanningCellAssignment[];
+}
+
+export interface PlanningDeviation {
+  user_id: number;
+  date: string;
+  regle: string;
+  libelle: string;
+  detail: string;
+  scope: "jour" | "semaine";
+  week_start: string | null;
+  week_end: string | null;
+}
+
+export interface PlanningGrid {
+  period: PlanningPeriod;
+  reference_date: string;
+  period_start: string;
+  period_end: string;
+  service: PlanningMetaService | null;
+  departement: PlanningMetaDepartement | null;
+  rows: PlanningGridRow[];
+  deviations: PlanningDeviation[];
+}
+
+export interface GetPlanningGridParams {
+  date?: string;
+  period?: PlanningPeriod;
+  service_id?: number;
+  departement_id?: number;
+  equipe_id?: number;
+  poste_id?: number;
+  type_horaire_id?: number;
+}
+
+export async function getPlanningMeta(): Promise<PlanningMeta> {
+  return apiFetch<PlanningMeta>("/planning/meta");
+}
+
+export async function getPlanningGrid(
+  params: GetPlanningGridParams = {},
+): Promise<PlanningGrid> {
+  const query = new URLSearchParams();
+
+  if (params.date !== undefined) query.set("date", params.date);
+  if (params.period !== undefined) query.set("period", params.period);
+  if (params.service_id !== undefined) query.set("service_id", String(params.service_id));
+  if (params.departement_id !== undefined) {
+    query.set("departement_id", String(params.departement_id));
+  }
+  if (params.equipe_id !== undefined) query.set("equipe_id", String(params.equipe_id));
+  if (params.poste_id !== undefined) query.set("poste_id", String(params.poste_id));
+  if (params.type_horaire_id !== undefined) {
+    query.set("type_horaire_id", String(params.type_horaire_id));
+  }
+
+  const qs = query.toString();
+  const path = qs ? `/planning/departement?${qs}` : "/planning/departement";
+  return apiFetch<PlanningGrid>(path);
+}
