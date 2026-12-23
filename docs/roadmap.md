@@ -763,9 +763,16 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Objectif** : Génération selon roulement.
 
 **Livrables** :
-- [ ] Service règles génération
-- [ ] Endpoint POST /transport/generate
-- [ ] Vue liste transports + indicateur planning
+- [x] Modèle `Transport` (`transports`, `uq_transports_user_date_type`, migration Alembic `0015_transports_table`) et service règles génération (`backend/app/services/transport_generator.py` : bords `D-1`/`D+1`, séjour continu, repos/CP, `dry_run`, préservation `is_manual=True`, `skipped_no_arret`)
+- [x] Endpoints `/api/v1/transport` (`GET`, `POST /generate`, `POST`, `PUT /{id}`, `DELETE /{id}`, RBAC strict `admin`/`cadre`/`manager`/`agent`) + export PDF enrichi (fallback `"Non renseigné (Phase 6)"` conservé)
+- [x] Vue liste transports (`PlanningTransportView.tsx`, `/transport` et mode `Planning transport` dans `/planning`, génération 2 étapes `Aperçu` → `Appliquer`, statut rapide) + indicateur `Bus` dans `CalendarGrid.tsx`
+
+**Validation (2026-12-23)** :
+- Revue de code Bloc 6.2 (`Gemini Helium Low`) : OK, 0 bloquant (2 remarques mineures non bloquantes)
+- Build Docker `planning-pe:dev` (`tsc && vite build`) : OK
+- Vitest (`frontend-test`) : 14 fichiers / 79 tests passés (`6.29s`, +4 nouveaux tests `TransportPlanning.test.tsx`)
+- Alembic `0015_transports_table` : roundtrip `0001→…→0015→0014→0015` OK sur `planning_pe_test`
+- Pytest (`planning_pe_test`, Redis `/1`) : 166/166 passés (`165` autres tests + `6/6` `test_transport_generation.py` en `3.72s` après snapshot des IDs avant rollback `409` ; 5 warnings préexistants)
 
 ---
 
@@ -885,7 +892,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 5 | 5.3 Export JSON | Validé | 2026-12-23 | 2026-12-23 | 58e6030 |
 | 5 | 5.4 Raffinements suivi | Validé | 2026-12-23 | 2026-12-23 | a7a5894 |
 | 6 | 6.1 Transport ref | Validé | 2026-12-23 | 2026-12-23 | 478acf9 |
-| 6 | 6.2 Transport gen | À faire | — | — | — |
+| 6 | 6.2 Transport gen | Validé | 2026-12-23 | 2026-12-23 | e1449e9 |
 | 6 | 6.3 Base Vie | À faire | — | — | — |
 | 7 | 7.1 Échanges | À faire | — | — | — |
 | 7 | 7.2 Absences | À faire | — | — | — |

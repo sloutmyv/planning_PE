@@ -995,13 +995,27 @@ Configuration e-mails transport par service (table `transport_configs`, `admin` 
 
 ### GET /transport
 
-Liste transports planifiés.
+Liste des transports planifiés triée par `(date ASC, type ASC, user_nom ASC, user_prenom ASC, id ASC)` (défaut : mois courant, max 366j).
 
-**Query params** : `date_debut`, `date_fin`, `user_id`
+**Query params** : `service_id`, `equipe_id`, `user_id`, `arret_navette_id`, `type` (`aller` / `retour`), `statut` (`planifie` / `confirme` / `annule`), `date_debut`, `date_fin`.
+
+**RBAC** : `admin` (global), `cadre` (son service), `manager` (ses équipes), `agent` (soi-même uniquement).
 
 ### POST /transport/generate
 
-Générer transports selon roulement.
+Génère (ou simule avec `dry_run=true`) les navettes `aller` (si `J-1` non travaillé) et `retour` (si `J+1` non travaillé) à partir des créneaux travaillés (hors `annule`/`absent`, `est_heure_repos = false`, hors `POSTE_VACANT`) et des affectations `affectations_agent_arret`.
+
+**RBAC** : `admin` / `cadre` (son service) / `manager` (ses équipes) ; `agent` → `403`.
+
+**Body** : `service_id`, `date_debut`, `date_fin` (max 366j), `equipe_ids?`, `conserver_modifications` (défaut `true`), `dry_run` (défaut `false`).
+
+**Response 200 (`TransportGenerateOut`)** : `service_id`, `date_debut`, `date_fin`, `dry_run`, `to_create`, `to_update`, `to_delete`, `preserved`, `skipped_no_arret`, `total_targeted`.
+
+### POST /transport, PUT /transport/{id}, DELETE /transport/{id}
+
+CRUD manuel (`is_manual = true`, RBAC Manager+, `409 CONFLICT_DUPLICATE` sur `(user_id, date, type)`, rejet `POSTE_VACANT` `422`, cohérence `service_id` de l'arrêt/trajet).
+
+*(Note : `GET /planning/departement` expose `transports: PlanningTransportIndicatorOut[]` sur chaque ligne agent pour les trajets non annulés ; `GET /export/pdf?type=transport` exporte en priorité les `Transport` enregistrés avec repli `"Non renseigné (Phase 6)"`.)*
 
 ---
 
