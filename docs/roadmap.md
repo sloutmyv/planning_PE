@@ -581,13 +581,21 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Objectif** : Finaliser la précision horaire et l'ergonomie de la vue `/planning` ainsi que des Roulements journaliers selon les 8 retours utilisateur.
 
 **Livrables** :
-- [ ] Découpage strict par demi-journée de 12h (`07:00–19:00` et `19:00–07:00`) via `slice_interval_to_half_days` sur `POST /assignments`, `PUT /assignments/{id}` et `POST /assignments/bulk` (`mode: "continuous"`)
-- [ ] Positionnement et largeur proportionnels des créneaux dans les cases 12h avec masquage automatique du code si la barre est trop étroite (code lisible au survol)
-- [ ] Infobulle nettoyée (sans le statut interne type « planifié ») avec affichage de la durée totale de travail (et pause éventuelle)
-- [ ] Saisie d'intervalle `Date début + Heure début → Date fin + Heure fin` dans `AssignmentEditModal` et `AddSlotModal` (couvrant plusieurs jours avec découpage automatique par tranches de 12h)
-- [ ] Inversion de l'affichage du service : sélecteur de service réservé à l'admin dans l'en-tête (`<header>`) à côté de « Planning », et indicateur de service en lecture seule dans la barre d'outils à gauche du sélecteur de période
-- [ ] Section Pause (`pause_debut` / `pause_fin`) et champs calculés (`duree_pause_minutes`, `duree_travail_minutes`) sur les Roulements journaliers (`/api/v1/admin/plans-journalier`), remplacement de la colonne `Description` par `Travail / Pause` (en heures)
-- [ ] Suspension temporaire des notifications/alertes de dépassement d'heures côté UI (`include_deviations=false`, `check_conflicts=false`) tout en conservant le moteur backend pour réactivation ultérieure
+- [x] Découpage strict par demi-journée de 12h (`07:00–19:00` et `19:00–07:00`) via `slice_interval_to_half_days` sur `POST /assignments`, `PUT /assignments/{id}` et `POST /assignments/bulk` (`mode: "continuous"`)
+- [x] Positionnement et largeur proportionnels des créneaux dans les cases 12h avec masquage automatique du code si la barre est trop étroite (code lisible au survol)
+- [x] Infobulle nettoyée (sans le statut interne type « planifié ») avec affichage de la durée totale de travail (et pause éventuelle)
+- [x] Saisie d'intervalle `Date début + Heure début → Date fin + Heure fin` dans `AssignmentEditModal` et `AddSlotModal` (couvrant plusieurs jours avec découpage automatique par tranches de 12h)
+- [x] Inversion de l'affichage du service : sélecteur de service réservé à l'admin dans l'en-tête (`<header>`) à côté de « Planning », et indicateur de service en lecture seule dans la barre d'outils à gauche du sélecteur de période
+- [x] Section Pause (`pause_debut` / `pause_fin`) et champs calculés (`duree_pause_minutes`, `duree_travail_minutes`) sur les Roulements journaliers (`/api/v1/admin/plans-journalier`), remplacement de la colonne `Description` par `Travail / Pause` (en heures)
+- [x] Suspension temporaire des notifications/alertes de dépassement d'heures côté UI (`include_deviations=false`, `check_conflicts=false`) tout en conservant le moteur backend pour réactivation ultérieure
+
+**Validation (2026-12-23)** :
+- Revue de code Bloc 4.6 (`Gemini Helium Low`) : 0 bloquant (3 remarques mineures)
+- Build Docker `planning-pe:dev` (`tsc && vite build`) : OK
+- Vitest (`frontend-test`) : 10 fichiers / 45 tests passés (`4.80s`)
+- Alembic `0011_plan_journalier_pause` : roundtrip `0001→…→0011→0010→0011` OK sur `planning_pe_test`, appliquée sur `planning_pe` (`0011_plan_journalier_pause (head)`)
+- Pytest (`planning_pe_test`, Redis `/1`) : 121/121 passés en `59.26s` (5 warnings préexistants ; correction savepoint `begin_nested()` sur `POST`/`PUT /assignments`)
+- Contrôles live non destructifs (`:8080`, `planning_pe`) : health OK (`db: connected`, `redis: connected`), `/planning` 200, données live intactes (`178` `assignments`, `2` `plans_roulement_journalier`, `62` agents, `2` services), `GET /api/v1/admin/plans-journalier` (`PE01`/`PE02`, `pause: None None`, `work_min: 720`, `pause_min: 0`), `GET /api/v1/planning/departement?period=1m&include_deviations=false` (4 lignes, `deviations: []`, échantillon `JTC` `work_min: 720`, `pause_min: 0`)
 
 **Critères d'acceptation** :
 - Un créneau débordant d'une demi-journée (ex. `07:00–21:00`) ou s'étalant sur plusieurs jours est automatiquement découpé en tranches strictes de 12h (`07:00–19:00` et `19:00–07:00`) et retourne `affected_assignments`
@@ -786,7 +794,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 4 | 4.3 Filtres | Validé | 2026-12-23 | 2026-12-23 | 4e37e0f |
 | 4 | 4.4 Indicateurs | Validé | 2026-12-23 | 2026-12-23 | 64ca17b |
 | 4 | 4.5 Raffinements planning | Validé | 2026-12-23 | 2026-12-23 | da9c41e |
-| 4 | 4.6 Découpage 12h, pauses & UX | En cours | — | — | — |
+| 4 | 4.6 Découpage 12h, pauses & UX | Validé | 2026-12-23 | 2026-12-23 | 6aac1c1 |
 | 5 | 5.1 Compteurs | À faire | — | — | — |
 | 5 | 5.2 Export PDF | À faire | — | — | — |
 | 5 | 5.3 Export JSON | À faire | — | — | — |
