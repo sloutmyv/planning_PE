@@ -122,6 +122,55 @@ export async function getPlanningMeta(): Promise<PlanningMeta> {
   return apiFetch<PlanningMeta>("/planning/meta");
 }
 
+export interface AssignmentConflict {
+  code: string;
+  detail: string;
+  context: Record<string, unknown>;
+}
+
+export interface AssignmentCheckResponse {
+  has_conflicts: boolean;
+  conflicts: AssignmentConflict[];
+}
+
+export interface AssignmentCheckPayload {
+  user_id: number;
+  date: string;
+  demi_journee: DemiJournee;
+  type_horaire_id: number;
+  statut?: AssignmentStatut;
+  heure_debut?: string | null;
+  heure_fin?: string | null;
+  assignment_id?: number | null;
+}
+
+export interface CreateAssignmentPayload {
+  user_id: number;
+  date: string;
+  demi_journee: DemiJournee;
+  type_horaire_id: number;
+  equipe_id?: number | null;
+  poste_id?: number | null;
+  heure_debut?: string | null;
+  heure_fin?: string | null;
+  statut?: AssignmentStatut;
+  override?: boolean;
+  override_reason?: string | null;
+}
+
+export interface UpdateAssignmentPayload {
+  type_horaire_id?: number;
+  statut?: AssignmentStatut;
+  heure_debut?: string | null;
+  heure_fin?: string | null;
+  override?: boolean;
+  override_reason?: string | null;
+}
+
+export interface AssignmentOut extends PlanningCellAssignment {
+  user_id: number;
+}
+
 export async function getPlanningGrid(
   params: GetPlanningGridParams = {},
 ): Promise<PlanningGrid> {
@@ -142,4 +191,38 @@ export async function getPlanningGrid(
   const qs = query.toString();
   const path = qs ? `/planning/departement?${qs}` : "/planning/departement";
   return apiFetch<PlanningGrid>(path);
+}
+
+export async function checkAssignmentConflicts(
+  payload: AssignmentCheckPayload,
+): Promise<AssignmentCheckResponse> {
+  return apiFetch<AssignmentCheckResponse>("/assignments/check", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function createAssignment(
+  payload: CreateAssignmentPayload,
+): Promise<AssignmentOut> {
+  return apiFetch<AssignmentOut>("/assignments", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateAssignment(
+  id: number,
+  payload: UpdateAssignmentPayload,
+): Promise<AssignmentOut> {
+  return apiFetch<AssignmentOut>(`/assignments/${id}`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteAssignment(id: number): Promise<void> {
+  await apiFetch<void>(`/assignments/${id}`, {
+    method: "DELETE",
+  });
 }

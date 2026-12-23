@@ -13,6 +13,7 @@ from app.core.database import AsyncSessionLocal
 from app.core.exceptions import AppError
 from app.core.middleware import AdminGuardMiddleware
 from app.routers.admin import router as admin_router
+from app.routers.assignments import router as assignments_router
 from app.routers.auth import router as auth_router
 from app.routers.planning import router as planning_router
 
@@ -49,6 +50,7 @@ async def app_error_handler(_request: Request, exc: AppError) -> JSONResponse:
 app.include_router(auth_router, prefix="/api/v1/auth")
 app.include_router(admin_router, prefix="/api/v1/admin")
 app.include_router(planning_router, prefix="/api/v1/planning")
+app.include_router(assignments_router, prefix="/api/v1/assignments")
 
 
 @app.get("/api/v1/health")

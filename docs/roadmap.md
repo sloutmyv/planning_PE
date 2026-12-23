@@ -481,9 +481,15 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Objectif** : Click cellule → modification type horaire.
 
 **Livrables** :
-- [ ] Popup modification (sélection type horaire)
-- [ ] Vérification conflits en temps réel
-- [ ] Endpoint POST/PUT /assignments
+- [x] Popup modification (`AssignmentEditModal`, sélection type horaire, statut, horaires, lecture seule pour `agent`)
+- [x] Vérification conflits en temps réel (`POST /api/v1/assignments/check` : repos min 10h, durée max 12h/jour, forçage avec justification obligatoire)
+- [x] Endpoints `POST`/`PUT`/`DELETE` `/api/v1/assignments` (upsert 201/200, `is_manual = true`, audit override, RBAC complet)
+
+**Validation (2026-12-23)** :
+- Build Docker `planning-pe:dev` : OK (`tsc` / `npm run build` OK)
+- Vitest (`frontend-test`) : 9 fichiers / 33 tests passés (`4.02s`)
+- Revue de code Bloc 4.2 (`Gemini Helium Low`) : 0 bloquant (remarques mineures cosmétiques)
+- Pytest (`planning_pe_test`, Redis `/1`) : 103/103 passés en `47.09s` (5 warnings préexistants)
 
 **Critères d'acceptation** :
 - Click ouvre popup avec types horaire
@@ -706,8 +712,8 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 3 | 3.3 Régénération | Validé | 2026-12-22 | 2026-12-22 | 8b3fb15 |
 | 3 | 3.4 Raffinements affect. | Validé | 2026-12-23 | 2026-12-23 | ce2b9c9 |
 | 4 | 4.1 Grille | Validé | 2026-12-23 | 2026-12-23 | fee9cf6 |
-| 4 | 4.2 Modif demi-j | En cours | 2026-12-23 | — | — |
-| 4 | 4.3 Filtres | À faire | — | — | — |
+| 4 | 4.2 Modif demi-j | Validé | 2026-12-23 | 2026-12-23 | — |
+| 4 | 4.3 Filtres | En cours | 2026-12-23 | — | — |
 | 4 | 4.4 Indicateurs | À faire | — | — | — |
 | 5 | 5.1 Compteurs | À faire | — | — | — |
 | 5 | 5.2 Export PDF | À faire | — | — | — |

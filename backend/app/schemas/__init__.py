@@ -11,6 +11,13 @@ from app.schemas.affectation import (
     AffectationStatus,
 )
 from app.schemas.agent import AgentBase, AgentCreate, AgentOut, AgentUpdate
+from app.schemas.assignment import (
+    AssignmentCheckOut,
+    AssignmentCheckRequest,
+    AssignmentConflictOut,
+    AssignmentCreateRequest,
+    AssignmentUpdateRequest,
+)
 from app.schemas.auth import LoginRequest, TokenResponse, UserAuthOut
 from app.schemas.common import (
     HEX_COLOR_RE,
@@ -124,7 +131,12 @@ __all__ = [
     "AgentPosteAssignRequest",
     "AgentPosteUpdateRequest",
     "AgentUpdate",
+    "AssignmentCheckOut",
+    "AssignmentCheckRequest",
+    "AssignmentConflictOut",
+    "AssignmentCreateRequest",
     "AssignmentOut",
+    "AssignmentUpdateRequest",
     "CompositionAgentOut",
     "CompositionJourFerieOut",
     "CompositionPlanOut",

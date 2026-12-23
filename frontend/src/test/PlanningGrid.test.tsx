@@ -1,6 +1,6 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppRoutes } from "../App";
 import { AuthProvider } from "../context/AuthContext";
 import type { AuthUser, TokenResponse } from "../lib/api";
@@ -144,6 +144,10 @@ function renderPlanning() {
 }
 
 describe("Planning PE — Grille planning basique", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it("charge /planning via /planning/meta et /planning/departement sans appeler /admin/*", async () => {
     const adminUser = makeUser({ role: "admin" });
     const tokenPayload: TokenResponse = {
@@ -265,5 +269,237 @@ describe("Planning PE — Grille planning basique", () => {
 
     expect(await screen.findByText("Aucun agent à afficher")).toBeInTheDocument();
     expect(screen.queryByRole("columnheader", { name: "Département" })).not.toBeInTheDocument();
+  });
+
+  it("détecte un conflit CONFLICT_REST_MIN, permet le forçage justifié et met à jour le badge sans recharger la grille", async () => {
+    const managerUser = makeUser({
+      role: "manager",
+      acces_planning: "ecriture_equipe",
+    });
+    const tokenPayload: TokenResponse = {
+      access_token: "token-manager",
+      token_type: "bearer",
+      expires_in: 900,
+      user: managerUser,
+    };
+
+    let gridCallCount = 0;
+    let putBody: Record<string, unknown> | null = null;
+
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (url.endsWith("/api/v1/auth/refresh")) {
+        return jsonResponse(tokenPayload, 200);
+      }
+      if (url.endsWith("/api/v1/planning/meta")) {
+        return jsonResponse(makeMeta(), 200);
+      }
+      if (url.includes("/api/v1/planning/departement")) {
+        gridCallCount += 1;
+        return jsonResponse(makeGrid(), 200);
+      }
+      if (url.endsWith("/api/v1/assignments/check") && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { type_horaire_id?: number };
+        if (body.type_horaire_id === 2) {
+          return jsonResponse(
+            {
+              has_conflicts: true,
+              conflicts: [
+                {
+                  code: "CONFLICT_REST_MIN",
+                  detail: "Repos minimum de 11h non respecté",
+                  context: { min_rest_hours: 11 },
+                },
+              ],
+            },
+            200,
+          );
+        }
+        return jsonResponse({ has_conflicts: false, conflicts: [] }, 200);
+      }
+      if (url.endsWith("/api/v1/assignments/101") && method === "PUT") {
+        putBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        return jsonResponse(
+          {
+            id: 101,
+            user_id: 1,
+            date: "2026-12-01",
+            demi_journee: "07-19",
+            type_horaire_id: 2,
+            type_horaire_code: "NUIT",
+            type_horaire_nom: "Nuit",
+            type_horaire_couleur: "#1e293b",
+            heure_debut: "07:00",
+            heure_fin: "19:00",
+            statut: "planifie",
+            is_manual: true,
+            override_reason: "Besoin opérationnel urgent",
+            poste_id: 1,
+            equipe_id: 1,
+          },
+          200,
+        );
+      }
+      return jsonResponse({ detail: `Unexpected URL: ${method} ${url}` }, 500);
+    });
+
+    renderPlanning();
+
+    const cellButton = await screen.findByRole("button", {
+      name: "Jean Dupont - 01/12/2026 - 07-19 - JT",
+    });
+    expect(gridCallCount).toBe(1);
+
+    fireEvent.click(cellButton);
+
+    expect(await screen.findByRole("dialog", { name: "Modifier le créneau" })).toBeInTheDocument();
+
+    const typeSelect = screen.getByLabelText("Type d'horaire");
+    fireEvent.change(typeSelect, { target: { value: "2" } });
+
+    expect(await screen.findByText("Repos minimum de 11h non respecté")).toBeInTheDocument();
+
+    const saveButton = screen.getByRole("button", { name: "Enregistrer" });
+    expect(saveButton).toBeDisabled();
+
+    fireEvent.click(screen.getByLabelText("Forcer l'affectation"));
+    expect(saveButton).toBeDisabled();
+
+    const reasonInput = screen.getByLabelText(/Justification/i);
+    fireEvent.change(reasonInput, { target: { value: "Besoin opérationnel urgent" } });
+    expect(saveButton).not.toBeDisabled();
+
+    fireEvent.click(saveButton);
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    expect(putBody).toMatchObject({
+      type_horaire_id: 2,
+      override: true,
+      override_reason: "Besoin opérationnel urgent",
+    });
+
+    expect(
+      screen.getByRole("button", { name: "Jean Dupont - 01/12/2026 - 07-19 - NUIT" }),
+    ).toBeInTheDocument();
+    expect(gridCallCount).toBe(1);
+
+    const calledUrls = fetchMock.mock.calls.map(([input]) =>
+      typeof input === "string" ? input : input.toString(),
+    );
+    expect(calledUrls.some((url) => url.endsWith("/api/v1/assignments/check"))).toBe(true);
+    expect(calledUrls.some((url) => url.endsWith("/api/v1/assignments/101"))).toBe(true);
+  });
+
+  it("supprime un créneau existant et vide immédiatement la cellule", async () => {
+    const adminUser = makeUser({ role: "admin" });
+    const tokenPayload: TokenResponse = {
+      access_token: "token-admin",
+      token_type: "bearer",
+      expires_in: 900,
+      user: adminUser,
+    };
+
+    let deleteCalled = false;
+    let gridCallCount = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (url.endsWith("/api/v1/auth/refresh")) {
+        return jsonResponse(tokenPayload, 200);
+      }
+      if (url.endsWith("/api/v1/planning/meta")) {
+        return jsonResponse(makeMeta(), 200);
+      }
+      if (url.includes("/api/v1/planning/departement")) {
+        gridCallCount += 1;
+        return jsonResponse(makeGrid(), 200);
+      }
+      if (url.endsWith("/api/v1/assignments/check") && method === "POST") {
+        return jsonResponse({ has_conflicts: false, conflicts: [] }, 200);
+      }
+      if (url.endsWith("/api/v1/assignments/101") && method === "DELETE") {
+        deleteCalled = true;
+        return new Response(null, { status: 204 });
+      }
+      return jsonResponse({ detail: `Unexpected URL: ${method} ${url}` }, 500);
+    });
+
+    renderPlanning();
+
+    const cellButton = await screen.findByRole("button", {
+      name: "Jean Dupont - 01/12/2026 - 07-19 - JT",
+    });
+    fireEvent.click(cellButton);
+
+    const deleteButton = await screen.findByRole("button", { name: "Supprimer le créneau" });
+    fireEvent.click(deleteButton);
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    expect(deleteCalled).toBe(true);
+    expect(
+      screen.getByRole("button", { name: "Jean Dupont - 01/12/2026 - 07-19 - Vide" }),
+    ).toBeInTheDocument();
+    expect(gridCallCount).toBe(1);
+  });
+
+  it("affiche la modale en lecture seule pour une cellule avec can_edit: false", async () => {
+    const agentUser = makeUser({
+      id: 2,
+      matricule: "E2002",
+      nom: "Bernard",
+      prenom: "Luc",
+      role: "agent",
+      acces_planning: "lecture_seul",
+    });
+    const tokenPayload: TokenResponse = {
+      access_token: "token-agent",
+      token_type: "bearer",
+      expires_in: 900,
+      user: agentUser,
+    };
+
+    const readOnlyGrid = makeGrid();
+    readOnlyGrid.rows[0].can_edit = false;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/v1/auth/refresh")) {
+        return jsonResponse(tokenPayload, 200);
+      }
+      if (url.endsWith("/api/v1/planning/meta")) {
+        return jsonResponse(makeMeta(), 200);
+      }
+      if (url.includes("/api/v1/planning/departement")) {
+        return jsonResponse(readOnlyGrid, 200);
+      }
+      return jsonResponse({ detail: `Unexpected URL: ${url}` }, 500);
+    });
+
+    renderPlanning();
+
+    const cellButton = await screen.findByRole("button", {
+      name: "Jean Dupont - 02/12/2026 - 19-07 - NUIT",
+    });
+    fireEvent.click(cellButton);
+
+    expect(await screen.findByRole("dialog", { name: "Détail du créneau" })).toBeInTheDocument();
+    expect(screen.getByText("NUIT — Nuit")).toBeInTheDocument();
+    expect(screen.getByText("Modification manuelle")).toBeInTheDocument();
+    expect(screen.getByText("Remplacement")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Fermer" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Enregistrer" })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Supprimer le créneau" }),
+    ).not.toBeInTheDocument();
   });
 });

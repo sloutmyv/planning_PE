@@ -1,13 +1,18 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { CalendarClock, Loader2, LogOut, ShieldCheck } from "lucide-react";
+import AssignmentEditModal from "../components/planning/AssignmentEditModal";
 import CalendarGrid from "../components/planning/CalendarGrid";
 import { useAuth } from "../context/AuthContext";
 import { ApiError, type UserRole } from "../lib/api";
 import {
   getPlanningGrid,
   getPlanningMeta,
+  type AssignmentOut,
+  type DemiJournee,
+  type PlanningCellAssignment,
   type PlanningGrid,
+  type PlanningGridRow,
   type PlanningMeta,
 } from "../lib/planningApi";
 
@@ -36,6 +41,13 @@ function formatIsoDateFr(iso: string): string {
   }).format(date);
 }
 
+interface SelectedCellState {
+  row: PlanningGridRow;
+  date: string;
+  demiJournee: DemiJournee;
+  assignment: PlanningCellAssignment | null;
+}
+
 export default function PlanningPage() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
@@ -44,6 +56,7 @@ export default function PlanningPage() {
   const [grid, setGrid] = useState<PlanningGrid | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [selectedCell, setSelectedCell] = useState<SelectedCellState | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -83,6 +96,84 @@ export default function PlanningPage() {
   const handleLogout = async () => {
     await logout();
     navigate("/login", { replace: true });
+  };
+
+  const handleCellClick = (
+    row: PlanningGridRow,
+    date: string,
+    demiJournee: DemiJournee,
+    assignment: PlanningCellAssignment | null,
+  ) => {
+    setSelectedCell({ row, date, demiJournee, assignment });
+  };
+
+  const handleCellSaved = (targetRow: PlanningGridRow, saved: AssignmentOut) => {
+    const savedCell: PlanningCellAssignment = {
+      id: saved.id,
+      date: saved.date,
+      demi_journee: saved.demi_journee,
+      type_horaire_id: saved.type_horaire_id,
+      type_horaire_code: saved.type_horaire_code,
+      type_horaire_nom: saved.type_horaire_nom,
+      type_horaire_couleur: saved.type_horaire_couleur,
+      heure_debut: saved.heure_debut,
+      heure_fin: saved.heure_fin,
+      statut: saved.statut,
+      is_manual: saved.is_manual,
+      override_reason: saved.override_reason,
+      poste_id: saved.poste_id,
+      equipe_id: saved.equipe_id,
+    };
+
+    setGrid((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        rows: prev.rows.map((row) => {
+          if (row.equipe_id !== targetRow.equipe_id || row.user_id !== targetRow.user_id) {
+            return row;
+          }
+          const filtered = row.assignments.filter(
+            (item) =>
+              item.id !== savedCell.id &&
+              !(item.date === savedCell.date && item.demi_journee === savedCell.demi_journee),
+          );
+          const nextAssignments = [...filtered, savedCell].sort((a, b) => {
+            const byDate = a.date.localeCompare(b.date);
+            if (byDate !== 0) return byDate;
+            return a.demi_journee.localeCompare(b.demi_journee);
+          });
+          return {
+            ...row,
+            assignments: nextAssignments,
+          };
+        }),
+      };
+    });
+  };
+
+  const handleCellDeleted = (
+    targetRow: PlanningGridRow,
+    date: string,
+    demiJournee: DemiJournee,
+  ) => {
+    setGrid((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        rows: prev.rows.map((row) => {
+          if (row.equipe_id !== targetRow.equipe_id || row.user_id !== targetRow.user_id) {
+            return row;
+          }
+          return {
+            ...row,
+            assignments: row.assignments.filter(
+              (item) => !(item.date === date && item.demi_journee === demiJournee),
+            ),
+          };
+        }),
+      };
+    });
   };
 
   const displayedService =
@@ -176,8 +267,22 @@ export default function PlanningPage() {
           </div>
         )}
 
-        {!isLoading && !error && grid && <CalendarGrid grid={grid} />}
+        {!isLoading && !error && grid && (
+          <CalendarGrid grid={grid} onCellClick={handleCellClick} />
+        )}
       </main>
+
+      <AssignmentEditModal
+        isOpen={selectedCell !== null}
+        row={selectedCell?.row ?? null}
+        date={selectedCell?.date ?? null}
+        demiJournee={selectedCell?.demiJournee ?? null}
+        assignment={selectedCell?.assignment ?? null}
+        shiftTypes={meta?.shift_types ?? []}
+        onClose={() => setSelectedCell(null)}
+        onSaved={handleCellSaved}
+        onDeleted={handleCellDeleted}
+      />
     </div>
   );
 }
