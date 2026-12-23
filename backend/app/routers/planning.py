@@ -17,6 +17,7 @@ from app.models.user import User, UserRole
 from app.schemas.common import PaginatedResponse, build_paginated
 from app.schemas.planning import (
     AssignmentOut,
+    PlanningDeviationOut,
     PlanningGenerateOut,
     PlanningGenerateRequest,
     PlanningGridOut,
@@ -29,6 +30,7 @@ from app.services.planning_generator import (
     generate_planning_multi,
     regenerate_planning_multi,
 )
+from app.services.planning_rules import compute_deviations_for_users
 from app.services.planning_view import get_planning_grid, get_planning_meta
 
 router = APIRouter(tags=["planning"])
@@ -290,3 +292,39 @@ async def get_planning_departement_grid(
         type_horaire_id=type_horaire_id,
     )
     return PlanningGridOut(**result)
+
+
+@router.get("/deviations", response_model=list[PlanningDeviationOut])
+async def get_user_planning_deviations(
+    user_id: int = Query(...),
+    date_debut: datetime.date = Query(...),
+    date_fin: datetime.date = Query(...),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> list[PlanningDeviationOut]:
+    """Retourne les indicateurs de déviation d'un agent sur la période demandée."""
+    if date_fin < date_debut:
+        raise AppError(
+            422,
+            "La date de fin doit être postérieure ou égale à la date de début",
+            "VALIDATION_ERROR",
+            field="date_fin",
+        )
+
+    user = await db.get(User, user_id)
+    if user is None:
+        raise AppError(404, "Agent introuvable", "NOT_FOUND", field="user_id")
+
+    if current_user.role != UserRole.admin:
+        if user.service_id is None:
+            raise AppError(
+                403,
+                "Accès limité à votre service de rattachement",
+                "SERVICE_ACCESS_DENIED",
+            )
+        assert_service_access(current_user, user.service_id)
+
+    deviations = await compute_deviations_for_users(
+        db, [user_id], date_debut, date_fin
+    )
+    return [PlanningDeviationOut(**d) for d in deviations]

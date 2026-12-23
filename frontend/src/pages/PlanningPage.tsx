@@ -9,6 +9,7 @@ import { ApiError, type UserRole } from "../lib/api";
 import {
   getPlanningGrid,
   getPlanningMeta,
+  getUserDeviations,
   type AssignmentOut,
   type DemiJournee,
   type GetPlanningGridParams,
@@ -290,6 +291,34 @@ export default function PlanningPage() {
     setSelectedCell({ row, date, demiJournee, assignment });
   };
 
+  const refreshAgentDeviations = async (
+    userId: number,
+    periodStart: string,
+    periodEnd: string,
+  ) => {
+    try {
+      const updated = await getUserDeviations({
+        user_id: userId,
+        date_debut: periodStart,
+        date_fin: periodEnd,
+      });
+      setGrid((prev) => {
+        if (!prev) return prev;
+        if (prev.period_start !== periodStart || prev.period_end !== periodEnd) {
+          return prev;
+        }
+        return {
+          ...prev,
+          deviations: prev.deviations
+            .filter((dev) => dev.user_id !== userId)
+            .concat(updated),
+        };
+      });
+    } catch (err) {
+      console.warn("Impossible de rafraîchir les déviations de l'agent.", err);
+    }
+  };
+
   const handleCellSaved = (targetRow: PlanningGridRow, saved: AssignmentOut) => {
     const savedCell: PlanningCellAssignment = {
       id: saved.id,
@@ -333,6 +362,10 @@ export default function PlanningPage() {
         }),
       };
     });
+
+    if (grid) {
+      void refreshAgentDeviations(targetRow.user_id, grid.period_start, grid.period_end);
+    }
   };
 
   const handleCellDeleted = (
@@ -357,6 +390,10 @@ export default function PlanningPage() {
         }),
       };
     });
+
+    if (grid) {
+      void refreshAgentDeviations(targetRow.user_id, grid.period_start, grid.period_end);
+    }
   };
 
   const displayedService =

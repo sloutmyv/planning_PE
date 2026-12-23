@@ -2,9 +2,11 @@ import { useMemo } from "react";
 import type {
   DemiJournee,
   PlanningCellAssignment,
+  PlanningDeviation,
   PlanningGrid,
   PlanningGridRow,
 } from "../../lib/planningApi";
+import DeviationIndicator from "./DeviationIndicator";
 import ShiftBadge from "./ShiftBadge";
 
 const DEMI_JOURNEES: { value: DemiJournee; label: string }[] = [
@@ -117,6 +119,19 @@ export default function CalendarGrid({
     return maps;
   }, [grid.rows]);
 
+  const deviationsByUser = useMemo(() => {
+    const map = new Map<number, PlanningDeviation[]>();
+    for (const deviation of grid.deviations) {
+      const existing = map.get(deviation.user_id);
+      if (existing) {
+        existing.push(deviation);
+      } else {
+        map.set(deviation.user_id, [deviation]);
+      }
+    }
+    return map;
+  }, [grid.deviations]);
+
   if (grid.rows.length === 0) {
     return (
       <div className="rounded-xl border border-slate-200 bg-white p-10 text-center shadow-sm">
@@ -215,6 +230,7 @@ export default function CalendarGrid({
             const rowKey = `${row.equipe_id ?? "none"}|${row.user_id}`;
             const cellMap = rowAssignmentMaps.get(rowKey);
             const fullName = `${row.prenom} ${row.nom}`;
+            const userDeviations = deviationsByUser.get(row.user_id) ?? [];
 
             return (
               <tr key={rowKey} className="group hover:bg-slate-50/60">
@@ -240,12 +256,31 @@ export default function CalendarGrid({
                 </td>
 
                 <td className="sticky left-[400px] z-20 w-[180px] min-w-[180px] border-b border-r-2 border-slate-300 bg-white px-2.5 py-1.5">
-                  <div className="truncate font-medium text-slate-900">{fullName}</div>
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="min-w-0 truncate font-medium text-slate-900">{fullName}</span>
+                    {userDeviations.length > 0 && (
+                      <DeviationIndicator
+                        deviations={userDeviations}
+                        label={`Alertes pour ${fullName}`}
+                      />
+                    )}
+                  </div>
                   <div className="truncate text-[10px] text-slate-500">{row.matricule}</div>
                 </td>
 
-                {days.map((day) =>
-                  DEMI_JOURNEES.map((slot, slotIdx) => {
+                {days.map((day) => {
+                  const dayDeviations = userDeviations.filter(
+                    (dev) =>
+                      (dev.scope === "jour" && dev.date === day.iso) ||
+                      (dev.scope === "semaine" &&
+                        dev.week_start !== null &&
+                        dev.week_end !== null &&
+                        dev.week_start <= day.iso &&
+                        day.iso <= dev.week_end),
+                  );
+                  const hasDayDeviation = dayDeviations.length > 0;
+
+                  return DEMI_JOURNEES.map((slot, slotIdx) => {
                     const assignment = cellMap?.get(`${day.iso}|${slot.value}`) ?? null;
                     const isDimmed =
                       assignment !== null &&
@@ -261,6 +296,9 @@ export default function CalendarGrid({
                       slotIdx === 1
                         ? "border-r border-slate-200"
                         : "border-r border-slate-100";
+                    const deviationClass = hasDayDeviation
+                      ? "border-t-2 border-t-red-400 ring-1 ring-inset ring-red-300/70"
+                      : "";
 
                     const ariaLabel = `${fullName} - ${day.displayDate} - ${slot.value} - ${
                       assignment ? assignment.type_horaire_code : "Vide"
@@ -269,8 +307,17 @@ export default function CalendarGrid({
                     return (
                       <td
                         key={`${rowKey}|${day.iso}|${slot.value}`}
-                        className={`w-[44px] min-w-[44px] border-b ${borderClass} ${cellTone} p-0.5 align-middle`}
+                        className={`relative w-[44px] min-w-[44px] border-b ${borderClass} ${cellTone} ${deviationClass} p-0.5 align-middle`}
                       >
+                        {hasDayDeviation && slotIdx === 0 && (
+                          <div className="absolute right-0.5 top-0.5 z-10 flex">
+                            <DeviationIndicator
+                              compact
+                              deviations={dayDeviations}
+                              label={`Alertes du ${day.displayDate} pour ${fullName}`}
+                            />
+                          </div>
+                        )}
                         {onCellClick ? (
                           <button
                             type="button"
@@ -296,8 +343,8 @@ export default function CalendarGrid({
                         )}
                       </td>
                     );
-                  }),
-                )}
+                  });
+                })}
               </tr>
             );
           })}

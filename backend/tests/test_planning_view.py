@@ -462,7 +462,10 @@ async def test_planning_grid_ordering_inclusion_and_departure(
     assert grid["period_end"] == "2026-04-30"
     assert grid["service"] == {"id": env["s1"].id, "code": "S_A", "nom": "Centrale Alpha"}
     assert grid["departement"] is None
-    assert grid["deviations"] == []
+    assert [(d["user_id"], d["date"], d["regle"]) for d in grid["deviations"]] == [
+        (env["agent_a1"].id, "2026-04-02", "DUREE_JOUR_MAX"),
+        (env["agent_a1"].id, "2026-04-02", "REPOS_MIN"),
+    ]
 
     rows = grid["rows"]
     # Quart A (d1_a, ordre 1) :

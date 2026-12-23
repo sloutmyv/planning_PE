@@ -17,6 +17,7 @@ from app.models.service import Service
 from app.models.shift_type import ShiftType
 from app.models.team import Team
 from app.models.user import User, UserRole
+from app.services.planning_rules import compute_deviations_for_users
 
 _MISSING_POSTE_ORDER = 999999
 
@@ -526,6 +527,13 @@ async def get_planning_grid(
         sortable_rows.append((sort_key, row_dict))
 
     sortable_rows.sort(key=lambda item: item[0])
+    rows = [row for _, row in sortable_rows]
+    deviations = await compute_deviations_for_users(
+        db,
+        [r["user_id"] for r in rows],
+        period_start,
+        period_end,
+    )
 
     return {
         "period": period,
@@ -534,6 +542,6 @@ async def get_planning_grid(
         "period_end": period_end,
         "service": service_meta,
         "departement": dept_meta,
-        "rows": [row for _, row in sortable_rows],
-        "deviations": [],
+        "rows": rows,
+        "deviations": deviations,
     }

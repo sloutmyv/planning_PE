@@ -1,4 +1,6 @@
-"""Règles métier de planification et détection de conflits sur les créneaux."""
+"""Règles métier de planification, détection de conflits et indicateurs de déviation."""
+from collections import defaultdict
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
@@ -164,3 +166,263 @@ async def check_assignment_conflicts(
             )
 
     return conflicts
+
+
+@dataclass(frozen=True, slots=True)
+class _WorkedShift:
+    shift_date: date
+    start_dt: datetime
+    end_dt: datetime
+    duration_min: int
+
+
+def _format_minutes(minutes: int) -> str:
+    return f"{minutes // 60}h{minutes % 60:02d}"
+
+
+def _build_deviation(
+    *,
+    user_id: int,
+    dev_date: date,
+    regle: str,
+    libelle: str,
+    detail: str,
+    scope: str,
+    week_start: date | None = None,
+    week_end: date | None = None,
+) -> dict[str, Any]:
+    return {
+        "user_id": user_id,
+        "date": dev_date,
+        "regle": regle,
+        "libelle": libelle,
+        "detail": detail,
+        "scope": scope,
+        "week_start": week_start,
+        "week_end": week_end,
+    }
+
+
+def _iter_iso_weeks(period_start: date, period_end: date) -> list[tuple[date, date]]:
+    weeks: list[tuple[date, date]] = []
+    week_cursor = period_start - timedelta(days=period_start.weekday())
+    last_week_start = period_end - timedelta(days=period_end.weekday())
+    while week_cursor <= last_week_start:
+        weeks.append((week_cursor, week_cursor + timedelta(days=6)))
+        week_cursor += timedelta(days=7)
+    return weeks
+
+
+def _evaluate_user_deviations(
+    user_id: int,
+    shifts: list[_WorkedShift],
+    period_start: date,
+    period_end: date,
+    iso_weeks: list[tuple[date, date]],
+) -> list[dict[str, Any]]:
+    deviations: list[dict[str, Any]] = []
+
+    # 1. DUREE_JOUR_MAX (> 12h / 720 min sur une même date)
+    daily_minutes: dict[date, int] = defaultdict(int)
+    for s in shifts:
+        daily_minutes[s.shift_date] += s.duration_min
+    for d, total_min in daily_minutes.items():
+        if total_min > MAX_DAILY_MINUTES and period_start <= d <= period_end:
+            deviations.append(
+                _build_deviation(
+                    user_id=user_id,
+                    dev_date=d,
+                    regle="DUREE_JOUR_MAX",
+                    libelle="Durée max/jour (12h)",
+                    detail=f"Durée journalière de {_format_minutes(total_min)} (> 12h00)",
+                    scope="jour",
+                )
+            )
+
+    # 2. REPOS_MIN (< 10h / 600 min entre deux créneaux consécutifs)
+    sorted_shifts = sorted(shifts, key=lambda s: (s.start_dt, s.end_dt))
+    for prev_s, curr_s in zip(sorted_shifts, sorted_shifts[1:]):
+        rest_min = max(0, int((curr_s.start_dt - prev_s.end_dt).total_seconds() // 60))
+        if (
+            rest_min < MIN_DAILY_REST_MINUTES
+            and period_start <= curr_s.shift_date <= period_end
+        ):
+            deviations.append(
+                _build_deviation(
+                    user_id=user_id,
+                    dev_date=curr_s.shift_date,
+                    regle="REPOS_MIN",
+                    libelle="Repos journalier min (10h)",
+                    detail=f"Repos journalier de {_format_minutes(rest_min)} (< 10h00)",
+                    scope="jour",
+                )
+            )
+
+    # 3. DUREE_SEMAINE_MAX (> 48h / 2880 min par semaine ISO recouvrant la période)
+    for week_start, week_end in iso_weeks:
+        week_minutes = sum(
+            s.duration_min for s in shifts if week_start <= s.shift_date <= week_end
+        )
+        if week_minutes > MAX_WEEKLY_MINUTES:
+            deviations.append(
+                _build_deviation(
+                    user_id=user_id,
+                    dev_date=week_start,
+                    regle="DUREE_SEMAINE_MAX",
+                    libelle="Durée max/semaine (48h)",
+                    detail=f"Durée hebdomadaire de {_format_minutes(week_minutes)} (> 48h00)",
+                    scope="semaine",
+                    week_start=week_start,
+                    week_end=week_end,
+                )
+            )
+
+    # 4. JOURS_CONSECUTIFS_MAX (>= 7 jours travaillés consécutifs)
+    worked_dates = sorted({s.shift_date for s in shifts})
+    prev_date: date | None = None
+    streak = 0
+    for d in worked_dates:
+        if prev_date is not None and (d - prev_date).days == 1:
+            streak += 1
+        else:
+            streak = 1
+        prev_date = d
+        if streak > MAX_CONSECUTIVE_WORK_DAYS and period_start <= d <= period_end:
+            deviations.append(
+                _build_deviation(
+                    user_id=user_id,
+                    dev_date=d,
+                    regle="JOURS_CONSECUTIFS_MAX",
+                    libelle="Jours consécutifs max (6j)",
+                    detail=f"{streak} jours travaillés consécutifs (> {MAX_CONSECUTIVE_WORK_DAYS}j)",
+                    scope="jour",
+                )
+            )
+
+    # 5. REPOS_HEBDO_MIN (< 24h / 1440 min de repos continu dans la semaine ISO)
+    for week_start, week_end in iso_weeks:
+        win_start = datetime.combine(week_start, time.min)
+        win_end = datetime.combine(week_end + timedelta(days=1), time.min)
+
+        has_week_shift = any(
+            (week_start <= s.shift_date <= week_end)
+            or (s.start_dt < win_end and s.end_dt > win_start)
+            for s in shifts
+        )
+        if not has_week_shift:
+            continue
+
+        clipped: list[tuple[datetime, datetime]] = []
+        for s in shifts:
+            cs = max(s.start_dt, win_start)
+            ce = min(s.end_dt, win_end)
+            if cs < ce:
+                clipped.append((cs, ce))
+
+        if not clipped:
+            continue
+
+        clipped.sort()
+        merged: list[tuple[datetime, datetime]] = []
+        for cs, ce in clipped:
+            if not merged or cs > merged[-1][1]:
+                merged.append((cs, ce))
+            else:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], ce))
+
+        gaps = [int((merged[0][0] - win_start).total_seconds() // 60)]
+        for idx in range(len(merged) - 1):
+            gaps.append(
+                int((merged[idx + 1][0] - merged[idx][1]).total_seconds() // 60)
+            )
+        gaps.append(int((win_end - merged[-1][1]).total_seconds() // 60))
+        max_gap_minutes = max(gaps)
+
+        if max_gap_minutes < MIN_WEEKLY_REST_MINUTES:
+            deviations.append(
+                _build_deviation(
+                    user_id=user_id,
+                    dev_date=week_start,
+                    regle="REPOS_HEBDO_MIN",
+                    libelle="Repos hebdomadaire min (24h)",
+                    detail=f"Repos hebdomadaire maximal de {_format_minutes(max_gap_minutes)} (< 24h00)",
+                    scope="semaine",
+                    week_start=week_start,
+                    week_end=week_end,
+                )
+            )
+
+    return deviations
+
+
+async def compute_deviations_for_users(
+    db: AsyncSession,
+    user_ids: list[int],
+    period_start: date,
+    period_end: date,
+) -> list[dict[str, Any]]:
+    """Calcule les indicateurs visuels de déviation aux 5 seuils globaux pour les agents donnés."""
+    if not user_ids or period_end < period_start:
+        return []
+
+    unique_user_ids = list(dict.fromkeys(user_ids))
+    ext_start = min(
+        period_start - timedelta(days=7),
+        period_start - timedelta(days=period_start.weekday()),
+    )
+    ext_end = max(
+        period_end + timedelta(days=7),
+        period_end + timedelta(days=6 - period_end.weekday()),
+    )
+
+    rows = (
+        await db.execute(
+            select(Assignment, ShiftType)
+            .join(ShiftType, Assignment.type_horaire_id == ShiftType.id)
+            .where(
+                Assignment.user_id.in_(unique_user_ids),
+                Assignment.date >= ext_start,
+                Assignment.date <= ext_end,
+            )
+            .order_by(
+                Assignment.user_id.asc(),
+                Assignment.date.asc(),
+                Assignment.demi_journee.asc(),
+                Assignment.id.asc(),
+            )
+        )
+    ).all()
+
+    shifts_by_user: dict[int, list[_WorkedShift]] = defaultdict(list)
+    for assign, st in rows:
+        if not is_worked_shift(st.code, assign.statut):
+            continue
+        start_dt, end_dt = shift_interval(
+            assign.date, assign.demi_journee, assign.heure_debut, assign.heure_fin
+        )
+        duration_min = int((end_dt - start_dt).total_seconds() // 60)
+        shifts_by_user[assign.user_id].append(
+            _WorkedShift(
+                shift_date=assign.date,
+                start_dt=start_dt,
+                end_dt=end_dt,
+                duration_min=duration_min,
+            )
+        )
+
+    iso_weeks = _iter_iso_weeks(period_start, period_end)
+    deduped: dict[tuple[int, date, str, str], dict[str, Any]] = {}
+    for uid in unique_user_ids:
+        user_shifts = shifts_by_user.get(uid)
+        if not user_shifts:
+            continue
+        for dev in _evaluate_user_deviations(
+            uid, user_shifts, period_start, period_end, iso_weeks
+        ):
+            key = (dev["user_id"], dev["date"], dev["regle"], dev["scope"])
+            if key not in deduped:
+                deduped[key] = dev
+
+    result = list(deduped.values())
+    result.sort(key=lambda item: (item["user_id"], item["date"], item["regle"]))
+    return result

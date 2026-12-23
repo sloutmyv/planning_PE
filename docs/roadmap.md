@@ -526,9 +526,16 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Objectif** : Affichage écarts règles métier.
 
 **Livrables** :
-- [ ] Service détection déviations (repos min, heures max, jours consécutifs)
-- [ ] Indicateur rouge sur agent/journée
-- [ ] Tooltip détail déviation
+- [x] Service détection déviations : 5 seuils globaux (`DUREE_JOUR_MAX` > 12h, `REPOS_MIN` < 10h, `DUREE_SEMAINE_MAX` > 48h, `JOURS_CONSECUTIFS_MAX` > 6j, `REPOS_HEBDO_MIN` < 24h) avec fenêtre élargie aux bords de période et semaines ISO + endpoint `GET /api/v1/planning/deviations`
+- [x] Indicateur rouge sur agent et journée/semaine impactées (`DeviationIndicator`)
+- [x] Tooltip détail déviation (survol + clic + fermeture `Escape`) et rafraîchissement temps réel après sauvegarde/suppression
+
+**Validation (2026-12-23)** :
+- Build Docker `planning-pe:dev` : OK (`tsc && vite build` OK)
+- Vitest (`frontend-test`) : 10 fichiers / 43 tests passés (`4.59s`)
+- Revue de code Bloc 4.4 (`Gemini Helium Low`) : 0 bloquant, 3 remarques mineures
+- Pytest (`planning_pe_test`, Redis `/1`) : 111/111 passés en `45.82s` (5 warnings préexistants)
+- Contrôles live non destructifs (`:8080`, `planning_pe`) : health OK (`db: connected`, `redis: connected`), `GET /api/v1/planning/meta` 200 (2 services, 7 départements, 1 équipe, 22 postes, 28 shift types), `GET /api/v1/planning/departement?date=2026-12-23&period=1m` 200 (4 lignes `QUART A`, 60 créneaux décembre, 0 déviation), toutes les données live intactes (dont les 176 `assignments`)
 
 **Critères d'acceptation** :
 - Détection automatique après modification
@@ -720,7 +727,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 4 | 4.1 Grille | Validé | 2026-12-23 | 2026-12-23 | fee9cf6 |
 | 4 | 4.2 Modif demi-j | Validé | 2026-12-23 | 2026-12-23 | f33bdc1 |
 | 4 | 4.3 Filtres | Validé | 2026-12-23 | 2026-12-23 | 4e37e0f |
-| 4 | 4.4 Indicateurs | En cours | 2026-12-23 | — | — |
+| 4 | 4.4 Indicateurs | Validé | 2026-12-23 | 2026-12-23 | — |
 | 5 | 5.1 Compteurs | À faire | — | — | — |
 | 5 | 5.2 Export PDF | À faire | — | — | — |
 | 5 | 5.3 Export JSON | À faire | — | — | — |

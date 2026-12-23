@@ -193,6 +193,19 @@ export async function getPlanningGrid(
   return apiFetch<PlanningGrid>(path);
 }
 
+export async function getUserDeviations(params: {
+  user_id: number;
+  date_debut: string;
+  date_fin: string;
+}): Promise<PlanningDeviation[]> {
+  const query = new URLSearchParams({
+    user_id: String(params.user_id),
+    date_debut: params.date_debut,
+    date_fin: params.date_fin,
+  });
+  return apiFetch<PlanningDeviation[]>(`/planning/deviations?${query.toString()}`);
+}
+
 export async function checkAssignmentConflicts(
   payload: AssignmentCheckPayload,
 ): Promise<AssignmentCheckResponse> {
