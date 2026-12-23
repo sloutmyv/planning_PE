@@ -22,6 +22,23 @@ from app.models.team import Team
 from app.models.user import User
 
 
+SlotKey = tuple[int, int | None, int | None, date, DemiJournee]
+
+
+def _slot_key(
+    user_id: int,
+    is_vacant: bool,
+    equipe_id: int | None,
+    poste_id: int | None,
+    day: date,
+    dj: DemiJournee,
+) -> SlotKey:
+    """Construit la clé de déduplication d'un créneau (isolée par poste pour Poste Vacant)."""
+    if is_vacant:
+        return (user_id, equipe_id, poste_id, day, dj)
+    return (user_id, None, None, day, dj)
+
+
 @dataclass(slots=True)
 class TargetAssignment:
     """Créneau cible calculé avant persistance."""
@@ -112,7 +129,7 @@ async def compute_target_assignments(
     date_debut: date,
     date_fin: date,
     jours_feries_mode: str = "poste",
-) -> tuple[dict[tuple[int, date, DemiJournee], TargetAssignment], int, list[dict[str, Any]]]:
+) -> tuple[dict[SlotKey, TargetAssignment], int, list[dict[str, Any]]]:
     """Calcule l'ensemble des créneaux cibles pour une équipe et une période données."""
     team_row = (
         await db.execute(
@@ -205,6 +222,13 @@ async def compute_target_assignments(
     ferie_shift_type = (
         await db.execute(select(ShiftType).where(ShiftType.code == "FERIE"))
     ).scalar_one_or_none()
+    pv_rows = (
+        await db.execute(
+            select(ShiftType).where(ShiftType.code.in_(["PV", "VACANT"]))
+        )
+    ).scalars().all()
+    pv_by_code = {st.code: st for st in pv_rows}
+    pv_shift_type = pv_by_code.get("PV") or pv_by_code.get("VACANT")
 
     holidays_by_ep: dict[int, list[JourFerie]] = {}
     all_service_holidays: list[JourFerie] = []
@@ -238,10 +262,11 @@ async def compute_target_assignments(
             .all()
         )
 
-    targets: dict[tuple[int, date, DemiJournee], TargetAssignment] = {}
+    targets: dict[SlotKey, TargetAssignment] = {}
     holidays_applied = 0
     conflicts: list[dict[str, Any]] = []
     ferie_missing_reported = False
+    pv_missing_reported = False
 
     current_day = date_debut
     while current_day <= date_fin:
@@ -299,7 +324,14 @@ async def compute_target_assignments(
                 demi_journee = map_plan_journalier_to_demi_journee(
                     pj.heure_debut, pj.heure_fin
                 )
-                key = (active_agent.id, current_day, demi_journee)
+                key = _slot_key(
+                    active_agent.id,
+                    active_agent.is_vacant_placeholder,
+                    equipe_id,
+                    ep.poste_id,
+                    current_day,
+                    demi_journee,
+                )
                 if key in targets:
                     conflicts.append(
                         {
@@ -318,7 +350,26 @@ async def compute_target_assignments(
 
                 is_holiday_replaced = False
                 target_type_horaire_id = st.id
-                if is_day_holiday and st.code != "REPOS":
+                if active_agent.is_vacant_placeholder:
+                    if not st.est_heure_repos and st.code != "REPOS":
+                        if pv_shift_type is not None:
+                            target_type_horaire_id = pv_shift_type.id
+                        elif not pv_missing_reported:
+                            pv_missing_reported = True
+                            conflicts.append(
+                                {
+                                    "code": "SHIFT_TYPE_PV_MISSING",
+                                    "detail": (
+                                        "Le type d'horaire de code 'PV' ou 'VACANT' est introuvable ; "
+                                        "le créneau d'origine a été conservé."
+                                    ),
+                                    "date": current_day,
+                                    "user_id": active_agent.id,
+                                    "demi_journee": demi_journee.value,
+                                    "poste_id": ep.poste_id,
+                                }
+                            )
+                elif is_day_holiday and st.code != "REPOS":
                     if ferie_shift_type is not None:
                         target_type_horaire_id = ferie_shift_type.id
                         is_holiday_replaced = True
@@ -406,7 +457,7 @@ async def generate_planning_multi(
             field="date_fin",
         )
 
-    planned_keys: set[tuple[int, date, DemiJournee]] = set()
+    planned_keys: set[SlotKey] = set()
     to_create: list[Assignment] = []
     all_conflicts: list[dict[str, Any]] = []
     per_team: list[dict[str, Any]] = []
@@ -425,23 +476,31 @@ async def generate_planning_multi(
         )
         team_conflicts = [{**c, "equipe_id": eq_id} for c in raw_conflicts]
 
-        existing_keys: set[tuple[int, date, DemiJournee]] = set()
+        existing_keys: set[SlotKey] = set()
         if targets:
-            target_user_ids = {user_id for user_id, _, _ in targets}
+            target_user_ids = {target.user_id for target in targets.values()}
             existing_rows = (
                 await db.execute(
                     select(
                         Assignment.user_id,
+                        User.is_vacant_placeholder,
+                        Assignment.equipe_id,
+                        Assignment.poste_id,
                         Assignment.date,
                         Assignment.demi_journee,
-                    ).where(
+                    )
+                    .join(User, Assignment.user_id == User.id)
+                    .where(
                         Assignment.user_id.in_(target_user_ids),
                         Assignment.date >= date_debut,
                         Assignment.date <= date_fin,
                     )
                 )
             ).all()
-            existing_keys = {(row[0], row[1], row[2]) for row in existing_rows}
+            existing_keys = {
+                _slot_key(uid, is_vac, assign_eq_id, assign_poste_id, d, dj)
+                for uid, is_vac, assign_eq_id, assign_poste_id, d, dj in existing_rows
+            }
 
         team_generated = 0
         team_skipped = 0
@@ -551,8 +610,8 @@ class _TeamRegenPass1:
     equipe_id: int
     equipe_nom: str
     date_fin: date
-    existing_by_key: dict[tuple[int, date, DemiJournee], list[Assignment]]
-    targets: dict[tuple[int, date, DemiJournee], TargetAssignment]
+    existing_by_key: dict[SlotKey, list[Assignment]]
+    targets: dict[SlotKey, TargetAssignment]
     conflicts: list[dict[str, Any]]
     to_update: int
     to_delete: int
@@ -608,8 +667,8 @@ async def regenerate_planning_multi(
             )
         effective_date_fin_by_team[eq_id] = team_date_fin
 
-    batch_deleted_keys: set[tuple[int, date, DemiJournee]] = set()
-    batch_kept_keys: set[tuple[int, date, DemiJournee]] = set()
+    batch_deleted_keys: set[SlotKey] = set()
+    batch_kept_keys: set[SlotKey] = set()
     all_delete_objs: list[Assignment] = []
     all_updates: list[tuple[Assignment, TargetAssignment]] = []
     pass1_states: list[_TeamRegenPass1] = []
@@ -617,29 +676,31 @@ async def regenerate_planning_multi(
     # Passe 1 : inventaire des lignes existantes (conservées, mises à jour, supprimées)
     for eq_id in ordered_equipe_ids:
         team_date_fin = effective_date_fin_by_team[eq_id]
-        existing_rows = list(
-            (
-                await db.execute(
-                    select(Assignment)
-                    .where(
-                        Assignment.equipe_id == eq_id,
-                        Assignment.date >= date_debut,
-                        Assignment.date <= team_date_fin,
-                    )
-                    .order_by(
-                        Assignment.date.asc(),
-                        Assignment.demi_journee.asc(),
-                        Assignment.heure_debut.asc().nulls_first(),
-                        Assignment.id.asc(),
-                    )
+        existing_rows = (
+            await db.execute(
+                select(Assignment, User.is_vacant_placeholder)
+                .join(User, Assignment.user_id == User.id)
+                .where(
+                    Assignment.equipe_id == eq_id,
+                    Assignment.date >= date_debut,
+                    Assignment.date <= team_date_fin,
+                )
+                .order_by(
+                    Assignment.date.asc(),
+                    Assignment.demi_journee.asc(),
+                    Assignment.heure_debut.asc().nulls_first(),
+                    Assignment.id.asc(),
                 )
             )
-            .scalars()
-            .all()
-        )
-        existing_by_key: dict[tuple[int, date, DemiJournee], list[Assignment]] = {}
-        for a in existing_rows:
-            existing_by_key.setdefault((a.user_id, a.date, a.demi_journee), []).append(a)
+        ).all()
+        existing_by_key: dict[SlotKey, list[Assignment]] = {}
+        for a, is_vac in existing_rows:
+            existing_by_key.setdefault(
+                _slot_key(
+                    a.user_id, is_vac, a.equipe_id, a.poste_id, a.date, a.demi_journee
+                ),
+                [],
+            ).append(a)
 
         targets, _raw_holidays_applied, raw_conflicts = await compute_target_assignments(
             db,
@@ -704,7 +765,7 @@ async def regenerate_planning_multi(
         )
 
     # Passe 2 : créations et détection des conflits inter-équipes en tenant compte des suppressions du lot
-    batch_claimed_keys: dict[tuple[int, date, DemiJournee], int] = {}
+    batch_claimed_keys: dict[SlotKey, int] = {}
     all_create_objs: list[Assignment] = []
     all_conflicts: list[dict[str, Any]] = []
     per_team: list[dict[str, Any]] = []
@@ -718,7 +779,7 @@ async def regenerate_planning_multi(
 
     for state in pass1_states:
         eq_id = state.equipe_id
-        other_team_by_key: dict[tuple[int, date, DemiJournee], Assignment] = {}
+        other_team_by_key: dict[SlotKey, Assignment] = {}
         new_target_user_ids = {
             target.user_id
             for key, target in state.targets.items()
@@ -727,16 +788,21 @@ async def regenerate_planning_multi(
         if new_target_user_ids:
             other_rows = (
                 await db.execute(
-                    select(Assignment).where(
+                    select(Assignment, User.is_vacant_placeholder)
+                    .join(User, Assignment.user_id == User.id)
+                    .where(
                         Assignment.user_id.in_(new_target_user_ids),
                         Assignment.equipe_id.is_distinct_from(eq_id),
                         Assignment.date >= date_debut,
                         Assignment.date <= state.date_fin,
                     )
                 )
-            ).scalars().all()
+            ).all()
             other_team_by_key = {
-                (a.user_id, a.date, a.demi_journee): a for a in other_rows
+                _slot_key(
+                    a.user_id, is_vac, a.equipe_id, a.poste_id, a.date, a.demi_journee
+                ): a
+                for a, is_vac in other_rows
             }
 
         team_to_create = 0

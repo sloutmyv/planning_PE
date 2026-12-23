@@ -104,6 +104,9 @@ class User(TimestampMixin, Base):
         Boolean, default=False, nullable=False
     )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    is_vacant_placeholder: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
 
     service: Mapped["Service | None"] = relationship(
         "Service", foreign_keys=[service_id]

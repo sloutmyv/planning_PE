@@ -214,6 +214,7 @@ class CompositionAgentOut(BaseModel):
     date_debut: datetime.date
     date_fin: datetime.date | None = None
     active: bool
+    is_vacant_placeholder: bool = False
 
 
 class CompositionPlanOut(BaseModel):

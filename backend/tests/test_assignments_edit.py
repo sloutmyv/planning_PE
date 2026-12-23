@@ -7,12 +7,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import create_access_token
+from app.core.seed import seed_vacant_agent
 from app.models import (
     AffectationAgentPoste,
     Assignment,
     AssignmentStatut,
     DemiJournee,
     Departement,
+    EquipePoste,
+    PlanRoulementJournalier,
     Poste,
     Service,
     ShiftType,
@@ -60,6 +63,7 @@ def test_shift_interval_and_is_worked_shift() -> None:
     )
 
     assert is_worked_shift("JT", AssignmentStatut.planifie) is True
+    assert is_worked_shift("JT", AssignmentStatut.planifie, est_heure_repos=True) is False
     assert is_worked_shift("REPOS", AssignmentStatut.planifie) is False
     assert is_worked_shift("CP", AssignmentStatut.confirme) is False
     assert is_worked_shift("JT", AssignmentStatut.annule) is False
@@ -1399,3 +1403,349 @@ async def test_bulk_create_assignments_continuous_mode(
     assert body_over["updated"] == 5
     assert body_over["created"] == 0
     assert body_over["skipped"] == 0
+
+
+@pytest.mark.asyncio
+async def test_prefilled_plan_journalier_mode_single_and_multiday(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Vérifie le mode pré-rempli plan_journalier_id (1 jour et multi-jours) avec pause conservée."""
+    env = await _seed_edit_env(db_session)
+    headers = _auth_headers(env["mgr_a"])
+
+    pj_jour = PlanRoulementJournalier(
+        nom="JTC Pause 2h",
+        type_horaire_id=env["st_jt"].id,
+        service_id=env["s1"].id,
+        heure_debut=time(7, 0),
+        heure_fin=time(19, 0),
+        pause_debut=time(12, 0),
+        pause_fin=time(14, 0),
+    )
+    pj_nuit = PlanRoulementJournalier(
+        nom="NT Pause 1h",
+        type_horaire_id=env["st_nt"].id,
+        service_id=env["s1"].id,
+        heure_debut=time(19, 0),
+        heure_fin=time(7, 0),
+        pause_debut=time(1, 0),
+        pause_fin=time(2, 0),
+    )
+    db_session.add_all([pj_jour, pj_nuit])
+    await db_session.commit()
+
+    # 1. POST 1 jour avec plan_journalier_id (remplit type, heures, demi_journee automatiquement)
+    r_one = await api_client.post(
+        "/api/v1/assignments",
+        headers=headers,
+        json={
+            "user_id": env["agent_a1"].id,
+            "date": "2026-08-01",
+            "plan_journalier_id": pj_nuit.id,
+            "check_conflicts": False,
+        },
+    )
+    assert r_one.status_code == 201
+    one_body = r_one.json()
+    assert one_body["demi_journee"] == "19-07"
+    assert one_body["type_horaire_id"] == env["st_nt"].id
+    assert one_body["plan_journalier_id"] == pj_nuit.id
+    assert one_body["custom_group_id"] is None
+    assert one_body["duree_travail_minutes"] == 660
+    assert one_body["duree_pause_minutes"] == 60
+
+    # 2. POST multi-jours 01/08 -> 03/08 avec pj_jour : 1 créneau/jour sans toucher 19-07
+    r_multi = await api_client.post(
+        "/api/v1/assignments",
+        headers=headers,
+        json={
+            "user_id": env["agent_a1"].id,
+            "date": "2026-08-01",
+            "date_fin": "2026-08-03",
+            "plan_journalier_id": pj_jour.id,
+            "check_conflicts": False,
+        },
+    )
+    assert r_multi.status_code == 201
+    multi_body = r_multi.json()
+    assert [
+        (
+            a["date"],
+            a["demi_journee"],
+            a["plan_journalier_id"],
+            a["custom_group_id"],
+            a["duree_travail_minutes"],
+            a["duree_pause_minutes"],
+        )
+        for a in multi_body["affected_assignments"]
+    ] == [
+        ("2026-08-01", "07-19", pj_jour.id, None, 600, 120),
+        ("2026-08-02", "07-19", pj_jour.id, None, 600, 120),
+        ("2026-08-03", "07-19", pj_jour.id, None, 600, 120),
+    ]
+    # La nuit du 01/08 n'a pas été touchée
+    night_still_there = (
+        await db_session.execute(
+            select(Assignment).where(
+                Assignment.user_id == env["agent_a1"].id,
+                Assignment.date == date(2026, 8, 1),
+                Assignment.demi_journee == DemiJournee.nuit,
+            )
+        )
+    ).scalar_one_or_none()
+    assert night_still_there is not None
+
+
+@pytest.mark.asyncio
+async def test_hs_additive_preserves_base_shift_and_delete(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """HS additif sur JTC avec pause 12:00-14:00 : JTC reste intact (600m), HS (120m) s'ajoute -> 720m."""
+    env = await _seed_edit_env(db_session)
+    headers = _auth_headers(env["mgr_a"])
+
+    st_hs = ShiftType(
+        code="HS",
+        nom="Heure supplémentaire",
+        couleur="#F97316",
+        utilisable_dans_roulement=False,
+        est_heure_repos=False,
+    )
+    db_session.add(st_hs)
+    await db_session.flush()
+
+    pj_jtc = PlanRoulementJournalier(
+        nom="JTC 07-19 pause 12-14",
+        type_horaire_id=env["st_jt"].id,
+        service_id=env["s1"].id,
+        heure_debut=time(7, 0),
+        heure_fin=time(19, 0),
+        pause_debut=time(12, 0),
+        pause_fin=time(14, 0),
+    )
+    db_session.add(pj_jtc)
+    await db_session.commit()
+
+    r_base = await api_client.post(
+        "/api/v1/assignments",
+        headers=headers,
+        json={
+            "user_id": env["agent_a1"].id,
+            "date": "2026-08-10",
+            "plan_journalier_id": pj_jtc.id,
+        },
+    )
+    assert r_base.status_code == 201
+    base_id = r_base.json()["id"]
+    assert r_base.json()["duree_travail_minutes"] == 600
+
+    # Ajout HS 12:00-14:00 en replace_existing=False
+    r_hs = await api_client.post(
+        "/api/v1/assignments",
+        headers=headers,
+        json={
+            "user_id": env["agent_a1"].id,
+            "date": "2026-08-10",
+            "demi_journee": "07-19",
+            "type_horaire_id": st_hs.id,
+            "heure_debut": "12:00:00",
+            "heure_fin": "14:00:00",
+            "replace_existing": False,
+        },
+    )
+    assert r_hs.status_code == 201
+    hs_body = r_hs.json()
+    hs_id = hs_body["id"]
+    cell = hs_body["cell_assignments"]
+    assert [
+        (c["type_horaire_code"], c["heure_debut"], c["heure_fin"], c["duree_travail_minutes"])
+        for c in cell
+    ] == [
+        ("JT", "07:00:00", "19:00:00", 600),
+        ("HS", "12:00:00", "14:00:00", 120),
+    ]
+    assert sum(c["duree_travail_minutes"] for c in cell) == 720
+
+    # PUT sur HS laisse JT intact
+    r_put_hs = await api_client.put(
+        f"/api/v1/assignments/{hs_id}",
+        headers=headers,
+        json={
+            "heure_debut": "12:30:00",
+            "heure_fin": "13:30:00",
+        },
+    )
+    assert r_put_hs.status_code == 200
+    assert [
+        (c["type_horaire_code"], c["heure_debut"], c["heure_fin"], c["duree_travail_minutes"])
+        for c in r_put_hs.json()["cell_assignments"]
+    ] == [
+        ("JT", "07:00:00", "19:00:00", 600),
+        ("HS", "12:30:00", "13:30:00", 60),
+    ]
+
+    # Suppression HS laisse JT intact
+    r_del = await api_client.delete(
+        f"/api/v1/assignments/{hs_id}",
+        headers=headers,
+    )
+    assert r_del.status_code == 204
+    base_after = await db_session.get(Assignment, base_id)
+    assert base_after is not None
+    assert base_after.heure_debut == time(7, 0)
+    assert base_after.heure_fin == time(19, 0)
+
+
+@pytest.mark.asyncio
+async def test_custom_group_id_post_put_apply_to_group_and_delete_group(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Vérifie custom_group_id sur POST multi-tranches, PUT apply_to_group=True et DELETE delete_group=True."""
+    env = await _seed_edit_env(db_session)
+    headers = _auth_headers(env["mgr_a"])
+
+    # 1. POST sur mesure multi-jours 05/08 -> 06/08 (3 tranches) -> custom_group_id commun
+    r_post = await api_client.post(
+        "/api/v1/assignments",
+        headers=headers,
+        json={
+            "user_id": env["agent_a1"].id,
+            "date": "2026-09-05",
+            "date_fin": "2026-09-06",
+            "demi_journee": "07-19",
+            "type_horaire_id": env["st_cp"].id,
+        },
+    )
+    assert r_post.status_code == 201
+    post_body = r_post.json()
+    gid_1 = post_body["custom_group_id"]
+    assert gid_1 is not None
+    assert len(post_body["affected_assignments"]) == 3
+    assert all(a["custom_group_id"] == gid_1 for a in post_body["affected_assignments"])
+    first_id = post_body["id"]
+
+    # 2. PUT apply_to_group=True : réduit au 05/08 07:00 -> 05/08 22:00 (2 tranches) et change type -> st_repos
+    r_put_grp = await api_client.put(
+        f"/api/v1/assignments/{first_id}",
+        headers=headers,
+        json={
+            "type_horaire_id": env["st_repos"].id,
+            "date_debut": "2026-09-05",
+            "date_fin": "2026-09-05",
+            "heure_debut": "07:00:00",
+            "heure_fin": "22:00:00",
+            "apply_to_group": True,
+        },
+    )
+    assert r_put_grp.status_code == 200
+    put_body = r_put_grp.json()
+    gid_2 = put_body["custom_group_id"]
+    assert gid_2 is not None
+    remaining = (
+        await db_session.execute(
+            select(Assignment)
+            .where(
+                Assignment.user_id == env["agent_a1"].id,
+                Assignment.date >= date(2026, 9, 5),
+                Assignment.date <= date(2026, 9, 6),
+            )
+            .order_by(Assignment.date.asc(), Assignment.demi_journee.asc())
+        )
+    ).scalars().all()
+    assert len(remaining) == 2
+    assert all(r.custom_group_id == gid_2 for r in remaining)
+    assert all(r.type_horaire_id == env["st_repos"].id for r in remaining)
+
+    # 3. DELETE ?delete_group=true supprime les 2 tranches du groupe
+    agent_a1_id = env["agent_a1"].id
+    r_del_grp = await api_client.delete(
+        f"/api/v1/assignments/{first_id}?delete_group=true",
+        headers=headers,
+    )
+    assert r_del_grp.status_code == 204
+    db_session.expire_all()
+    after_del = (
+        await db_session.execute(
+            select(Assignment).where(
+                Assignment.user_id == agent_a1_id,
+                Assignment.date >= date(2026, 9, 5),
+                Assignment.date <= date(2026, 9, 6),
+            )
+        )
+    ).scalars().all()
+    assert after_del == []
+
+
+@pytest.mark.asyncio
+async def test_vacant_placeholder_assignment_isolation_by_equipe_poste(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """L'édition sur Poste Vacant est strictement isolée par (equipe_id, poste_id)."""
+    env = await _seed_edit_env(db_session)
+    vacant = await seed_vacant_agent(db_session)
+    headers = _auth_headers(env["admin"])
+
+    p_vac1 = Poste(nom="Vacant Libre 1")
+    p_vac2 = Poste(nom="Vacant Libre 2")
+    db_session.add_all([p_vac1, p_vac2])
+    await db_session.flush()
+
+    db_session.add_all(
+        [
+            EquipePoste(equipe_id=env["t1_a"].id, poste_id=p_vac1.id, ordre=1),
+            EquipePoste(equipe_id=env["t1_a"].id, poste_id=p_vac2.id, ordre=2),
+            AffectationAgentPoste(
+                user_id=vacant.id,
+                equipe_id=env["t1_a"].id,
+                poste_id=p_vac1.id,
+                date_debut=date(2026, 8, 1),
+                allow_multi_poste=True,
+            ),
+            AffectationAgentPoste(
+                user_id=vacant.id,
+                equipe_id=env["t1_a"].id,
+                poste_id=p_vac2.id,
+                date_debut=date(2026, 8, 1),
+                allow_multi_poste=True,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    # POST sur p_vac1 puis POST sur p_vac2 le même jour 07:00-19:00 -> 201 tous les deux, sans conflit ni écrasement
+    r_p1 = await api_client.post(
+        "/api/v1/assignments",
+        headers=headers,
+        json={
+            "user_id": vacant.id,
+            "equipe_id": env["t1_a"].id,
+            "poste_id": p_vac1.id,
+            "date": "2026-08-15",
+            "demi_journee": "07-19",
+            "type_horaire_id": env["st_jt"].id,
+        },
+    )
+    assert r_p1.status_code == 201
+
+    r_p2 = await api_client.post(
+        "/api/v1/assignments",
+        headers=headers,
+        json={
+            "user_id": vacant.id,
+            "equipe_id": env["t1_a"].id,
+            "poste_id": p_vac2.id,
+            "date": "2026-08-15",
+            "demi_journee": "07-19",
+            "type_horaire_id": env["st_cp"].id,
+        },
+    )
+    assert r_p2.status_code == 201
+    # cell_assignments de p_vac2 ne contient que p_vac2
+    assert len(r_p2.json()["cell_assignments"]) == 1
+    assert r_p2.json()["cell_assignments"][0]["poste_id"] == p_vac2.id
+    assert r_p2.json()["cell_assignments"][0]["type_horaire_code"] == "CP"
+
+    # p1 est toujours JT
+    p1_row = await db_session.get(Assignment, r_p1.json()["id"])
+    assert p1_row is not None
+    assert p1_row.type_horaire_id == env["st_jt"].id

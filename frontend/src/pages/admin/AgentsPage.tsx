@@ -845,8 +845,15 @@ export default function AgentsPage() {
                         {agent.matricule}
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
-                        <div className="font-medium text-slate-900">
-                          {agent.nom} {agent.prenom}
+                        <div className="flex items-center gap-2 font-medium text-slate-900">
+                          <span>
+                            {agent.nom} {agent.prenom}
+                          </span>
+                          {agent.is_vacant_placeholder && (
+                            <span className="inline-flex items-center rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 ring-1 ring-inset ring-amber-600/20">
+                              Système · Poste Vacant
+                            </span>
+                          )}
                         </div>
                         {agent.email && (
                           <div className="text-xs text-slate-500">{agent.email}</div>
@@ -893,17 +900,21 @@ export default function AgentsPage() {
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => openTransferModal(agent)}
-                            title="Mutation / Changer de service"
-                            aria-label="Mutation / Changer de service"
-                            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 transition-colors hover:bg-indigo-50 hover:text-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-600"
-                          >
-                            <ArrowRightLeft className="h-4 w-4" aria-hidden="true" />
-                          </button>
+                          {!agent.is_vacant_placeholder && (
+                            <button
+                              type="button"
+                              onClick={() => openTransferModal(agent)}
+                              title="Mutation / Changer de service"
+                              aria-label="Mutation / Changer de service"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 transition-colors hover:bg-indigo-50 hover:text-indigo-600 focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                            >
+                              <ArrowRightLeft className="h-4 w-4" aria-hidden="true" />
+                            </button>
+                          )}
                           <EditIconButton onClick={() => openEditModal(agent)} />
-                          <DeleteIconButton onClick={() => openDeleteDialog(agent)} />
+                          {!agent.is_vacant_placeholder && (
+                            <DeleteIconButton onClick={() => openDeleteDialog(agent)} />
+                          )}
                         </div>
                       </td>
                     </tr>

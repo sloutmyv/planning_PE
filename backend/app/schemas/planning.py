@@ -154,7 +154,9 @@ class AssignmentOut(BaseModel):
     type_horaire_code: str
     type_horaire_nom: str
     type_horaire_couleur: str
+    est_heure_repos: bool = False
     plan_journalier_id: int | None
+    custom_group_id: str | None = None
     heure_debut: datetime.time | None
     heure_fin: datetime.time | None
     duree_travail_minutes: int | None = None
@@ -208,6 +210,23 @@ class PlanningMetaShiftTypeOut(BaseModel):
     nom: str
     couleur: str
     utilisable_dans_roulement: bool
+    est_heure_repos: bool = False
+
+
+class PlanningMetaPlanJournalierOut(BaseModel):
+    id: int
+    nom: str
+    service_id: int
+    type_horaire_id: int
+    type_horaire_code: str
+    type_horaire_nom: str
+    type_horaire_couleur: str
+    heure_debut: datetime.time
+    heure_fin: datetime.time
+    pause_debut: datetime.time | None = None
+    pause_fin: datetime.time | None = None
+    duree_travail_minutes: int
+    duree_pause_minutes: int
 
 
 class PlanningMetaAgentOut(BaseModel):
@@ -219,6 +238,7 @@ class PlanningMetaAgentOut(BaseModel):
     departement_id: int | None
     equipe_id: int | None
     can_edit: bool
+    is_vacant_placeholder: bool = False
 
 
 class PlanningMetaOut(BaseModel):
@@ -227,6 +247,7 @@ class PlanningMetaOut(BaseModel):
     equipes: list[PlanningMetaTeamOut]
     postes: list[PlanningMetaPosteOut]
     shift_types: list[PlanningMetaShiftTypeOut]
+    plans_journalier: list[PlanningMetaPlanJournalierOut] = []
     agents: list[PlanningMetaAgentOut] = []
     default_service_id: int | None
     default_departement_id: int | None
@@ -240,6 +261,9 @@ class PlanningCellAssignmentOut(BaseModel):
     type_horaire_code: str
     type_horaire_nom: str
     type_horaire_couleur: str
+    est_heure_repos: bool = False
+    plan_journalier_id: int | None = None
+    custom_group_id: str | None = None
     heure_debut: datetime.time | None
     heure_fin: datetime.time | None
     duree_travail_minutes: int | None = None
@@ -265,6 +289,7 @@ class PlanningGridRowOut(BaseModel):
     poste_nom: str | None
     poste_ordre: int | None
     can_edit: bool
+    is_vacant_placeholder: bool = False
     n_chambre: str | None = None
     arret_navette: str | None = None
     assignments: list[PlanningCellAssignmentOut]

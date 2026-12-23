@@ -58,10 +58,15 @@ def shift_interval(
     return start_dt, end_dt
 
 
-def is_worked_shift(type_horaire_code: str, statut: AssignmentStatut) -> bool:
+def is_worked_shift(
+    type_horaire_code: str,
+    statut: AssignmentStatut,
+    est_heure_repos: bool = False,
+) -> bool:
     """Indique si un créneau correspond à du temps travaillé."""
     return (
-        type_horaire_code not in NON_WORKED_SHIFT_CODES
+        not est_heure_repos
+        and type_horaire_code not in NON_WORKED_SHIFT_CODES
         and statut not in NON_WORKED_STATUTS
     )
 
@@ -97,9 +102,13 @@ async def check_assignment_conflicts(
     heure_fin: time | None,
     exclude_assignment_id: int | None = None,
     replace_mode: Literal["auto", "add", "replace"] = "auto",
+    est_heure_repos: bool = False,
+    is_vacant: bool = False,
+    equipe_id: int | None = None,
+    poste_id: int | None = None,
 ) -> list[dict[str, Any]]:
     """Vérifie les conflits d'amplitude journalière et de repos quotidien pour un créneau."""
-    if not is_worked_shift(type_horaire_code, statut):
+    if not is_worked_shift(type_horaire_code, statut, est_heure_repos=est_heure_repos):
         return []
 
     filters = [
@@ -107,6 +116,13 @@ async def check_assignment_conflicts(
         Assignment.date >= target_date - timedelta(days=1),
         Assignment.date <= target_date + timedelta(days=1),
     ]
+    if is_vacant:
+        filters.extend(
+            [
+                Assignment.equipe_id == equipe_id,
+                Assignment.poste_id == poste_id,
+            ]
+        )
     if replace_mode == "replace":
         filters.append(
             or_(
@@ -132,7 +148,9 @@ async def check_assignment_conflicts(
     ).all()
 
     worked_others = [
-        (other, st) for other, st in rows if is_worked_shift(st.code, other.statut)
+        (other, st)
+        for other, st in rows
+        if is_worked_shift(st.code, other.statut, est_heure_repos=st.est_heure_repos)
     ]
 
     cand_start, cand_end = shift_interval(
@@ -498,7 +516,7 @@ async def compute_deviations_for_users(
 
     shifts_by_user: dict[int, list[_WorkedShift]] = defaultdict(list)
     for assign, st in rows:
-        if not is_worked_shift(st.code, assign.statut):
+        if not is_worked_shift(st.code, assign.statut, est_heure_repos=st.est_heure_repos):
             continue
         start_dt, end_dt = shift_interval(
             assign.date, assign.demi_journee, assign.heure_debut, assign.heure_fin

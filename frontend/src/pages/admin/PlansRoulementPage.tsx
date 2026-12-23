@@ -50,7 +50,6 @@ const JOURS_SEMAINE: ReadonlyArray<{ jour: number; label: string; short: string 
 interface PlanRoulementFormState {
   nom: string;
   service_id: string;
-  temps_pause: string;
   duree_semaines: string;
   description: string;
 }
@@ -157,7 +156,6 @@ function getContrastTextColor(hexColor: string | null): string {
 const INITIAL_FORM_STATE: PlanRoulementFormState = {
   nom: "",
   service_id: "",
-  temps_pause: "0",
   duree_semaines: "1",
   description: "",
 };
@@ -442,7 +440,6 @@ export default function PlansRoulementPage() {
     setForm({
       nom: plan.nom,
       service_id: String(plan.service_id),
-      temps_pause: String(plan.temps_pause),
       duree_semaines: String(plan.duree_semaines),
       description: plan.description ?? "",
     });
@@ -466,16 +463,10 @@ export default function PlansRoulementPage() {
 
     const trimmedNom = form.nom.trim();
     const serviceId = Number(form.service_id);
-    const tempsPause = Number(form.temps_pause);
     const dureeSemaines = sequence.length;
 
     if (!trimmedNom || !form.service_id || Number.isNaN(serviceId)) {
       setFormError("Veuillez renseigner le nom et le service.");
-      return;
-    }
-
-    if (!Number.isInteger(tempsPause) || tempsPause < 0) {
-      setFormError("Le temps de pause doit être un entier supérieur ou égal à 0.");
       return;
     }
 
@@ -495,7 +486,6 @@ export default function PlansRoulementPage() {
     const payload: PlanRoulementPayload = {
       nom: trimmedNom,
       description: form.description.trim() === "" ? null : form.description.trim(),
-      temps_pause: tempsPause,
       duree_semaines: dureeSemaines,
       sequence: finalSequence,
       service_id: serviceId,
@@ -721,12 +711,6 @@ export default function PlansRoulementPage() {
                 </th>
                 <th
                   scope="col"
-                  className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
-                >
-                  Pause
-                </th>
-                <th
-                  scope="col"
                   className="px-4 py-3 text-right font-semibold text-slate-700 whitespace-nowrap"
                 >
                   Actions
@@ -736,7 +720,7 @@ export default function PlansRoulementPage() {
             <tbody className="divide-y divide-slate-200 bg-white">
               {loading ? (
                 <tr>
-                  <td colSpan={5} className="px-4 py-10 text-center text-slate-500">
+                  <td colSpan={4} className="px-4 py-10 text-center text-slate-500">
                     <span className="inline-flex items-center gap-2">
                       <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                       <span>Chargement des plans roulement...</span>
@@ -745,7 +729,7 @@ export default function PlansRoulementPage() {
                 </tr>
               ) : plans.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-4 py-10 text-center text-slate-500">
+                  <td colSpan={4} className="px-4 py-10 text-center text-slate-500">
                     Aucun plan roulement trouvé.
                   </td>
                 </tr>
@@ -760,9 +744,6 @@ export default function PlansRoulementPage() {
                     </td>
                     <td className="px-4 py-3 text-slate-700 whitespace-nowrap">
                       {plan.duree_semaines} sem.
-                    </td>
-                    <td className="px-4 py-3 text-slate-700 whitespace-nowrap">
-                      {plan.temps_pause} min
                     </td>
                     <td className="px-4 py-3 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1">
@@ -847,41 +828,21 @@ export default function PlansRoulementPage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <label htmlFor="roulement-pause" className="block text-sm font-medium text-slate-700">
-                Temps de pause (min) <span className="text-red-600">*</span>
-              </label>
-              <input
-                id="roulement-pause"
-                type="number"
-                required
-                min={0}
-                step={1}
-                value={form.temps_pause}
-                onChange={(event) =>
-                  setForm((prev) => ({ ...prev, temps_pause: event.target.value }))
-                }
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label htmlFor="roulement-duree" className="block text-sm font-medium text-slate-700">
-                Durée (semaines) <span className="text-red-600">*</span>
-              </label>
-              <input
-                id="roulement-duree"
-                type="number"
-                required
-                min={MIN_SEMAINES}
-                max={MAX_SEMAINES}
-                step={1}
-                value={form.duree_semaines}
-                onChange={(event) => handleDureeChange(event.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-              />
-            </div>
+          <div className="max-w-xs space-y-1.5">
+            <label htmlFor="roulement-duree" className="block text-sm font-medium text-slate-700">
+              Durée (semaines) <span className="text-red-600">*</span>
+            </label>
+            <input
+              id="roulement-duree"
+              type="number"
+              required
+              min={MIN_SEMAINES}
+              max={MAX_SEMAINES}
+              step={1}
+              value={form.duree_semaines}
+              onChange={(event) => handleDureeChange(event.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+            />
           </div>
 
           <div className="space-y-1.5">

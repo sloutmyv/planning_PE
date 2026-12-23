@@ -139,6 +139,7 @@ export interface TeamCompositionAgent {
   date_debut: string;
   date_fin: string | null;
   active: boolean;
+  is_vacant_placeholder?: boolean;
 }
 
 export interface TeamCompositionPlan {
@@ -260,6 +261,7 @@ export interface Agent {
   equipe_nom: string | null;
   is_local_account: boolean;
   is_active: boolean;
+  is_vacant_placeholder?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -356,6 +358,7 @@ export interface ShiftType {
   nom: string;
   couleur: string;
   utilisable_dans_roulement: boolean;
+  est_heure_repos?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -365,6 +368,7 @@ export interface ShiftTypePayload {
   nom: string;
   couleur: string;
   utilisable_dans_roulement: boolean;
+  est_heure_repos?: boolean;
 }
 
 export interface ListTypesHoraireParams {
@@ -430,7 +434,6 @@ export interface PlanRoulement {
   id: number;
   nom: string;
   description: string | null;
-  temps_pause: number;
   duree_semaines: number;
   sequence: SequenceSemaine[];
   service_id: number;
@@ -442,7 +445,6 @@ export interface PlanRoulement {
 export interface PlanRoulementPayload {
   nom: string;
   description: string | null;
-  temps_pause: number;
   duree_semaines: number;
   sequence: SequenceSemaine[];
   service_id: number;

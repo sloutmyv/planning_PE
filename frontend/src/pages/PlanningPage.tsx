@@ -111,12 +111,21 @@ export function shiftReferenceDate(
   }
 }
 
+function matchesGridRow(row: PlanningGridRow, target: PlanningGridRow): boolean {
+  return (
+    row.equipe_id === target.equipe_id &&
+    row.user_id === target.user_id &&
+    (!row.is_vacant_placeholder || row.poste_id === target.poste_id)
+  );
+}
+
 interface SelectedCellState {
   row: PlanningGridRow;
   date: string;
   demiJournee: DemiJournee;
   assignment: PlanningCellAssignment | null;
   existingCellAssignments: PlanningCellAssignment[];
+  groupAssignments?: PlanningCellAssignment[];
 }
 
 export default function PlanningPage() {
@@ -290,8 +299,16 @@ export default function PlanningPage() {
     demiJournee: DemiJournee,
     assignment: PlanningCellAssignment | null,
     existingCellAssignments: PlanningCellAssignment[],
+    groupAssignments?: PlanningCellAssignment[],
   ) => {
-    setSelectedCell({ row, date, demiJournee, assignment, existingCellAssignments });
+    setSelectedCell({
+      row,
+      date,
+      demiJournee,
+      assignment,
+      existingCellAssignments,
+      groupAssignments,
+    });
   };
 
   const handleCellSaved = (
@@ -311,6 +328,9 @@ export default function PlanningPage() {
       heure_fin: saved.heure_fin,
       duree_travail_minutes: saved.duree_travail_minutes,
       duree_pause_minutes: saved.duree_pause_minutes,
+      plan_journalier_id: saved.plan_journalier_id,
+      est_heure_repos: saved.est_heure_repos,
+      custom_group_id: saved.custom_group_id,
       statut: saved.statut,
       is_manual: saved.is_manual,
       override_reason: saved.override_reason,
@@ -331,7 +351,7 @@ export default function PlanningPage() {
       return {
         ...prev,
         rows: prev.rows.map((row) => {
-          if (row.equipe_id !== targetRow.equipe_id || row.user_id !== targetRow.user_id) {
+          if (!matchesGridRow(row, targetRow)) {
             return row;
           }
 
@@ -375,18 +395,24 @@ export default function PlanningPage() {
     _date: string,
     _demiJournee: DemiJournee,
     deletedId: number,
+    deletedGroupId?: string | null,
   ) => {
     setGrid((prev) => {
       if (!prev) return prev;
       return {
         ...prev,
         rows: prev.rows.map((row) => {
-          if (row.equipe_id !== targetRow.equipe_id || row.user_id !== targetRow.user_id) {
+          if (!matchesGridRow(row, targetRow)) {
             return row;
           }
           return {
             ...row,
-            assignments: row.assignments.filter((item) => item.id !== deletedId),
+            assignments: row.assignments.filter((item) => {
+              if (deletedGroupId && item.custom_group_id === deletedGroupId) {
+                return false;
+              }
+              return item.id !== deletedId;
+            }),
           };
         }),
       };
@@ -567,7 +593,10 @@ export default function PlanningPage() {
         demiJournee={selectedCell?.demiJournee ?? null}
         assignment={selectedCell?.assignment ?? null}
         existingCellAssignments={selectedCell?.existingCellAssignments ?? []}
+        groupAssignments={selectedCell?.groupAssignments ?? []}
         shiftTypes={meta?.shift_types ?? []}
+        plansJournalier={meta?.plans_journalier ?? []}
+        serviceId={serviceFilter ?? grid?.service?.id ?? null}
         onClose={() => setSelectedCell(null)}
         onSaved={handleCellSaved}
         onDeleted={handleCellDeleted}
@@ -577,6 +606,7 @@ export default function PlanningPage() {
         isOpen={isAddSlotOpen}
         agents={meta?.agents ?? []}
         shiftTypes={meta?.shift_types ?? []}
+        plansJournalier={meta?.plans_journalier ?? []}
         serviceId={serviceFilter}
         defaultDate={grid?.reference_date ?? null}
         onClose={() => setIsAddSlotOpen(false)}

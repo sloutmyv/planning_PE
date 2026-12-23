@@ -186,33 +186,35 @@ async def _check_agent_poste_overlaps(
     date_debut: date,
     date_fin: date | None,
     exclude_id: int | None = None,
+    allow_multi_poste: bool = False,
 ) -> None:
     """Vérifie le double anti-chevauchement (agent et couple équipe/poste)."""
     new_end = date_fin or date.max
 
-    user_conditions = [
-        AffectationAgentPoste.user_id == user_id,
-        AffectationAgentPoste.date_debut <= new_end,
-        or_(
-            AffectationAgentPoste.date_fin.is_(None),
-            AffectationAgentPoste.date_fin >= date_debut,
-        ),
-    ]
-    if exclude_id is not None:
-        user_conditions.append(AffectationAgentPoste.id != exclude_id)
+    if not allow_multi_poste:
+        user_conditions = [
+            AffectationAgentPoste.user_id == user_id,
+            AffectationAgentPoste.date_debut <= new_end,
+            or_(
+                AffectationAgentPoste.date_fin.is_(None),
+                AffectationAgentPoste.date_fin >= date_debut,
+            ),
+        ]
+        if exclude_id is not None:
+            user_conditions.append(AffectationAgentPoste.id != exclude_id)
 
-    user_overlap = (
-        await db.execute(
-            select(AffectationAgentPoste.id).where(*user_conditions).limit(1)
-        )
-    ).scalar_one_or_none()
-    if user_overlap is not None:
-        raise AppError(
-            409,
-            "Cet agent est déjà affecté à un poste sur cette période",
-            "CONFLICT_OVERLAP",
-            field="date_debut",
-        )
+        user_overlap = (
+            await db.execute(
+                select(AffectationAgentPoste.id).where(*user_conditions).limit(1)
+            )
+        ).scalar_one_or_none()
+        if user_overlap is not None:
+            raise AppError(
+                409,
+                "Cet agent est déjà affecté à un poste sur cette période",
+                "CONFLICT_OVERLAP",
+                field="date_debut",
+            )
 
     slot_conditions = [
         AffectationAgentPoste.equipe_id == equipe_id,
@@ -578,6 +580,7 @@ async def create_agent_poste_affectation(
         poste_id=payload.poste_id,
         date_debut=payload.date_debut,
         date_fin=payload.date_fin,
+        allow_multi_poste=user.is_vacant_placeholder,
     )
 
     user_matricule = user.matricule
@@ -596,12 +599,15 @@ async def create_agent_poste_affectation(
         equipe_id=payload.equipe_id,
         date_debut=payload.date_debut,
         date_fin=payload.date_fin,
+        allow_multi_poste=user.is_vacant_placeholder,
     )
     db.add(aff)
 
     today = date.today()
-    if payload.date_debut <= today and (
-        payload.date_fin is None or payload.date_fin >= today
+    if (
+        not user.is_vacant_placeholder
+        and payload.date_debut <= today
+        and (payload.date_fin is None or payload.date_fin >= today)
     ):
         user.equipe_id = team.id
         user.departement_id = dept_id_val
@@ -678,6 +684,7 @@ async def update_agent_poste_affectation(
         date_debut=new_debut,
         date_fin=new_fin,
         exclude_id=affectation_id,
+        allow_multi_poste=user.is_vacant_placeholder,
     )
 
     user_matricule = user.matricule
@@ -692,9 +699,14 @@ async def update_agent_poste_affectation(
 
     aff.date_debut = new_debut
     aff.date_fin = new_fin
+    aff.allow_multi_poste = user.is_vacant_placeholder
 
     today = date.today()
-    if new_debut <= today and (new_fin is None or new_fin >= today):
+    if (
+        not user.is_vacant_placeholder
+        and new_debut <= today
+        and (new_fin is None or new_fin >= today)
+    ):
         user.equipe_id = team.id
         user.departement_id = dept_id_val
         user.service_id = service_id_val

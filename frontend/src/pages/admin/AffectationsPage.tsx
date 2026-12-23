@@ -350,15 +350,22 @@ export default function AffectationsPage() {
     );
   }, [equipes, agentForm.service_id, deptToServiceMap]);
 
-  // Agents groupés par service dans la modale Agent -> Poste
+  // Agents groupés par service dans la modale Agent -> Poste (Poste Vacant toujours en tête)
   const groupedAgentsForModal = useMemo(() => {
+    const vacantAgents = agents.filter((a) => a.is_vacant_placeholder);
+    const regularAgents = agents.filter((a) => !a.is_vacant_placeholder);
     if (!agentForm.service_id) {
-      return { inService: agents, otherServices: [] as Agent[], shouldGroup: false };
+      return {
+        vacantAgents,
+        inService: regularAgents,
+        otherServices: [] as Agent[],
+        shouldGroup: false,
+      };
     }
     const targetServiceId = Number(agentForm.service_id);
     const inService: Agent[] = [];
     const otherServices: Agent[] = [];
-    for (const agent of agents) {
+    for (const agent of regularAgents) {
       if (agent.service_id === targetServiceId) {
         inService.push(agent);
       } else {
@@ -366,6 +373,7 @@ export default function AffectationsPage() {
       }
     }
     return {
+      vacantAgents,
       inService,
       otherServices,
       shouldGroup: otherServices.length > 0,
@@ -2012,6 +2020,11 @@ export default function AffectationsPage() {
                   className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
                 >
                   <option value="">Sélectionner un agent</option>
+                  {groupedAgentsForModal.vacantAgents.map((agent) => (
+                    <option key={agent.id} value={agent.id}>
+                      Poste Vacant (spécial — multi-postes)
+                    </option>
+                  ))}
                   {groupedAgentsForModal.shouldGroup ? (
                     <>
                       {groupedAgentsForModal.inService.length > 0 && (
@@ -2032,7 +2045,7 @@ export default function AffectationsPage() {
                       </optgroup>
                     </>
                   ) : (
-                    agents.map((agent) => (
+                    groupedAgentsForModal.inService.map((agent) => (
                       <option key={agent.id} value={agent.id}>
                         {agent.matricule} — {agent.prenom} {agent.nom}
                       </option>

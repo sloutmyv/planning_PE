@@ -6,6 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import create_access_token
+from app.core.seed import seed_vacant_agent
 from app.models import (
     AffectationAgentPoste,
     AffectationPlanPoste,
@@ -2270,3 +2271,170 @@ async def test_regenerate_preserves_and_replaces_manual_multi_slot_split(
     assert replaced_rows[0].heure_debut == time(7, 0)
     assert replaced_rows[0].heure_fin == time(19, 0)
     assert replaced_rows[0].is_manual is False
+
+
+async def test_generate_and_regenerate_vacant_placeholder_multi_postes(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+    db_session: AsyncSession,
+) -> None:
+    """Poste Vacant sur 2 postes d'une équipe génère PV (ou VACANT) sur les 2 postes sans conflit."""
+    env = await _seed_planning_env(db_session)
+    vacant = await seed_vacant_agent(db_session)
+
+    # Marquer REPOS avec est_heure_repos=True et ajouter PV et VACANT
+    env["st_repos"].est_heure_repos = True
+    st_pv = ShiftType(
+        code="PV",
+        nom="Poste vacant",
+        couleur="#E5E7EB",
+        utilisable_dans_roulement=False,
+        est_heure_repos=True,
+    )
+    st_vacant = ShiftType(
+        code="VACANT",
+        nom="Vacant fallback",
+        couleur="#D1D5DB",
+        utilisable_dans_roulement=False,
+        est_heure_repos=True,
+    )
+    db_session.add_all([st_pv, st_vacant])
+    await db_session.flush()
+
+    # Plan semaine 1 : Lundi=Jour, Mardi=Jour+Nuit, Mercredi=Repos
+    # Affecter Poste Vacant à p1 et p2 sur t1 (allow_multi_poste=True)
+    # 2026-07-14 est un mardi (férié 14/07 lié à ep1) : doit rester PV et non FERIE !
+    db_session.add_all(
+        [
+            AffectationAgentPoste(
+                user_id=vacant.id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date_debut=date(2026, 7, 1),
+                date_fin=None,
+                allow_multi_poste=True,
+            ),
+            AffectationAgentPoste(
+                user_id=vacant.id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p2"].id,
+                date_debut=date(2026, 7, 1),
+                date_fin=None,
+                allow_multi_poste=True,
+            ),
+            AffectationPlanPoste(
+                plan_roulement_id=env["plan_2w"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date_debut=date(2026, 7, 13),
+                date_fin=None,
+            ),
+            AffectationPlanPoste(
+                plan_roulement_id=env["plan_2w"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p2"].id,
+                date_debut=date(2026, 7, 13),
+                date_fin=None,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    # 1. Génération du 2026-07-13 (lundi) au 2026-07-15 (mercredi) : 4 créneaux par poste = 8
+    gen_resp = await api_client.post(
+        "/api/v1/planning/generate",
+        headers=admin_auth_headers,
+        json={
+            "equipe_id": env["t1"].id,
+            "date_debut": "2026-07-13",
+            "date_fin": "2026-07-15",
+            "jours_feries_mode": "poste",
+        },
+    )
+    assert gen_resp.status_code == 200
+    gen_body = gen_resp.json()
+    assert gen_body["generated"] == 8
+    assert gen_body["holidays_applied"] == 0
+    assert gen_body["conflicts"] == []
+
+    rows_p1 = (
+        await db_session.execute(
+            select(Assignment)
+            .where(
+                Assignment.user_id == vacant.id,
+                Assignment.poste_id == env["p1"].id,
+            )
+            .order_by(Assignment.date.asc(), Assignment.demi_journee.asc())
+        )
+    ).scalars().all()
+    rows_p2 = (
+        await db_session.execute(
+            select(Assignment)
+            .where(
+                Assignment.user_id == vacant.id,
+                Assignment.poste_id == env["p2"].id,
+            )
+            .order_by(Assignment.date.asc(), Assignment.demi_journee.asc())
+        )
+    ).scalars().all()
+    assert len(rows_p1) == 4
+    assert len(rows_p2) == 4
+    assert [r.type_horaire_id for r in rows_p1] == [
+        st_pv.id,
+        st_pv.id,
+        st_pv.id,
+        env["st_repos"].id,
+    ]
+    assert [r.type_horaire_id for r in rows_p2] == [
+        st_pv.id,
+        st_pv.id,
+        st_pv.id,
+        env["st_repos"].id,
+    ]
+
+    # 2. Régénération idempotente sans conflit OTHER_TEAM_ASSIGNMENT
+    regen_resp = await api_client.post(
+        "/api/v1/planning/regenerate",
+        headers=admin_auth_headers,
+        json={
+            "equipe_id": env["t1"].id,
+            "date_debut": "2026-07-13",
+            "date_fin": "2026-07-15",
+        },
+    )
+    assert regen_resp.status_code == 200
+    regen_body = regen_resp.json()
+    assert regen_body["to_update"] == 8
+    assert regen_body["to_create"] == 0
+    assert regen_body["to_delete"] == 0
+    assert regen_body["conflicts"] == []
+
+    # 3. Fallback sur VACANT si PV est absent
+    await db_session.execute(
+        Assignment.__table__.delete().where(Assignment.user_id == vacant.id)
+    )
+    await db_session.delete(st_pv)
+    await db_session.commit()
+
+    gen_fallback = await api_client.post(
+        "/api/v1/planning/generate",
+        headers=admin_auth_headers,
+        json={
+            "equipe_id": env["t1"].id,
+            "date_debut": "2026-07-13",
+            "date_fin": "2026-07-15",
+        },
+    )
+    assert gen_fallback.status_code == 200
+    assert gen_fallback.json()["generated"] == 8
+    assert gen_fallback.json()["conflicts"] == []
+    fallback_rows = (
+        await db_session.execute(
+            select(Assignment).where(
+                Assignment.user_id == vacant.id,
+                Assignment.date == date(2026, 7, 13),
+            )
+        )
+    ).scalars().all()
+    assert len(fallback_rows) == 2
+    assert all(r.type_horaire_id == st_vacant.id for r in fallback_rows)

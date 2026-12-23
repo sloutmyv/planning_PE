@@ -124,8 +124,11 @@ def compute_assignment_work_and_pause_minutes(
     heure_debut: time | None,
     heure_fin: time | None,
     plan_journalier: PlanRoulementJournalier | None,
+    est_heure_repos: bool = False,
 ) -> tuple[int, int]:
     """Calcule (duree_travail_minutes, duree_pause_minutes) d'un créneau affecté."""
+    if est_heure_repos:
+        return 0, 0
     a_start, a_end = shift_interval(assign_date, demi_journee, heure_debut, heure_fin)
     raw_min = max(0, int((a_end - a_start).total_seconds() // 60))
 

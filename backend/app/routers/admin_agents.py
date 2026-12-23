@@ -61,6 +61,7 @@ def _to_out(
         equipe_nom=equipe_nom,
         is_local_account=user.is_local_account,
         is_active=user.is_active,
+        is_vacant_placeholder=user.is_vacant_placeholder,
         created_at=user.created_at,
         updated_at=user.updated_at,
     )
@@ -257,6 +258,19 @@ async def update_agent(
     agent = await _get_agent_or_404(db, agent_id)
     updates = payload.model_dump(exclude_unset=True)
 
+    if agent.is_vacant_placeholder:
+        changes_matricule = (
+            "matricule" in updates and updates["matricule"] != agent.matricule
+        )
+        sets_depart = "date_depart" in updates and updates["date_depart"] is not None
+        deactivates = "is_active" in updates and updates["is_active"] is False
+        if changes_matricule or sets_depart or deactivates:
+            raise AppError(
+                422,
+                "Impossible de modifier ces champs sur l'agent système Poste Vacant",
+                "SYSTEM_AGENT_IMMUTABLE",
+            )
+
     if agent.id == current_user.id:
         removes_admin = "role" in updates and updates["role"] != UserRole.admin
         deactivates = "is_active" in updates and updates["is_active"] is False
@@ -294,6 +308,12 @@ async def delete_agent(
 ) -> Response:
     """Supprime un agent s'il n'est pas référencé par d'autres enregistrements."""
     agent = await _get_agent_or_404(db, agent_id)
+    if agent.is_vacant_placeholder:
+        raise AppError(
+            409,
+            "Impossible de supprimer l'agent système Poste Vacant",
+            "CANNOT_DELETE_SYSTEM_AGENT",
+        )
     if agent.id == current_user.id:
         raise AppError(
             409,
@@ -494,6 +514,12 @@ async def transfer_agent(
 ) -> AgentTransferOut:
     """Mute un agent vers un nouveau service/département/équipe/poste à une date d'effet."""
     agent = await _get_agent_or_404(db, agent_id)
+    if agent.is_vacant_placeholder:
+        raise AppError(
+            422,
+            "Impossible de muter l'agent système Poste Vacant",
+            "SYSTEM_AGENT_IMMUTABLE",
+        )
     agent_pk = agent.id
 
     service_exists = (

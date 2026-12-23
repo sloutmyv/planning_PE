@@ -1,9 +1,10 @@
 """Endpoints API d'édition unitaire et en masse des affectations (/api/v1/assignments)."""
 import datetime
+import uuid
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Response, status
-from sqlalchemy import and_, or_, select
+from fastapi import APIRouter, Depends, Query, Response, status
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -27,6 +28,7 @@ from app.schemas.assignment import (
     AssignmentUpdateRequest,
 )
 from app.schemas.planning import AssignmentOut
+from app.services.planning_generator import map_plan_journalier_to_demi_journee
 from app.services.planning_rules import check_assignment_conflicts, shift_interval
 from app.services.time_utils import (
     compute_assignment_work_and_pause_minutes,
@@ -153,7 +155,9 @@ def _assignment_select():
             ShiftType.code,
             ShiftType.nom,
             ShiftType.couleur,
+            ShiftType.est_heure_repos,
             PlanRoulementJournalier,
+            User.is_vacant_placeholder,
         )
         .join(User, Assignment.user_id == User.id)
         .outerjoin(Team, Assignment.equipe_id == Team.id)
@@ -182,7 +186,9 @@ def _build_assignment_out(
         st_code,
         st_nom,
         st_couleur,
+        st_est_heure_repos,
         plan_j,
+        _user_is_vacant,
     ) = row
     work_min, pause_min = compute_assignment_work_and_pause_minutes(
         assign.date,
@@ -190,6 +196,7 @@ def _build_assignment_out(
         assign.heure_debut,
         assign.heure_fin,
         plan_j,
+        est_heure_repos=st_est_heure_repos,
     )
     return AssignmentOut(
         id=assign.id,
@@ -207,7 +214,9 @@ def _build_assignment_out(
         type_horaire_code=st_code,
         type_horaire_nom=st_nom,
         type_horaire_couleur=st_couleur,
+        est_heure_repos=st_est_heure_repos,
         plan_journalier_id=assign.plan_journalier_id,
+        custom_group_id=assign.custom_group_id,
         heure_debut=assign.heure_debut,
         heure_fin=assign.heure_fin,
         duree_travail_minutes=work_min,
@@ -232,20 +241,39 @@ def _assignment_sort_key(a: AssignmentOut) -> tuple[Any, ...]:
     )
 
 
+def _vacant_scope_filters(
+    is_vacant: bool,
+    equipe_id: int | None,
+    poste_id: int | None,
+) -> list[Any]:
+    if not is_vacant:
+        return []
+    return [
+        Assignment.equipe_id == equipe_id,
+        Assignment.poste_id == poste_id,
+    ]
+
+
 async def _load_cell_assignments(
     db: AsyncSession,
     user_id: int,
     target_date: datetime.date,
     demi_journee: DemiJournee,
+    *,
+    is_vacant: bool = False,
+    equipe_id: int | None = None,
+    poste_id: int | None = None,
 ) -> list[AssignmentOut]:
+    filters = [
+        Assignment.user_id == user_id,
+        Assignment.date == target_date,
+        Assignment.demi_journee == demi_journee,
+        *_vacant_scope_filters(is_vacant, equipe_id, poste_id),
+    ]
     rows = (
         await db.execute(
             _assignment_select()
-            .where(
-                Assignment.user_id == user_id,
-                Assignment.date == target_date,
-                Assignment.demi_journee == demi_journee,
-            )
+            .where(*filters)
             .order_by(Assignment.heure_debut.asc().nulls_first(), Assignment.id.asc())
         )
     ).all()
@@ -258,26 +286,28 @@ async def _load_affected_assignments(
     db: AsyncSession,
     user_id: int,
     cells: list[tuple[datetime.date, DemiJournee]],
+    *,
+    is_vacant: bool = False,
+    equipe_id: int | None = None,
+    poste_id: int | None = None,
 ) -> list[AssignmentOut]:
     unique_cells = list(dict.fromkeys(cells))
     if not unique_cells:
         return []
-    rows = (
-        await db.execute(
-            _assignment_select().where(
-                Assignment.user_id == user_id,
-                or_(
-                    *[
-                        and_(
-                            Assignment.date == cell_date,
-                            Assignment.demi_journee == cell_dj,
-                        )
-                        for cell_date, cell_dj in unique_cells
-                    ]
-                ),
-            )
-        )
-    ).all()
+    filters = [
+        Assignment.user_id == user_id,
+        or_(
+            *[
+                and_(
+                    Assignment.date == cell_date,
+                    Assignment.demi_journee == cell_dj,
+                )
+                for cell_date, cell_dj in unique_cells
+            ]
+        ),
+        *_vacant_scope_filters(is_vacant, equipe_id, poste_id),
+    ]
+    rows = (await db.execute(_assignment_select().where(*filters))).all()
     items = [_build_assignment_out(row, cell_assignments=None) for row in rows]
     items.sort(key=_assignment_sort_key)
     return items
@@ -294,15 +324,27 @@ async def _serialize_assignment(
         await db.execute(_assignment_select().where(Assignment.id == assignment_id))
     ).one()
     assign = row[0]
+    user_is_vacant = bool(row[-1])
     cell_items: list[AssignmentOut] | None = None
     if include_cell:
         cell_items = await _load_cell_assignments(
-            db, assign.user_id, assign.date, assign.demi_journee
+            db,
+            assign.user_id,
+            assign.date,
+            assign.demi_journee,
+            is_vacant=user_is_vacant,
+            equipe_id=assign.equipe_id,
+            poste_id=assign.poste_id,
         )
     affected_items: list[AssignmentOut] | None = None
     if affected_cells is not None:
         affected_items = await _load_affected_assignments(
-            db, assign.user_id, affected_cells
+            db,
+            assign.user_id,
+            affected_cells,
+            is_vacant=user_is_vacant,
+            equipe_id=assign.equipe_id,
+            poste_id=assign.poste_id,
         )
     return _build_assignment_out(
         row,
@@ -352,6 +394,7 @@ def _trim_overlapping_rows(
                 demi_journee=existing.demi_journee,
                 type_horaire_id=existing.type_horaire_id,
                 plan_journalier_id=existing.plan_journalier_id,
+                custom_group_id=existing.custom_group_id,
                 heure_debut=cand_end.time(),
                 heure_fin=ex_end.time(),
                 statut=existing.statut,
@@ -401,8 +444,12 @@ async def _apply_slot_split(
 
     if len(covered_rows) == 1 and not modified_or_created_other:
         existing = covered_rows[0]
-        if existing.type_horaire_id != new_data["type_horaire_id"]:
+        if "plan_journalier_id" in new_data:
+            existing.plan_journalier_id = new_data["plan_journalier_id"]
+        elif existing.type_horaire_id != new_data["type_horaire_id"]:
             existing.plan_journalier_id = None
+        if "custom_group_id" in new_data:
+            existing.custom_group_id = new_data["custom_group_id"]
         if new_data.get("equipe_id") is not None and (
             new_data.get("overwrite_equipe") or existing.equipe_id is None
         ):
@@ -434,6 +481,8 @@ async def _apply_slot_split(
         date=new_data["date"],
         demi_journee=new_data["demi_journee"],
         type_horaire_id=new_data["type_horaire_id"],
+        plan_journalier_id=new_data.get("plan_journalier_id"),
+        custom_group_id=new_data.get("custom_group_id"),
         heure_debut=new_data["heure_debut"],
         heure_fin=new_data["heure_fin"],
         statut=new_data["statut"],
@@ -481,20 +530,29 @@ async def _load_cell_rows(
     demi_journee: DemiJournee,
     *,
     exclude_id: int | None = None,
+    is_vacant: bool = False,
+    equipe_id: int | None = None,
+    poste_id: int | None = None,
+    only_hs: bool = False,
 ) -> list[Assignment]:
-    filters = [
+    filters: list[Any] = [
         Assignment.user_id == user_id,
         Assignment.date == target_date,
         Assignment.demi_journee == demi_journee,
+        *_vacant_scope_filters(is_vacant, equipe_id, poste_id),
     ]
     if exclude_id is not None:
         filters.append(Assignment.id != exclude_id)
+    stmt = select(Assignment)
+    if only_hs:
+        stmt = stmt.join(ShiftType, Assignment.type_horaire_id == ShiftType.id)
+        filters.append(func.upper(ShiftType.code) == "HS")
     return list(
         (
             await db.execute(
-                select(Assignment)
-                .where(*filters)
-                .order_by(Assignment.heure_debut.asc().nulls_first(), Assignment.id.asc())
+                stmt.where(*filters).order_by(
+                    Assignment.heure_debut.asc().nulls_first(), Assignment.id.asc()
+                )
             )
         )
         .scalars()
@@ -515,6 +573,20 @@ def _resolve_day_aff(
     return default_equipe_id, None
 
 
+async def _get_plan_journalier_or_404(
+    db: AsyncSession, plan_journalier_id: int
+) -> PlanRoulementJournalier:
+    pj = await db.get(PlanRoulementJournalier, plan_journalier_id)
+    if pj is None:
+        raise AppError(
+            404,
+            "Roulement journalier introuvable",
+            "NOT_FOUND",
+            field="plan_journalier_id",
+        )
+    return pj
+
+
 @router.post("/check", response_model=AssignmentCheckOut)
 async def check_assignment(
     payload: AssignmentCheckRequest,
@@ -523,12 +595,14 @@ async def check_assignment(
 ) -> AssignmentCheckOut:
     """Pré-vérifie les conflits d'un créneau avant enregistrement."""
     equipe_id: int | None = None
+    poste_id: int | None = None
     if payload.assignment_id is not None:
         existing_ref = await db.get(Assignment, payload.assignment_id)
         if existing_ref is not None and existing_ref.user_id == payload.user_id:
             equipe_id = existing_ref.equipe_id
+            poste_id = existing_ref.poste_id
 
-    await require_assignment_write_access(
+    target_user, resolved_equipe_id, _ = await require_assignment_write_access(
         db, current_user, payload.user_id, equipe_id, payload.date
     )
 
@@ -549,6 +623,10 @@ async def check_assignment(
         heure_fin=payload.heure_fin,
         exclude_assignment_id=payload.assignment_id,
         replace_mode=payload.replace_mode,
+        est_heure_repos=shift_type.est_heure_repos,
+        is_vacant=target_user.is_vacant_placeholder,
+        equipe_id=resolved_equipe_id,
+        poste_id=poste_id,
     )
     return AssignmentCheckOut(
         has_conflicts=bool(conflicts),
@@ -567,14 +645,33 @@ async def bulk_create_assignments(
         db, current_user, payload.user_id, None, payload.date_debut
     )
 
-    shift_type = await db.get(ShiftType, payload.type_horaire_id)
+    pj: PlanRoulementJournalier | None = None
+    pj_dj: DemiJournee | None = None
+    if payload.plan_journalier_id is not None:
+        pj = await _get_plan_journalier_or_404(db, payload.plan_journalier_id)
+        eff_type_horaire_id = pj.type_horaire_id
+        pj_dj = map_plan_journalier_to_demi_journee(pj.heure_debut, pj.heure_fin)
+        eff_plan_journalier_id: int | None = pj.id
+    else:
+        assert payload.type_horaire_id is not None
+        eff_type_horaire_id = payload.type_horaire_id
+        eff_plan_journalier_id = None
+
+    shift_type = await db.get(ShiftType, eff_type_horaire_id)
     if shift_type is None:
         raise AppError(
             404, "Type d'horaire introuvable", "NOT_FOUND", field="type_horaire_id"
         )
+    is_hs = shift_type.code.upper() == "HS"
 
-    continuous_slices: list[tuple[datetime.date, DemiJournee, datetime.time, datetime.time]] = []
-    if payload.mode == "continuous":
+    continuous_slices: list[
+        tuple[datetime.date, DemiJournee, datetime.time, datetime.time]
+    ] = []
+    bulk_custom_group_id: str | None = None
+    if pj is not None:
+        min_query_date = payload.date_debut
+        max_query_date = payload.date_fin
+    elif payload.mode == "continuous":
         start_dt = datetime.datetime.combine(
             payload.date_debut, payload.heure_debut or datetime.time(7, 0)
         )
@@ -596,6 +693,8 @@ async def bulk_create_assignments(
                 field="date_fin",
             )
         continuous_slices = slice_interval_to_half_days(start_dt, end_dt)
+        if len(continuous_slices) >= 2:
+            bulk_custom_group_id = str(uuid.uuid4())
         min_query_date = min(s[0] for s in continuous_slices)
         max_query_date = max(s[0] for s in continuous_slices)
     else:
@@ -637,12 +736,18 @@ async def bulk_create_assignments(
                 )
                 checked_equipes.add(aff.equipe_id)
 
-    existing_stmt = select(Assignment).where(
-        Assignment.user_id == payload.user_id,
-        Assignment.date >= min_query_date,
-        Assignment.date <= max_query_date,
+    existing_stmt = (
+        select(Assignment, ShiftType.code)
+        .join(ShiftType, Assignment.type_horaire_id == ShiftType.id)
+        .where(
+            Assignment.user_id == payload.user_id,
+            Assignment.date >= min_query_date,
+            Assignment.date <= max_query_date,
+        )
     )
-    if (
+    if pj is not None and pj_dj is not None:
+        existing_stmt = existing_stmt.where(Assignment.demi_journee == pj_dj)
+    elif (
         payload.mode == "per_day"
         and payload.heure_debut is None
         and payload.heure_fin is None
@@ -650,23 +755,30 @@ async def bulk_create_assignments(
         existing_stmt = existing_stmt.where(
             Assignment.demi_journee.in_(payload.demi_journees)
         )
-    existing_all = list(
-        (
-            await db.execute(
-                existing_stmt.order_by(
-                    Assignment.date.asc(),
-                    Assignment.demi_journee.asc(),
-                    Assignment.heure_debut.asc().nulls_first(),
-                    Assignment.id.asc(),
-                )
+    existing_all = (
+        await db.execute(
+            existing_stmt.order_by(
+                Assignment.date.asc(),
+                Assignment.demi_journee.asc(),
+                Assignment.heure_debut.asc().nulls_first(),
+                Assignment.id.asc(),
             )
         )
-        .scalars()
-        .all()
-    )
-    existing_by_cell: dict[tuple[datetime.date, DemiJournee], list[Assignment]] = {}
-    for row in existing_all:
-        existing_by_cell.setdefault((row.date, row.demi_journee), []).append(row)
+    ).all()
+    existing_by_cell: dict[
+        tuple[datetime.date, DemiJournee, int | None, int | None],
+        list[Assignment],
+    ] = {}
+    for row, row_st_code in existing_all:
+        if is_hs and row_st_code.upper() != "HS":
+            continue
+        cell_key = (
+            row.date,
+            row.demi_journee,
+            row.equipe_id if target_user.is_vacant_placeholder else None,
+            row.poste_id if target_user.is_vacant_placeholder else None,
+        )
+        existing_by_cell.setdefault(cell_key, []).append(row)
 
     created_count = 0
     updated_count = 0
@@ -683,7 +795,13 @@ async def bulk_create_assignments(
         day_equipe_id, day_poste_id = _resolve_day_aff(
             aff_rows, seg_date, target_user.equipe_id
         )
-        cell_rows = existing_by_cell.get((seg_date, seg_dj), [])
+        cell_key = (
+            seg_date,
+            seg_dj,
+            day_equipe_id if target_user.is_vacant_placeholder else None,
+            day_poste_id if target_user.is_vacant_placeholder else None,
+        )
+        cell_rows = existing_by_cell.get(cell_key, [])
         cand_start, cand_end = shift_interval(seg_date, seg_dj, seg_start_t, seg_end_t)
         has_overlap = any(
             ex_start < cand_end and cand_start < ex_end
@@ -707,7 +825,9 @@ async def bulk_create_assignments(
                 "poste_id": day_poste_id,
                 "date": seg_date,
                 "demi_journee": seg_dj,
-                "type_horaire_id": payload.type_horaire_id,
+                "type_horaire_id": eff_type_horaire_id,
+                "plan_journalier_id": eff_plan_journalier_id,
+                "custom_group_id": bulk_custom_group_id,
                 "heure_debut": seg_start_t,
                 "heure_fin": seg_end_t,
                 "statut": AssignmentStatut.planifie,
@@ -722,12 +842,24 @@ async def bulk_create_assignments(
             updated_count += 1
         else:
             created_count += 1
-            existing_by_cell[(seg_date, seg_dj)] = await _load_cell_rows(
-                db, payload.user_id, seg_date, seg_dj
+            existing_by_cell[cell_key] = await _load_cell_rows(
+                db,
+                payload.user_id,
+                seg_date,
+                seg_dj,
+                is_vacant=target_user.is_vacant_placeholder,
+                equipe_id=day_equipe_id,
+                poste_id=day_poste_id,
+                only_hs=is_hs,
             )
         affected_objs.append(target_obj)
 
-    if payload.mode == "continuous":
+    if pj is not None and pj_dj is not None:
+        current_day = payload.date_debut
+        while current_day <= payload.date_fin:
+            await _process_bulk_slice(current_day, pj_dj, pj.heure_debut, pj.heure_fin)
+            current_day += datetime.timedelta(days=1)
+    elif payload.mode == "continuous":
         for seg_date, seg_dj, seg_start_t, seg_end_t in continuous_slices:
             await _process_bulk_slice(seg_date, seg_dj, seg_start_t, seg_end_t)
     else:
@@ -793,64 +925,95 @@ async def upsert_assignment(
     db: AsyncSession = Depends(get_db),
 ) -> AssignmentOut:
     """Crée ou met à jour manuellement un ou plusieurs créneaux (multi-jours / fractionnement)."""
-    _target_user, resolved_equipe_id, _resolved_service_id = (
+    target_user, resolved_equipe_id, _resolved_service_id = (
         await require_assignment_write_access(
             db, current_user, payload.user_id, payload.equipe_id, payload.date
         )
     )
-
-    shift_type = await db.get(ShiftType, payload.type_horaire_id)
-    if shift_type is None:
-        raise AppError(
-            404, "Type d'horaire introuvable", "NOT_FOUND", field="type_horaire_id"
-        )
+    is_vacant = target_user.is_vacant_placeholder
 
     if payload.poste_id is not None:
         poste = await db.get(Poste, payload.poste_id)
         if poste is None:
             raise AppError(404, "Poste introuvable", "NOT_FOUND", field="poste_id")
 
-    if payload.date_fin is not None:
-        start_t = payload.heure_debut or (
-            datetime.time(7, 0)
-            if payload.demi_journee == DemiJournee.jour
-            else datetime.time(19, 0)
+    pj: PlanRoulementJournalier | None = None
+    if payload.plan_journalier_id is not None:
+        pj = await _get_plan_journalier_or_404(db, payload.plan_journalier_id)
+        eff_type_horaire_id = pj.type_horaire_id
+        eff_demi_journee = map_plan_journalier_to_demi_journee(
+            pj.heure_debut, pj.heure_fin
         )
-        end_t = payload.heure_fin or (
-            datetime.time(19, 0)
-            if payload.demi_journee == DemiJournee.jour
-            else datetime.time(7, 0)
-        )
-        start_dt = datetime.datetime.combine(payload.date, start_t)
-        end_dt = datetime.datetime.combine(payload.date_fin, end_t)
-        if end_dt <= start_dt:
-            raise AppError(
-                422,
-                "La date et l'heure de fin doivent être postérieures au début",
-                "VALIDATION_ERROR",
-                field="date_fin",
-            )
-        if (end_dt - start_dt).days > 366:
-            raise AppError(
-                422,
-                "La période ne peut pas dépasser 366 jours",
-                "VALIDATION_ERROR",
-                field="date_fin",
-            )
+        eff_plan_journalier_id: int | None = pj.id
+        eff_custom_group_id: str | None = None
     else:
-        start_dt, end_dt = shift_interval(
-            payload.date, payload.demi_journee, payload.heure_debut, payload.heure_fin
+        assert payload.type_horaire_id is not None
+        assert payload.demi_journee is not None
+        eff_type_horaire_id = payload.type_horaire_id
+        eff_demi_journee = payload.demi_journee
+        eff_plan_journalier_id = None
+
+    shift_type = await db.get(ShiftType, eff_type_horaire_id)
+    if shift_type is None:
+        raise AppError(
+            404, "Type d'horaire introuvable", "NOT_FOUND", field="type_horaire_id"
         )
+    is_hs = shift_type.code.upper() == "HS"
 
-    slices = slice_interval_to_half_days(start_dt, end_dt)
+    slices: list[tuple[datetime.date, DemiJournee, datetime.time, datetime.time]]
+    if pj is not None:
+        end_day = payload.date_fin if payload.date_fin is not None else payload.date
+        slices = []
+        cur_day = payload.date
+        while cur_day <= end_day:
+            slices.append((cur_day, eff_demi_journee, pj.heure_debut, pj.heure_fin))
+            cur_day += datetime.timedelta(days=1)
+        single_same_cell = False
+        use_exact_pj_hours = True
+    else:
+        if payload.date_fin is not None:
+            start_t = payload.heure_debut or (
+                datetime.time(7, 0)
+                if eff_demi_journee == DemiJournee.jour
+                else datetime.time(19, 0)
+            )
+            end_t = payload.heure_fin or (
+                datetime.time(19, 0)
+                if eff_demi_journee == DemiJournee.jour
+                else datetime.time(7, 0)
+            )
+            start_dt = datetime.datetime.combine(payload.date, start_t)
+            end_dt = datetime.datetime.combine(payload.date_fin, end_t)
+            if end_dt <= start_dt:
+                raise AppError(
+                    422,
+                    "La date et l'heure de fin doivent être postérieures au début",
+                    "VALIDATION_ERROR",
+                    field="date_fin",
+                )
+            if (end_dt - start_dt).days > 366:
+                raise AppError(
+                    422,
+                    "La période ne peut pas dépasser 366 jours",
+                    "VALIDATION_ERROR",
+                    field="date_fin",
+                )
+        else:
+            start_dt, end_dt = shift_interval(
+                payload.date, eff_demi_journee, payload.heure_debut, payload.heure_fin
+            )
+
+        slices = slice_interval_to_half_days(start_dt, end_dt)
+        eff_custom_group_id = str(uuid.uuid4()) if len(slices) >= 2 else None
+        single_same_cell = (
+            len(slices) == 1
+            and payload.date_fin is None
+            and (slices[0][0], slices[0][1]) == (payload.date, eff_demi_journee)
+        )
+        use_exact_pj_hours = False
+
     replace_mode: Literal["auto", "add", "replace"] = (
-        "replace" if payload.replace_existing else "auto"
-    )
-
-    single_same_cell = (
-        len(slices) == 1
-        and payload.date_fin is None
-        and (slices[0][0], slices[0][1]) == (payload.date, payload.demi_journee)
+        "replace" if (payload.replace_existing and not is_hs) else "auto"
     )
 
     first_target_id: int | None = None
@@ -859,8 +1022,12 @@ async def upsert_assignment(
 
     async with db.begin_nested():
         for idx, (seg_date, seg_dj, seg_start_t, seg_end_t) in enumerate(slices):
-            stored_start = payload.heure_debut if single_same_cell else seg_start_t
-            stored_end = payload.heure_fin if single_same_cell else seg_end_t
+            if use_exact_pj_hours:
+                stored_start: datetime.time | None = seg_start_t
+                stored_end: datetime.time | None = seg_end_t
+            else:
+                stored_start = payload.heure_debut if single_same_cell else seg_start_t
+                stored_end = payload.heure_fin if single_same_cell else seg_end_t
 
             if payload.check_conflicts:
                 conflicts = await check_assignment_conflicts(
@@ -873,6 +1040,10 @@ async def upsert_assignment(
                     heure_debut=stored_start,
                     heure_fin=stored_end,
                     replace_mode=replace_mode,
+                    est_heure_repos=shift_type.est_heure_repos,
+                    is_vacant=is_vacant,
+                    equipe_id=resolved_equipe_id,
+                    poste_id=payload.poste_id,
                 )
                 override_reason, override_by = _resolve_override(
                     conflicts, payload.override, payload.override_reason, current_user.id
@@ -880,20 +1051,29 @@ async def upsert_assignment(
             else:
                 override_reason, override_by = None, None
 
-            existing_rows = await _load_cell_rows(db, payload.user_id, seg_date, seg_dj)
+            existing_rows = await _load_cell_rows(
+                db,
+                payload.user_id,
+                seg_date,
+                seg_dj,
+                is_vacant=is_vacant,
+                equipe_id=resolved_equipe_id,
+                poste_id=payload.poste_id,
+                only_hs=is_hs,
+            )
 
             if payload.replace_existing:
                 if existing_rows:
                     existing = existing_rows[0]
                     for extra in existing_rows[1:]:
                         await db.delete(extra)
-                    if existing.type_horaire_id != payload.type_horaire_id:
-                        existing.plan_journalier_id = None
                     if payload.equipe_id is not None:
                         existing.equipe_id = resolved_equipe_id
                     if payload.poste_id is not None:
                         existing.poste_id = payload.poste_id
-                    existing.type_horaire_id = payload.type_horaire_id
+                    existing.type_horaire_id = eff_type_horaire_id
+                    existing.plan_journalier_id = eff_plan_journalier_id
+                    existing.custom_group_id = eff_custom_group_id
                     existing.heure_debut = stored_start
                     existing.heure_fin = stored_end
                     existing.statut = payload.statut
@@ -911,7 +1091,9 @@ async def upsert_assignment(
                         poste_id=payload.poste_id,
                         date=seg_date,
                         demi_journee=seg_dj,
-                        type_horaire_id=payload.type_horaire_id,
+                        type_horaire_id=eff_type_horaire_id,
+                        plan_journalier_id=eff_plan_journalier_id,
+                        custom_group_id=eff_custom_group_id,
                         heure_debut=stored_start,
                         heure_fin=stored_end,
                         statut=payload.statut,
@@ -939,7 +1121,9 @@ async def upsert_assignment(
                         "poste_id": payload.poste_id,
                         "date": seg_date,
                         "demi_journee": seg_dj,
-                        "type_horaire_id": payload.type_horaire_id,
+                        "type_horaire_id": eff_type_horaire_id,
+                        "plan_journalier_id": eff_plan_journalier_id,
+                        "custom_group_id": eff_custom_group_id,
                         "heure_debut": stored_start,
                         "heure_fin": stored_end,
                         "statut": payload.statut,
@@ -986,23 +1170,12 @@ async def update_assignment(
             404, "Affectation introuvable", "NOT_FOUND", field="assignment_id"
         )
 
-    await require_assignment_write_access(
+    target_user, _, _ = await require_assignment_write_access(
         db, current_user, assignment.user_id, assignment.equipe_id, assignment.date
     )
+    is_vacant = target_user.is_vacant_placeholder
 
     fields_set = payload.model_fields_set
-    if "type_horaire_id" in fields_set:
-        if payload.type_horaire_id is None:
-            raise AppError(
-                422,
-                "Le type d'horaire est obligatoire",
-                "VALIDATION_ERROR",
-                field="type_horaire_id",
-            )
-        target_type_horaire_id = payload.type_horaire_id
-    else:
-        target_type_horaire_id = assignment.type_horaire_id
-
     if "statut" in fields_set:
         if payload.statut is None:
             raise AppError(
@@ -1015,84 +1188,217 @@ async def update_assignment(
     else:
         target_statut = assignment.statut
 
-    target_heure_debut = (
-        payload.heure_debut if "heure_debut" in fields_set else assignment.heure_debut
-    )
-    target_heure_fin = (
-        payload.heure_fin if "heure_fin" in fields_set else assignment.heure_fin
-    )
-
-    shift_type = await db.get(ShiftType, target_type_horaire_id)
-    if shift_type is None:
-        raise AppError(
-            404, "Type d'horaire introuvable", "NOT_FOUND", field="type_horaire_id"
+    existing_group_rows: list[Assignment] = []
+    group_old_cells: list[tuple[datetime.date, DemiJournee]] = []
+    if payload.apply_to_group and assignment.custom_group_id is not None:
+        group_filters = [
+            Assignment.custom_group_id == assignment.custom_group_id,
+            Assignment.user_id == assignment.user_id,
+            *_vacant_scope_filters(
+                is_vacant, assignment.equipe_id, assignment.poste_id
+            ),
+        ]
+        existing_group_rows = list(
+            (
+                await db.execute(
+                    select(Assignment)
+                    .where(*group_filters)
+                    .order_by(
+                        Assignment.date.asc(),
+                        Assignment.demi_journee.asc(),
+                        Assignment.id.asc(),
+                    )
+                )
+            )
+            .scalars()
+            .all()
         )
+        group_old_cells = [(g.date, g.demi_journee) for g in existing_group_rows]
 
-    has_date_range = (
-        "date_debut" in fields_set and payload.date_debut is not None
-    ) or ("date_fin" in fields_set and payload.date_fin is not None)
+    old_cell = (assignment.date, assignment.demi_journee)
+    pj: PlanRoulementJournalier | None = None
+    has_explicit_plan_journalier = "plan_journalier_id" in fields_set
 
-    if has_date_range:
-        orig_start, orig_end = shift_interval(
-            assignment.date,
-            assignment.demi_journee,
-            assignment.heure_debut,
-            assignment.heure_fin,
-        )
+    if has_explicit_plan_journalier and payload.plan_journalier_id is not None:
+        pj = await _get_plan_journalier_or_404(db, payload.plan_journalier_id)
+        target_type_horaire_id = pj.type_horaire_id
+        shift_type = await db.get(ShiftType, target_type_horaire_id)
+        if shift_type is None:
+            raise AppError(
+                404, "Type d'horaire introuvable", "NOT_FOUND", field="type_horaire_id"
+            )
+        pj_dj = map_plan_journalier_to_demi_journee(pj.heure_debut, pj.heure_fin)
         eff_d_start = (
             payload.date_debut
-            if payload.date_debut is not None
-            else orig_start.date()
+            if ("date_debut" in fields_set and payload.date_debut is not None)
+            else assignment.date
         )
         eff_d_end = (
-            payload.date_fin if payload.date_fin is not None else orig_end.date()
+            payload.date_fin
+            if ("date_fin" in fields_set and payload.date_fin is not None)
+            else eff_d_start
         )
-        eff_h_start = (
-            target_heure_debut
-            if target_heure_debut is not None
-            else orig_start.time()
-        )
-        eff_h_end = (
-            target_heure_fin if target_heure_fin is not None else orig_end.time()
-        )
-        start_dt = datetime.datetime.combine(eff_d_start, eff_h_start)
-        end_dt = datetime.datetime.combine(eff_d_end, eff_h_end)
-        if end_dt <= start_dt:
+        if eff_d_end < eff_d_start:
             raise AppError(
                 422,
-                "La date et l'heure de fin doivent être postérieures au début",
+                "La date de fin doit être postérieure ou égale à la date de début",
                 "VALIDATION_ERROR",
                 field="date_fin",
             )
-        if (end_dt - start_dt).days > 366:
+        if (eff_d_end - eff_d_start).days > 366:
             raise AppError(
                 422,
                 "La période ne peut pas dépasser 366 jours",
                 "VALIDATION_ERROR",
                 field="date_fin",
             )
+        slices = []
+        cur_day = eff_d_start
+        while cur_day <= eff_d_end:
+            slices.append((cur_day, pj_dj, pj.heure_debut, pj.heure_fin))
+            cur_day += datetime.timedelta(days=1)
+        target_plan_journalier_id: int | None = pj.id
+        new_custom_group_id: str | None = None
+        same_single_cell = False
+        target_heure_debut: datetime.time | None = pj.heure_debut
+        target_heure_fin: datetime.time | None = pj.heure_fin
     else:
-        start_dt, end_dt = shift_interval(
-            assignment.date,
-            assignment.demi_journee,
-            target_heure_debut,
-            target_heure_fin,
+        if "type_horaire_id" in fields_set:
+            if payload.type_horaire_id is None:
+                raise AppError(
+                    422,
+                    "Le type d'horaire est obligatoire",
+                    "VALIDATION_ERROR",
+                    field="type_horaire_id",
+                )
+            target_type_horaire_id = payload.type_horaire_id
+        else:
+            target_type_horaire_id = assignment.type_horaire_id
+
+        target_heure_debut = (
+            payload.heure_debut
+            if "heure_debut" in fields_set
+            else assignment.heure_debut
+        )
+        target_heure_fin = (
+            payload.heure_fin if "heure_fin" in fields_set else assignment.heure_fin
         )
 
-    slices = slice_interval_to_half_days(start_dt, end_dt)
-    old_cell = (assignment.date, assignment.demi_journee)
+        shift_type = await db.get(ShiftType, target_type_horaire_id)
+        if shift_type is None:
+            raise AppError(
+                404, "Type d'horaire introuvable", "NOT_FOUND", field="type_horaire_id"
+            )
+
+        has_date_range = (
+            "date_debut" in fields_set and payload.date_debut is not None
+        ) or ("date_fin" in fields_set and payload.date_fin is not None)
+
+        if has_date_range:
+            if existing_group_rows:
+                intervals = [
+                    shift_interval(g.date, g.demi_journee, g.heure_debut, g.heure_fin)
+                    for g in existing_group_rows
+                ]
+                orig_start = min(iv[0] for iv in intervals)
+                orig_end = max(iv[1] for iv in intervals)
+            else:
+                orig_start, orig_end = shift_interval(
+                    assignment.date,
+                    assignment.demi_journee,
+                    assignment.heure_debut,
+                    assignment.heure_fin,
+                )
+            eff_d_start = (
+                payload.date_debut
+                if payload.date_debut is not None
+                else orig_start.date()
+            )
+            eff_d_end = (
+                payload.date_fin if payload.date_fin is not None else orig_end.date()
+            )
+            eff_h_start = (
+                target_heure_debut
+                if target_heure_debut is not None
+                else orig_start.time()
+            )
+            eff_h_end = (
+                target_heure_fin if target_heure_fin is not None else orig_end.time()
+            )
+            start_dt = datetime.datetime.combine(eff_d_start, eff_h_start)
+            end_dt = datetime.datetime.combine(eff_d_end, eff_h_end)
+            if end_dt <= start_dt:
+                raise AppError(
+                    422,
+                    "La date et l'heure de fin doivent être postérieures au début",
+                    "VALIDATION_ERROR",
+                    field="date_fin",
+                )
+            if (end_dt - start_dt).days > 366:
+                raise AppError(
+                    422,
+                    "La période ne peut pas dépasser 366 jours",
+                    "VALIDATION_ERROR",
+                    field="date_fin",
+                )
+        elif payload.apply_to_group and len(existing_group_rows) >= 2:
+            intervals = [
+                shift_interval(g.date, g.demi_journee, g.heure_debut, g.heure_fin)
+                for g in existing_group_rows
+            ]
+            orig_start = min(iv[0] for iv in intervals)
+            orig_end = max(iv[1] for iv in intervals)
+            eff_h_start = (
+                payload.heure_debut
+                if ("heure_debut" in fields_set and payload.heure_debut is not None)
+                else orig_start.time()
+            )
+            eff_h_end = (
+                payload.heure_fin
+                if ("heure_fin" in fields_set and payload.heure_fin is not None)
+                else orig_end.time()
+            )
+            start_dt = datetime.datetime.combine(orig_start.date(), eff_h_start)
+            end_dt = datetime.datetime.combine(orig_end.date(), eff_h_end)
+        else:
+            start_dt, end_dt = shift_interval(
+                assignment.date,
+                assignment.demi_journee,
+                target_heure_debut,
+                target_heure_fin,
+            )
+
+        slices = slice_interval_to_half_days(start_dt, end_dt)
+        same_single_cell = (
+            not has_date_range
+            and not (payload.apply_to_group and len(existing_group_rows) >= 2)
+            and len(slices) == 1
+            and (slices[0][0], slices[0][1]) == old_cell
+        )
+        if len(slices) >= 2:
+            new_custom_group_id = str(uuid.uuid4())
+        elif payload.apply_to_group:
+            new_custom_group_id = None
+        else:
+            new_custom_group_id = assignment.custom_group_id
+        target_plan_journalier_id = None
+
+    is_hs = shift_type.code.upper() == "HS"
     primary_idx = next(
         (i for i, s in enumerate(slices) if (s[0], s[1]) == old_cell),
         0,
     )
     p_date, p_dj, p_start_t, p_end_t = slices[primary_idx]
-    same_single_cell = (
-        not has_date_range and len(slices) == 1 and (p_date, p_dj) == old_cell
-    )
     p_stored_start = target_heure_debut if same_single_cell else p_start_t
     p_stored_end = target_heure_fin if same_single_cell else p_end_t
 
     async with db.begin_nested():
+        if payload.apply_to_group and existing_group_rows:
+            for g in existing_group_rows:
+                if g.id != assignment.id:
+                    await db.delete(g)
+            await db.flush()
+
         if payload.check_conflicts:
             conflicts = await check_assignment_conflicts(
                 db,
@@ -1105,6 +1411,10 @@ async def update_assignment(
                 heure_fin=p_stored_end,
                 exclude_assignment_id=assignment.id,
                 replace_mode="auto",
+                est_heure_repos=shift_type.est_heure_repos,
+                is_vacant=is_vacant,
+                equipe_id=assignment.equipe_id,
+                poste_id=assignment.poste_id,
             )
             p_override_reason, p_override_by = _resolve_override(
                 conflicts, payload.override, payload.override_reason, current_user.id
@@ -1112,12 +1422,15 @@ async def update_assignment(
         else:
             p_override_reason, p_override_by = None, None
 
-        if (
+        if has_explicit_plan_journalier:
+            assignment.plan_journalier_id = target_plan_journalier_id
+        elif (
             assignment.type_horaire_id != target_type_horaire_id
             or (p_date, p_dj) != old_cell
         ):
             assignment.plan_journalier_id = None
 
+        assignment.custom_group_id = new_custom_group_id
         assignment.date = p_date
         assignment.demi_journee = p_dj
         assignment.type_horaire_id = target_type_horaire_id
@@ -1136,6 +1449,10 @@ async def update_assignment(
             p_date,
             p_dj,
             exclude_id=assignment.id,
+            is_vacant=is_vacant,
+            equipe_id=assignment.equipe_id,
+            poste_id=assignment.poste_id,
+            only_hs=is_hs,
         )
         if siblings:
             p_cand_start, p_cand_end = shift_interval(
@@ -1167,6 +1484,10 @@ async def update_assignment(
                     heure_debut=seg_start_t,
                     heure_fin=seg_end_t,
                     replace_mode="auto",
+                    est_heure_repos=shift_type.est_heure_repos,
+                    is_vacant=is_vacant,
+                    equipe_id=assignment.equipe_id,
+                    poste_id=assignment.poste_id,
                 )
                 seg_override_reason, seg_override_by = _resolve_override(
                     seg_conflicts,
@@ -1178,36 +1499,50 @@ async def update_assignment(
                 seg_override_reason, seg_override_by = None, None
 
             cell_rows = await _load_cell_rows(
-                db, assignment.user_id, seg_date, seg_dj
+                db,
+                assignment.user_id,
+                seg_date,
+                seg_dj,
+                is_vacant=is_vacant,
+                equipe_id=assignment.equipe_id,
+                poste_id=assignment.poste_id,
+                only_hs=is_hs,
             )
             seg_cand_start, seg_cand_end = shift_interval(
                 seg_date, seg_dj, seg_start_t, seg_end_t
             )
+            extra_data: dict[str, Any] = {
+                "user_id": assignment.user_id,
+                "equipe_id": assignment.equipe_id,
+                "poste_id": assignment.poste_id,
+                "date": seg_date,
+                "demi_journee": seg_dj,
+                "type_horaire_id": target_type_horaire_id,
+                "custom_group_id": new_custom_group_id,
+                "heure_debut": seg_start_t,
+                "heure_fin": seg_end_t,
+                "statut": target_statut,
+                "overwrite_equipe": False,
+                "overwrite_poste": False,
+            }
+            if has_explicit_plan_journalier:
+                extra_data["plan_journalier_id"] = target_plan_journalier_id
+            elif pj is None:
+                extra_data["plan_journalier_id"] = None
+
             await _apply_slot_split(
                 db,
                 cell_rows,
                 cand_start=seg_cand_start,
                 cand_end=seg_cand_end,
-                new_data={
-                    "user_id": assignment.user_id,
-                    "equipe_id": assignment.equipe_id,
-                    "poste_id": assignment.poste_id,
-                    "date": seg_date,
-                    "demi_journee": seg_dj,
-                    "type_horaire_id": target_type_horaire_id,
-                    "heure_debut": seg_start_t,
-                    "heure_fin": seg_end_t,
-                    "statut": target_statut,
-                    "overwrite_equipe": False,
-                    "overwrite_poste": False,
-                },
+                new_data=extra_data,
                 current_user=current_user,
                 override_by=seg_override_by,
                 override_reason=seg_override_reason,
             )
 
     await db.commit()
-    affected_cells = [old_cell] + [(s[0], s[1]) for s in slices]
+    affected_cells = [old_cell] + group_old_cells + [(s[0], s[1]) for s in slices]
     return await _serialize_assignment(
         db,
         assignment.id,
@@ -1219,20 +1554,33 @@ async def update_assignment(
 @router.delete("/{assignment_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_assignment(
     assignment_id: int,
+    delete_group: bool = Query(False),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
-    """Supprime un créneau de planning existant."""
+    """Supprime un créneau de planning existant (ou tout son groupe si delete_group=true)."""
     assignment = await db.get(Assignment, assignment_id)
     if assignment is None:
         raise AppError(
             404, "Affectation introuvable", "NOT_FOUND", field="assignment_id"
         )
 
-    await require_assignment_write_access(
+    target_user, _, _ = await require_assignment_write_access(
         db, current_user, assignment.user_id, assignment.equipe_id, assignment.date
     )
 
-    await db.delete(assignment)
+    if delete_group and assignment.custom_group_id is not None:
+        conditions = [
+            Assignment.custom_group_id == assignment.custom_group_id,
+            Assignment.user_id == assignment.user_id,
+            *_vacant_scope_filters(
+                target_user.is_vacant_placeholder,
+                assignment.equipe_id,
+                assignment.poste_id,
+            ),
+        ]
+        await db.execute(delete(Assignment).where(*conditions))
+    else:
+        await db.delete(assignment)
     await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

@@ -20,6 +20,7 @@ class ShiftTypeBase(BaseModel):
     nom: str = Field(..., max_length=100)
     couleur: str
     utilisable_dans_roulement: bool = False
+    est_heure_repos: bool = False
 
     @field_validator("code", mode="before")
     @classmethod
@@ -46,6 +47,7 @@ class ShiftTypeUpdate(BaseModel):
     nom: str | None = Field(default=None, max_length=100)
     couleur: str | None = None
     utilisable_dans_roulement: bool | None = None
+    est_heure_repos: bool | None = None
 
     @field_validator("code", mode="before")
     @classmethod
@@ -70,7 +72,13 @@ class ShiftTypeUpdate(BaseModel):
 
     @model_validator(mode="after")
     def reject_null_required_fields(self) -> "ShiftTypeUpdate":
-        for field_name in ("code", "nom", "couleur", "utilisable_dans_roulement"):
+        for field_name in (
+            "code",
+            "nom",
+            "couleur",
+            "utilisable_dans_roulement",
+            "est_heure_repos",
+        ):
             if field_name in self.model_fields_set and getattr(self, field_name) is None:
                 raise ValueError(f"Le champ '{field_name}' ne peut pas être nul")
         return self
@@ -84,5 +92,6 @@ class ShiftTypeOut(BaseModel):
     nom: str
     couleur: str
     utilisable_dans_roulement: bool
+    est_heure_repos: bool = False
     created_at: datetime
     updated_at: datetime

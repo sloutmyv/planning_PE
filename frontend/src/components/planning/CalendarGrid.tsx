@@ -6,7 +6,12 @@ import type {
   PlanningGridRow,
 } from "../../lib/planningApi";
 import ShiftBadge from "./ShiftBadge";
-import { computeHalfDayGeometry } from "./slotGeometry";
+import {
+  computeCellEffectiveWorkSummary,
+  computeGroupDateTimeRange,
+  computeHalfDayGeometry,
+  formatDurationHours,
+} from "./slotGeometry";
 
 const STICKY_WIDTH = 362; // 26 (Département) + 96 (Équipe) + 105 (Poste) + 135 (Agent)
 
@@ -98,8 +103,107 @@ export interface CalendarGridProps {
     demiJournee: DemiJournee,
     assignment: PlanningCellAssignment | null,
     existingCellAssignments: PlanningCellAssignment[],
+    groupAssignments?: PlanningCellAssignment[],
   ) => void;
   highlightTypeHoraireId?: number | null;
+}
+
+interface VisibleSlot {
+  day: DayDescriptor;
+  slot: { value: DemiJournee; label: string };
+  slotIdx: number;
+  key: string;
+}
+
+interface MergedSpanInfo {
+  groupId: string;
+  startIdx: number;
+  endIdx: number;
+  assignments: PlanningCellAssignment[];
+}
+
+function getRowKey(row: PlanningGridRow): string {
+  return `${row.equipe_id ?? "none"}|${row.is_vacant_placeholder ? (row.poste_id ?? "none") : "agent"}|${row.user_id}`;
+}
+
+function formatShortDateDdMm(iso: string): string {
+  const parts = iso.split("-");
+  if (parts.length !== 3) return iso;
+  return `${parts[2]}/${parts[1]}`;
+}
+
+function formatEffectiveWorkTooltip(
+  demiJournee: DemiJournee,
+  totalEffectiveMinutes: number,
+  overtimeMinutes: number,
+): string {
+  const hsPart =
+    overtimeMinutes > 0 ? ` (dont ${formatDurationHours(overtimeMinutes)} HS)` : "";
+  return `Travail effectif ${demiJournee} : ${formatDurationHours(totalEffectiveMinutes)}${hsPart}`;
+}
+
+function detectMergedSpans(
+  rowAssignments: PlanningCellAssignment[],
+  slotIndexByKey: Map<string, number>,
+): Map<number, MergedSpanInfo> {
+  const groups = new Map<string, { indices: number[]; assignments: PlanningCellAssignment[] }>();
+
+  for (const a of rowAssignments) {
+    if (!a.custom_group_id) continue;
+    const idx = slotIndexByKey.get(`${a.date}|${a.demi_journee}`);
+    if (idx === undefined) continue;
+    const entry = groups.get(a.custom_group_id);
+    if (entry) {
+      entry.indices.push(idx);
+      entry.assignments.push(a);
+    } else {
+      groups.set(a.custom_group_id, { indices: [idx], assignments: [a] });
+    }
+  }
+
+  const candidates: MergedSpanInfo[] = [];
+  for (const [groupId, entry] of groups.entries()) {
+    const uniqueSorted = [...new Set(entry.indices)].sort((x, y) => x - y);
+    if (uniqueSorted.length < 2) continue;
+    let isConsecutive = true;
+    for (let i = 1; i < uniqueSorted.length; i += 1) {
+      if (uniqueSorted[i] !== uniqueSorted[i - 1] + 1) {
+        isConsecutive = false;
+        break;
+      }
+    }
+    if (!isConsecutive) continue;
+
+    const sortedAssignments = [...entry.assignments].sort((a, b) => {
+      const idxA = slotIndexByKey.get(`${a.date}|${a.demi_journee}`) ?? 0;
+      const idxB = slotIndexByKey.get(`${b.date}|${b.demi_journee}`) ?? 0;
+      if (idxA !== idxB) return idxA - idxB;
+      return (a.heure_debut ?? "").localeCompare(b.heure_debut ?? "");
+    });
+
+    candidates.push({
+      groupId,
+      startIdx: uniqueSorted[0],
+      endIdx: uniqueSorted[uniqueSorted.length - 1],
+      assignments: sortedAssignments,
+    });
+  }
+
+  // Repli sécurisé : si deux groupes multi-cellules se chevauchent, ne pas fusionner ceux en conflit
+  const nonOverlapping = candidates.filter((cand) =>
+    candidates.every(
+      (other) =>
+        other.groupId === cand.groupId ||
+        other.endIdx < cand.startIdx ||
+        other.startIdx > cand.endIdx,
+    ),
+  );
+
+  const byStartIdx = new Map<number, MergedSpanInfo>();
+  for (const span of nonOverlapping) {
+    byStartIdx.set(span.startIdx, span);
+  }
+  return byStartIdx;
 }
 
 export default function CalendarGrid({
@@ -114,6 +218,31 @@ export default function CalendarGrid({
     () => buildDayList(grid.period_start, grid.period_end),
     [grid.period_start, grid.period_end],
   );
+
+  const visibleSlots = useMemo<VisibleSlot[]>(() => {
+    const result: VisibleSlot[] = [];
+    let idx = 0;
+    for (const day of days) {
+      for (const slot of DEMI_JOURNEES) {
+        result.push({
+          day,
+          slot,
+          slotIdx: idx,
+          key: `${day.iso}|${slot.value}`,
+        });
+        idx += 1;
+      }
+    }
+    return result;
+  }, [days]);
+
+  const slotIndexByKey = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const vs of visibleSlots) {
+      map.set(vs.key, vs.slotIdx);
+    }
+    return map;
+  }, [visibleSlots]);
 
   const targetDayIso = useMemo(() => {
     const todayDay = days.find((d) => d.isToday);
@@ -149,7 +278,7 @@ export default function CalendarGrid({
   const rowAssignmentMaps = useMemo(() => {
     const maps = new Map<string, Map<string, PlanningCellAssignment[]>>();
     for (const row of grid.rows) {
-      const rowKey = `${row.equipe_id ?? "none"}|${row.user_id}`;
+      const rowKey = getRowKey(row);
       const cellMap = new Map<string, PlanningCellAssignment[]>();
       for (const assignment of row.assignments) {
         const key = `${assignment.date}|${assignment.demi_journee}`;
@@ -164,6 +293,14 @@ export default function CalendarGrid({
     }
     return maps;
   }, [grid.rows]);
+
+  const rowMergedSpans = useMemo(() => {
+    const map = new Map<string, Map<number, MergedSpanInfo>>();
+    for (const row of grid.rows) {
+      map.set(getRowKey(row), detectMergedSpans(row.assignments, slotIndexByKey));
+    }
+    return map;
+  }, [grid.rows, slotIndexByKey]);
 
   const deptRowSpans = useMemo(() => {
     const spans = new Map<number, { show: boolean; rowSpan: number; label: string }>();
@@ -301,10 +438,400 @@ export default function CalendarGrid({
 
         <tbody>
           {grid.rows.map((row, rowIndex) => {
-            const rowKey = `${row.equipe_id ?? "none"}|${row.user_id}`;
+            const rowKey = getRowKey(row);
             const cellMap = rowAssignmentMaps.get(rowKey);
+            const mergedSpans = rowMergedSpans.get(rowKey);
             const fullName = `${row.prenom} ${row.nom}`;
             const deptSpan = deptRowSpans.get(rowIndex);
+
+            const renderedCells = [];
+            let vsIdx = 0;
+            while (vsIdx < visibleSlots.length) {
+              const merged = mergedSpans?.get(vsIdx);
+              if (merged) {
+                const K = merged.endIdx - merged.startIdx + 1;
+                const totalSpanMin = K * 720;
+                const groupAssignments = merged.assignments;
+                const first = groupAssignments[0];
+                const last = groupAssignments[groupAssignments.length - 1];
+                const firstIdx = slotIndexByKey.get(`${first.date}|${first.demi_journee}`) ?? merged.startIdx;
+                const lastIdx = slotIndexByKey.get(`${last.date}|${last.demi_journee}`) ?? merged.endIdx;
+                const firstGeom = computeHalfDayGeometry(
+                  first.demi_journee,
+                  first.heure_debut,
+                  first.heure_fin,
+                );
+                const lastGeom = computeHalfDayGeometry(
+                  last.demi_journee,
+                  last.heure_debut,
+                  last.heure_fin,
+                );
+                const startMin = (firstIdx - merged.startIdx) * 720 + firstGeom.startOffsetMin;
+                const endMin = (lastIdx - merged.startIdx) * 720 + lastGeom.endOffsetMin;
+                const leftPercent = (startMin / totalSpanMin) * 100;
+                const widthPercent = Math.max(0, ((endMin - startMin) / totalSpanMin) * 100);
+                const effectivePx = (widthPercent / 100) * (K * 42);
+
+                const groupRange = computeGroupDateTimeRange(groupAssignments);
+                const groupSummary = computeCellEffectiveWorkSummary(groupAssignments);
+                const pauseTotal = groupAssignments.reduce(
+                  (acc, item) => acc + (item.duree_pause_minutes ?? 0),
+                  0,
+                );
+                const groupTooltip = groupAssignments.some((a) => a.est_heure_repos) &&
+                  groupSummary.totalEffectiveMinutes === 0
+                  ? `${first.type_horaire_code} — ${first.type_horaire_nom} (${formatShortDateDdMm(groupRange.dateDebut)} ${groupRange.heureDebut} → ${formatShortDateDdMm(groupRange.dateFin)} ${groupRange.heureFin}) · Repos · Travail effectif : 0h`
+                  : `${first.type_horaire_code} — ${first.type_horaire_nom} (${formatShortDateDdMm(groupRange.dateDebut)} ${groupRange.heureDebut} → ${formatShortDateDdMm(groupRange.dateFin)} ${groupRange.heureFin}) · Travail effectif : ${formatDurationHours(groupSummary.totalEffectiveMinutes)}${pauseTotal > 0 ? ` (pause ${formatDurationHours(pauseTotal)})` : ""}`;
+
+                const groupShowYellowDot = groupAssignments.some(
+                  (a) => a.is_manual && !a.plan_journalier_id,
+                );
+                const isGroupDimmed =
+                  highlightTypeHoraireId !== null &&
+                  first.type_horaire_id !== highlightTypeHoraireId;
+
+                // Collecter les autres créneaux ne faisant pas partie de ce groupe sur [startIdx..endIdx]
+                const otherAssignments: { assignment: PlanningCellAssignment; localIdx: number }[] = [];
+                for (let s = merged.startIdx; s <= merged.endIdx; s += 1) {
+                  const slotItem = visibleSlots[s];
+                  const slotList = cellMap?.get(slotItem.key) ?? [];
+                  for (const item of slotList) {
+                    if (item.custom_group_id !== merged.groupId) {
+                      otherAssignments.push({
+                        assignment: item,
+                        localIdx: s - merged.startIdx,
+                      });
+                    }
+                  }
+                }
+
+                const endSlot = visibleSlots[merged.endIdx];
+                const borderClass =
+                  endSlot.slot.value === "19-07"
+                    ? "border-r border-slate-200"
+                    : "border-r border-slate-100";
+                const firstDay = visibleSlots[merged.startIdx].day;
+                const cellTone = holidaysByIso.has(firstDay.iso)
+                  ? "bg-amber-50/40"
+                  : firstDay.isToday
+                    ? "bg-blue-50/30"
+                    : firstDay.isWeekend
+                      ? "bg-slate-50"
+                      : "bg-white";
+                const groupAriaLabel = `${fullName} - ${firstDay.displayDate} - ${first.demi_journee} - ${first.type_horaire_code} (${K} demi-journées)`;
+                const groupZClass =
+                  first.type_horaire_code.toUpperCase() === "HS" ? "z-[15]" : "z-10";
+
+                renderedCells.push(
+                  <td
+                    key={`${rowKey}|merged|${merged.groupId}|${merged.startIdx}`}
+                    colSpan={K}
+                    data-merged-span={K}
+                    title={groupTooltip}
+                    className={`group/cell relative border-b ${borderClass} ${cellTone} p-0.5 align-middle`}
+                  >
+                    <div className="relative h-[22px] w-full">
+                      {onCellClick && row.can_edit && (
+                        <button
+                          type="button"
+                          aria-label={`${fullName} - ${firstDay.displayDate} - ${first.demi_journee} - Ajouter sur zone libre`}
+                          onClick={() =>
+                            onCellClick(
+                              row,
+                              first.date,
+                              first.demi_journee,
+                              null,
+                              cellMap?.get(`${first.date}|${first.demi_journee}`) ?? [],
+                            )
+                          }
+                          className="absolute inset-0 z-0 rounded hover:bg-slate-200/50 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                        />
+                      )}
+
+                      {onCellClick ? (
+                        <button
+                          type="button"
+                          aria-label={groupAriaLabel}
+                          style={{
+                            left: `${leftPercent}%`,
+                            width: `${widthPercent}%`,
+                            minWidth: "4px",
+                          }}
+                          onClick={() =>
+                            onCellClick(
+                              row,
+                              first.date,
+                              first.demi_journee,
+                              first,
+                              groupAssignments,
+                              groupAssignments,
+                            )
+                          }
+                          className={`absolute inset-y-0 ${groupZClass} px-[0.5px] rounded focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-inset`}
+                        >
+                          <ShiftBadge
+                            assignment={first}
+                            dimmed={isGroupDimmed}
+                            widthPercent={widthPercent}
+                            effectivePx={effectivePx}
+                            overrideTooltip={groupTooltip}
+                            showYellowDot={groupShowYellowDot}
+                          />
+                        </button>
+                      ) : (
+                        <div
+                          aria-label={groupAriaLabel}
+                          style={{
+                            left: `${leftPercent}%`,
+                            width: `${widthPercent}%`,
+                            minWidth: "4px",
+                          }}
+                          className={`absolute inset-y-0 ${groupZClass} px-[0.5px]`}
+                        >
+                          <ShiftBadge
+                            assignment={first}
+                            dimmed={isGroupDimmed}
+                            widthPercent={widthPercent}
+                            effectivePx={effectivePx}
+                            overrideTooltip={groupTooltip}
+                            showYellowDot={groupShowYellowDot}
+                          />
+                        </div>
+                      )}
+
+                      {otherAssignments.map(({ assignment: other, localIdx }) => {
+                        const geom = computeHalfDayGeometry(
+                          other.demi_journee,
+                          other.heure_debut,
+                          other.heure_fin,
+                        );
+                        const oLeft = ((localIdx * 720 + geom.startOffsetMin) / totalSpanMin) * 100;
+                        const oWidth = (geom.durationMinutes / totalSpanMin) * 100;
+                        const oPx = (oWidth / 100) * (K * 42);
+                        const oDimmed =
+                          highlightTypeHoraireId !== null &&
+                          other.type_horaire_id !== highlightTypeHoraireId;
+                        const oZClass =
+                          other.type_horaire_code.toUpperCase() === "HS" ? "z-[15]" : "z-10";
+                        const oSlotDay = visibleSlots[merged.startIdx + localIdx].day;
+                        const oCellList = cellMap?.get(`${other.date}|${other.demi_journee}`) ?? [];
+                        const oAria = `${fullName} - ${oSlotDay.displayDate} - ${other.demi_journee} - ${other.type_horaire_code}`;
+
+                        if (onCellClick) {
+                          return (
+                            <button
+                              key={other.id}
+                              type="button"
+                              aria-label={oAria}
+                              style={{
+                                left: `${oLeft}%`,
+                                width: `${oWidth}%`,
+                                minWidth: "4px",
+                              }}
+                              onClick={() =>
+                                onCellClick(row, other.date, other.demi_journee, other, oCellList)
+                              }
+                              className={`absolute inset-y-0 ${oZClass} px-[0.5px] rounded focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-inset`}
+                            >
+                              <ShiftBadge
+                                assignment={other}
+                                dimmed={oDimmed}
+                                widthPercent={oWidth}
+                                effectivePx={oPx}
+                              />
+                            </button>
+                          );
+                        }
+
+                        return (
+                          <div
+                            key={other.id}
+                            aria-label={oAria}
+                            style={{
+                              left: `${oLeft}%`,
+                              width: `${oWidth}%`,
+                              minWidth: "4px",
+                            }}
+                            className={`absolute inset-y-0 ${oZClass} px-[0.5px]`}
+                          >
+                            <ShiftBadge
+                              assignment={other}
+                              dimmed={oDimmed}
+                              widthPercent={oWidth}
+                              effectivePx={oPx}
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </td>,
+                );
+
+                vsIdx = merged.endIdx + 1;
+                continue;
+              }
+
+              const { day, slot } = visibleSlots[vsIdx];
+              const isHoliday = holidaysByIso.has(day.iso);
+              const cellAssignments = cellMap?.get(`${day.iso}|${slot.value}`) ?? [];
+              const cellSummary =
+                cellAssignments.length > 0
+                  ? computeCellEffectiveWorkSummary(cellAssignments)
+                  : null;
+              const cellTooltip = cellSummary
+                ? formatEffectiveWorkTooltip(
+                    slot.value,
+                    cellSummary.totalEffectiveMinutes,
+                    cellSummary.overtimeMinutes,
+                  )
+                : undefined;
+
+              const cellTone = isHoliday
+                ? "bg-amber-50/40"
+                : day.isToday
+                  ? "bg-blue-50/30"
+                  : day.isWeekend
+                    ? "bg-slate-50"
+                    : "bg-white";
+              const borderClass =
+                slot.value === "19-07"
+                  ? "border-r border-slate-200"
+                  : "border-r border-slate-100";
+
+              renderedCells.push(
+                <td
+                  key={`${rowKey}|${day.iso}|${slot.value}`}
+                  title={cellTooltip}
+                  className={`group/cell relative w-[44px] min-w-[44px] border-b ${borderClass} ${cellTone} p-0.5 align-middle`}
+                >
+                  {cellAssignments.length === 0 ? (
+                    onCellClick ? (
+                      <button
+                        type="button"
+                        aria-label={`${fullName} - ${day.displayDate} - ${slot.value} - Vide`}
+                        onClick={() => onCellClick(row, day.iso, slot.value, null, [])}
+                        className="flex min-h-[22px] w-full items-center justify-center rounded hover:bg-slate-200/60 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-inset transition-colors"
+                      >
+                        <span className="sr-only">Vide</span>
+                      </button>
+                    ) : (
+                      <div
+                        aria-label={`${fullName} - ${day.displayDate} - ${slot.value} - Vide`}
+                        className="flex min-h-[22px] w-full items-center justify-center"
+                      />
+                    )
+                  ) : (
+                    <div className="relative h-[22px] w-full">
+                      {onCellClick && row.can_edit && (
+                        <button
+                          type="button"
+                          aria-label={`${fullName} - ${day.displayDate} - ${slot.value} - Ajouter sur zone libre`}
+                          onClick={() =>
+                            onCellClick(row, day.iso, slot.value, null, cellAssignments)
+                          }
+                          className="absolute inset-0 z-0 rounded hover:bg-slate-200/50 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                        />
+                      )}
+
+                      {cellAssignments.map((assignment) => {
+                        const { leftPercent, widthPercent } = computeHalfDayGeometry(
+                          slot.value,
+                          assignment.heure_debut,
+                          assignment.heure_fin,
+                        );
+                        const isDimmed =
+                          highlightTypeHoraireId !== null &&
+                          assignment.type_horaire_id !== highlightTypeHoraireId;
+                        const ariaLabel = `${fullName} - ${day.displayDate} - ${slot.value} - ${assignment.type_horaire_code}`;
+                        const zClass =
+                          assignment.type_horaire_code.toUpperCase() === "HS"
+                            ? "z-[15]"
+                            : "z-10";
+                        const showCellTotals = cellAssignments.length > 1 && cellSummary !== null;
+
+                        if (onCellClick) {
+                          return (
+                            <button
+                              key={assignment.id}
+                              type="button"
+                              aria-label={ariaLabel}
+                              style={{
+                                left: `${leftPercent}%`,
+                                width: `${widthPercent}%`,
+                                minWidth: "4px",
+                              }}
+                              onClick={() =>
+                                onCellClick(
+                                  row,
+                                  day.iso,
+                                  slot.value,
+                                  assignment,
+                                  cellAssignments,
+                                )
+                              }
+                              className={`absolute inset-y-0 ${zClass} px-[0.5px] rounded focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-inset`}
+                            >
+                              <ShiftBadge
+                                assignment={assignment}
+                                dimmed={isDimmed}
+                                widthPercent={widthPercent}
+                                cellEffectiveMinutes={
+                                  showCellTotals ? cellSummary.totalEffectiveMinutes : undefined
+                                }
+                                cellOvertimeMinutes={
+                                  showCellTotals ? cellSummary.overtimeMinutes : undefined
+                                }
+                              />
+                            </button>
+                          );
+                        }
+
+                        return (
+                          <div
+                            key={assignment.id}
+                            aria-label={ariaLabel}
+                            style={{
+                              left: `${leftPercent}%`,
+                              width: `${widthPercent}%`,
+                              minWidth: "4px",
+                            }}
+                            className={`absolute inset-y-0 ${zClass} px-[0.5px]`}
+                          >
+                            <ShiftBadge
+                              assignment={assignment}
+                              dimmed={isDimmed}
+                              widthPercent={widthPercent}
+                              cellEffectiveMinutes={
+                                showCellTotals ? cellSummary.totalEffectiveMinutes : undefined
+                              }
+                              cellOvertimeMinutes={
+                                showCellTotals ? cellSummary.overtimeMinutes : undefined
+                              }
+                            />
+                          </div>
+                        );
+                      })}
+
+                      {onCellClick && row.can_edit && (
+                        <button
+                          type="button"
+                          aria-label={`Ajouter un créneau pour ${fullName} - ${day.displayDate} - ${slot.value}`}
+                          title="Ajouter un créneau"
+                          onClick={() =>
+                            onCellClick(row, day.iso, slot.value, null, cellAssignments)
+                          }
+                          className="absolute right-0 top-1/2 -translate-y-1/2 z-20 inline-flex h-[16px] w-[14px] items-center justify-center rounded border border-dashed border-slate-400 bg-white/95 text-[10px] font-bold leading-none text-slate-600 opacity-0 group-hover/cell:opacity-100 focus:opacity-100 hover:border-blue-500 hover:bg-blue-50 hover:text-blue-700 transition-opacity focus:outline-none focus:ring-1 focus:ring-blue-500"
+                        >
+                          +
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </td>,
+              );
+
+              vsIdx += 1;
+            }
 
             return (
               <tr key={rowKey} className="group hover:bg-slate-50/60">
@@ -348,145 +875,19 @@ export default function CalendarGrid({
                   className="sticky left-[227px] z-20 w-[135px] min-w-[135px] max-w-[135px] border-b border-r-2 border-slate-300 bg-white px-2 py-0.5"
                 >
                   <div className="flex items-center justify-between gap-1 min-w-0">
-                    <span className="min-w-0 truncate text-[11px] font-medium text-slate-900">
-                      {fullName}
-                    </span>
+                    {row.is_vacant_placeholder ? (
+                      <span className="inline-flex items-center rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium italic text-amber-800 ring-1 ring-inset ring-amber-600/20 truncate">
+                        Poste Vacant
+                      </span>
+                    ) : (
+                      <span className="min-w-0 truncate text-[11px] font-medium text-slate-900">
+                        {fullName}
+                      </span>
+                    )}
                   </div>
                 </td>
 
-                {days.map((day) => {
-                  const isHoliday = holidaysByIso.has(day.iso);
-
-                  return DEMI_JOURNEES.map((slot, slotIdx) => {
-                    const cellAssignments = cellMap?.get(`${day.iso}|${slot.value}`) ?? [];
-
-                    const cellTone = isHoliday
-                      ? "bg-amber-50/40"
-                      : day.isToday
-                        ? "bg-blue-50/30"
-                        : day.isWeekend
-                          ? "bg-slate-50"
-                          : "bg-white";
-                    const borderClass =
-                      slotIdx === 1
-                        ? "border-r border-slate-200"
-                        : "border-r border-slate-100";
-
-                    return (
-                      <td
-                        key={`${rowKey}|${day.iso}|${slot.value}`}
-                        className={`group/cell relative w-[44px] min-w-[44px] border-b ${borderClass} ${cellTone} p-0.5 align-middle`}
-                      >
-                        {cellAssignments.length === 0 ? (
-                          onCellClick ? (
-                            <button
-                              type="button"
-                              aria-label={`${fullName} - ${day.displayDate} - ${slot.value} - Vide`}
-                              onClick={() => onCellClick(row, day.iso, slot.value, null, [])}
-                              className="flex min-h-[22px] w-full items-center justify-center rounded hover:bg-slate-200/60 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-inset transition-colors"
-                            >
-                              <span className="sr-only">Vide</span>
-                            </button>
-                          ) : (
-                            <div
-                              aria-label={`${fullName} - ${day.displayDate} - ${slot.value} - Vide`}
-                              className="flex min-h-[22px] w-full items-center justify-center"
-                            />
-                          )
-                        ) : (
-                          <div className="relative h-[22px] w-full">
-                            {onCellClick && row.can_edit && (
-                              <button
-                                type="button"
-                                aria-label={`${fullName} - ${day.displayDate} - ${slot.value} - Ajouter sur zone libre`}
-                                onClick={() =>
-                                  onCellClick(row, day.iso, slot.value, null, cellAssignments)
-                                }
-                                className="absolute inset-0 z-0 rounded hover:bg-slate-200/50 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                              />
-                            )}
-
-                            {cellAssignments.map((assignment) => {
-                              const { leftPercent, widthPercent } = computeHalfDayGeometry(
-                                slot.value,
-                                assignment.heure_debut,
-                                assignment.heure_fin,
-                              );
-                              const isDimmed =
-                                highlightTypeHoraireId !== null &&
-                                assignment.type_horaire_id !== highlightTypeHoraireId;
-                              const ariaLabel = `${fullName} - ${day.displayDate} - ${slot.value} - ${assignment.type_horaire_code}`;
-
-                              if (onCellClick) {
-                                return (
-                                  <button
-                                    key={assignment.id}
-                                    type="button"
-                                    aria-label={ariaLabel}
-                                    style={{
-                                      left: `${leftPercent}%`,
-                                      width: `${widthPercent}%`,
-                                      minWidth: "4px",
-                                    }}
-                                    onClick={() =>
-                                      onCellClick(
-                                        row,
-                                        day.iso,
-                                        slot.value,
-                                        assignment,
-                                        cellAssignments,
-                                      )
-                                    }
-                                    className="absolute inset-y-0 z-10 px-[0.5px] rounded focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-inset"
-                                  >
-                                    <ShiftBadge
-                                      assignment={assignment}
-                                      dimmed={isDimmed}
-                                      widthPercent={widthPercent}
-                                    />
-                                  </button>
-                                );
-                              }
-
-                              return (
-                                <div
-                                  key={assignment.id}
-                                  aria-label={ariaLabel}
-                                  style={{
-                                    left: `${leftPercent}%`,
-                                    width: `${widthPercent}%`,
-                                    minWidth: "4px",
-                                  }}
-                                  className="absolute inset-y-0 z-10 px-[0.5px]"
-                                >
-                                  <ShiftBadge
-                                    assignment={assignment}
-                                    dimmed={isDimmed}
-                                    widthPercent={widthPercent}
-                                  />
-                                </div>
-                              );
-                            })}
-
-                            {onCellClick && row.can_edit && (
-                              <button
-                                type="button"
-                                aria-label={`Ajouter un créneau pour ${fullName} - ${day.displayDate} - ${slot.value}`}
-                                title="Ajouter un créneau"
-                                onClick={() =>
-                                  onCellClick(row, day.iso, slot.value, null, cellAssignments)
-                                }
-                                className="absolute right-0 top-1/2 -translate-y-1/2 z-20 inline-flex h-[16px] w-[14px] items-center justify-center rounded border border-dashed border-slate-400 bg-white/95 text-[10px] font-bold leading-none text-slate-600 opacity-0 group-hover/cell:opacity-100 focus:opacity-100 hover:border-blue-500 hover:bg-blue-50 hover:text-blue-700 transition-opacity focus:outline-none focus:ring-1 focus:ring-blue-500"
-                              >
-                                +
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </td>
-                    );
-                  });
-                })}
+                {renderedCells}
               </tr>
             );
           })}

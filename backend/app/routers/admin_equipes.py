@@ -668,42 +668,39 @@ async def detach_equipe_links(
             moved_aff_plan += 1
 
         source_affs = (
-            (
-                await db.execute(
-                    select(AffectationAgentPoste).where(
-                        AffectationAgentPoste.equipe_id == team_id
-                    )
-                )
+            await db.execute(
+                select(AffectationAgentPoste, User.is_vacant_placeholder)
+                .join(User, AffectationAgentPoste.user_id == User.id)
+                .where(AffectationAgentPoste.equipe_id == team_id)
             )
-            .scalars()
-            .all()
-        )
+        ).all()
         moved_aff = 0
-        for aff in source_affs:
+        for aff, is_vacant in source_affs:
             aff_end = aff.date_fin or date.max
-            overlap = (
-                await db.execute(
-                    select(AffectationAgentPoste.id)
-                    .where(
-                        AffectationAgentPoste.equipe_id == target_team.id,
-                        AffectationAgentPoste.user_id == aff.user_id,
-                        AffectationAgentPoste.date_debut <= aff_end,
-                        or_(
-                            AffectationAgentPoste.date_fin.is_(None),
-                            AffectationAgentPoste.date_fin >= aff.date_debut,
-                        ),
+            if not is_vacant:
+                overlap = (
+                    await db.execute(
+                        select(AffectationAgentPoste.id)
+                        .where(
+                            AffectationAgentPoste.equipe_id == target_team.id,
+                            AffectationAgentPoste.user_id == aff.user_id,
+                            AffectationAgentPoste.date_debut <= aff_end,
+                            or_(
+                                AffectationAgentPoste.date_fin.is_(None),
+                                AffectationAgentPoste.date_fin >= aff.date_debut,
+                            ),
+                        )
+                        .limit(1)
                     )
-                    .limit(1)
-                )
-            ).scalar_one_or_none()
-            if overlap is not None:
-                await db.rollback()
-                raise AppError(
-                    409,
-                    "Chevauchement d'affectation détecté dans l'équipe cible",
-                    "CONFLICT_OVERLAP",
-                    field="target_equipe_id",
-                )
+                ).scalar_one_or_none()
+                if overlap is not None:
+                    await db.rollback()
+                    raise AppError(
+                        409,
+                        "Chevauchement d'affectation détecté dans l'équipe cible",
+                        "CONFLICT_OVERLAP",
+                        field="target_equipe_id",
+                    )
             poste_overlap = (
                 await db.execute(
                     select(AffectationAgentPoste.id)
@@ -851,6 +848,7 @@ async def get_equipe_composition(
                     date_debut=aff.date_debut,
                     date_fin=aff.date_fin,
                     active=is_active_today,
+                    is_vacant_placeholder=user.is_vacant_placeholder,
                 )
             )
         else:
@@ -865,6 +863,7 @@ async def get_equipe_composition(
                     date_debut=aff.date_debut,
                     date_fin=aff.date_fin,
                     active=False,
+                    is_vacant_placeholder=user.is_vacant_placeholder,
                 )
             )
 
@@ -1223,25 +1222,26 @@ async def assign_agent_to_equipe_poste(
         raise AppError(404, "Agent introuvable", "NOT_FOUND", field="user_id")
 
     new_end = payload.date_fin or date.max
-    overlap = (
-        await db.execute(
-            select(AffectationAgentPoste.id).where(
-                AffectationAgentPoste.user_id == payload.user_id,
-                AffectationAgentPoste.date_debut <= new_end,
-                or_(
-                    AffectationAgentPoste.date_fin.is_(None),
-                    AffectationAgentPoste.date_fin >= payload.date_debut,
-                ),
+    if not user.is_vacant_placeholder:
+        overlap = (
+            await db.execute(
+                select(AffectationAgentPoste.id).where(
+                    AffectationAgentPoste.user_id == payload.user_id,
+                    AffectationAgentPoste.date_debut <= new_end,
+                    or_(
+                        AffectationAgentPoste.date_fin.is_(None),
+                        AffectationAgentPoste.date_fin >= payload.date_debut,
+                    ),
+                )
             )
-        )
-    ).scalar_one_or_none()
-    if overlap is not None:
-        raise AppError(
-            409,
-            "Cet agent est déjà affecté à un poste sur cette période",
-            "CONFLICT_OVERLAP",
-            field="date_debut",
-        )
+        ).scalar_one_or_none()
+        if overlap is not None:
+            raise AppError(
+                409,
+                "Cet agent est déjà affecté à un poste sur cette période",
+                "CONFLICT_OVERLAP",
+                field="date_debut",
+            )
 
     poste_occ = (
         await db.execute(
@@ -1273,6 +1273,7 @@ async def assign_agent_to_equipe_poste(
         equipe_id=team_id,
         date_debut=payload.date_debut,
         date_fin=payload.date_fin,
+        allow_multi_poste=user.is_vacant_placeholder,
     )
     db.add(aff)
 
@@ -1280,7 +1281,7 @@ async def assign_agent_to_equipe_poste(
     is_active_today = payload.date_debut <= today and (
         payload.date_fin is None or payload.date_fin >= today
     )
-    if is_active_today:
+    if is_active_today and not user.is_vacant_placeholder:
         dept = await _get_departement_or_404(db, team.departement_id)
         user.equipe_id = team.id
         user.departement_id = team.departement_id
@@ -1307,6 +1308,7 @@ async def assign_agent_to_equipe_poste(
         date_debut=aff.date_debut,
         date_fin=aff.date_fin,
         active=is_active_today,
+        is_vacant_placeholder=user.is_vacant_placeholder,
     )
 
 
@@ -1347,27 +1349,32 @@ async def update_equipe_affectation(
             field="date_fin",
         )
 
+    user = (
+        await db.execute(select(User).where(User.id == aff.user_id))
+    ).scalar_one()
+
     new_end = new_fin or date.max
-    overlap = (
-        await db.execute(
-            select(AffectationAgentPoste.id).where(
-                AffectationAgentPoste.user_id == aff.user_id,
-                AffectationAgentPoste.id != affectation_id,
-                AffectationAgentPoste.date_debut <= new_end,
-                or_(
-                    AffectationAgentPoste.date_fin.is_(None),
-                    AffectationAgentPoste.date_fin >= new_debut,
-                ),
+    if not user.is_vacant_placeholder:
+        overlap = (
+            await db.execute(
+                select(AffectationAgentPoste.id).where(
+                    AffectationAgentPoste.user_id == aff.user_id,
+                    AffectationAgentPoste.id != affectation_id,
+                    AffectationAgentPoste.date_debut <= new_end,
+                    or_(
+                        AffectationAgentPoste.date_fin.is_(None),
+                        AffectationAgentPoste.date_fin >= new_debut,
+                    ),
+                )
             )
-        )
-    ).scalar_one_or_none()
-    if overlap is not None:
-        raise AppError(
-            409,
-            "Cet agent est déjà affecté à un poste sur cette période",
-            "CONFLICT_OVERLAP",
-            field="date_debut",
-        )
+        ).scalar_one_or_none()
+        if overlap is not None:
+            raise AppError(
+                409,
+                "Cet agent est déjà affecté à un poste sur cette période",
+                "CONFLICT_OVERLAP",
+                field="date_debut",
+            )
 
     poste_occ = (
         await db.execute(
@@ -1396,16 +1403,13 @@ async def update_equipe_affectation(
 
     aff.date_debut = new_debut
     aff.date_fin = new_fin
-
-    user = (
-        await db.execute(select(User).where(User.id == aff.user_id))
-    ).scalar_one()
+    aff.allow_multi_poste = user.is_vacant_placeholder
 
     today = date.today()
     is_active_today = new_debut <= today and (
         new_fin is None or new_fin >= today
     )
-    if is_active_today:
+    if is_active_today and not user.is_vacant_placeholder:
         dept = await _get_departement_or_404(db, team.departement_id)
         user.equipe_id = team.id
         user.departement_id = team.departement_id
@@ -1432,6 +1436,7 @@ async def update_equipe_affectation(
         date_debut=aff.date_debut,
         date_fin=aff.date_fin,
         active=is_active_today,
+        is_vacant_placeholder=user.is_vacant_placeholder,
     )
 
 

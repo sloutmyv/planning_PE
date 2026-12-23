@@ -147,6 +147,7 @@ class AgentOut(BaseModel):
     equipe_nom: str | None = None
     is_local_account: bool
     is_active: bool
+    is_vacant_placeholder: bool = False
     created_at: datetime
     updated_at: datetime
 

@@ -19,7 +19,10 @@ from app.models.shift_type import ShiftType
 from app.models.team import Team
 from app.models.user import User, UserRole
 from app.services.planning_rules import compute_deviations_for_users
-from app.services.time_utils import compute_assignment_work_and_pause_minutes
+from app.services.time_utils import (
+    compute_assignment_work_and_pause_minutes,
+    compute_plan_journalier_durations,
+)
 
 _MISSING_POSTE_ORDER = 999999
 
@@ -107,6 +110,7 @@ async def get_planning_meta(db: AsyncSession, current_user: User) -> dict[str, A
             "nom": st.nom,
             "couleur": st.couleur,
             "utilisable_dans_roulement": st.utilisable_dans_roulement,
+            "est_heure_repos": st.est_heure_repos,
         }
         for st in shift_types_rows
     ]
@@ -119,6 +123,7 @@ async def get_planning_meta(db: AsyncSession, current_user: User) -> dict[str, A
             "equipes": [],
             "postes": [],
             "shift_types": shift_types,
+            "plans_journalier": [],
             "agents": [],
             "default_service_id": None,
             "default_departement_id": None,
@@ -188,6 +193,7 @@ async def get_planning_meta(db: AsyncSession, current_user: User) -> dict[str, A
     today = date.today()
     agents_stmt = select(User).where(
         User.is_active.is_(True),
+        User.is_vacant_placeholder.is_(False),
         or_(User.date_depart.is_(None), User.date_depart >= today),
     )
     if not is_admin:
@@ -207,9 +213,43 @@ async def get_planning_meta(db: AsyncSession, current_user: User) -> dict[str, A
             "departement_id": u.departement_id,
             "equipe_id": u.equipe_id,
             "can_edit": _can_user_edit_agent(current_user, u, teams_by_id),
+            "is_vacant_placeholder": u.is_vacant_placeholder,
         }
         for u in agents_rows
     ]
+
+    pj_stmt = (
+        select(PlanRoulementJournalier, ShiftType)
+        .join(ShiftType, PlanRoulementJournalier.type_horaire_id == ShiftType.id)
+        .order_by(PlanRoulementJournalier.nom.asc(), PlanRoulementJournalier.id.asc())
+    )
+    if not is_admin:
+        pj_stmt = pj_stmt.where(
+            PlanRoulementJournalier.service_id == current_user.service_id
+        )
+    pj_rows = (await db.execute(pj_stmt)).all()
+    plans_journalier = []
+    for pj, st in pj_rows:
+        work_min, pause_min = compute_plan_journalier_durations(
+            pj.heure_debut, pj.heure_fin, pj.pause_debut, pj.pause_fin
+        )
+        plans_journalier.append(
+            {
+                "id": pj.id,
+                "nom": pj.nom,
+                "service_id": pj.service_id,
+                "type_horaire_id": pj.type_horaire_id,
+                "type_horaire_code": st.code,
+                "type_horaire_nom": st.nom,
+                "type_horaire_couleur": st.couleur,
+                "heure_debut": pj.heure_debut,
+                "heure_fin": pj.heure_fin,
+                "pause_debut": pj.pause_debut,
+                "pause_fin": pj.pause_fin,
+                "duree_travail_minutes": work_min,
+                "duree_pause_minutes": pause_min,
+            }
+        )
 
     service_ids = {s["id"] for s in services}
     if current_user.service_id is not None and current_user.service_id in service_ids:
@@ -233,6 +273,7 @@ async def get_planning_meta(db: AsyncSession, current_user: User) -> dict[str, A
         "equipes": equipes,
         "postes": postes,
         "shift_types": shift_types,
+        "plans_journalier": plans_journalier,
         "agents": agents,
         "default_service_id": default_service_id,
         "default_departement_id": default_departement_id,
@@ -442,12 +483,12 @@ async def get_planning_grid(
         )
     ).all()
 
-    rows_by_key: dict[tuple[int, int], dict[str, Any]] = {}
+    rows_by_key: dict[tuple[int, int | None, int], dict[str, Any]] = {}
     teams_with_activity: set[int] = set()
 
     for aff, user, poste in aff_rows:
         teams_with_activity.add(aff.equipe_id)
-        key = (aff.equipe_id, user.id)
+        key = (aff.equipe_id, poste.id if user.is_vacant_placeholder else None, user.id)
         if key not in rows_by_key:
             rows_by_key[key] = {
                 "user": user,
@@ -456,17 +497,25 @@ async def get_planning_grid(
                 "assignments": [],
             }
 
-    assign_poste_fallback: dict[tuple[int, int], tuple[int, str]] = {}
+    assign_poste_fallback: dict[tuple[int, int | None, int], tuple[int, str]] = {}
     for assign, st, user, poste, plan_j in assign_rows:
         if assign.equipe_id is None:
             continue
         teams_with_activity.add(assign.equipe_id)
-        key = (assign.equipe_id, user.id)
+        key = (
+            assign.equipe_id,
+            assign.poste_id if user.is_vacant_placeholder else None,
+            user.id,
+        )
         if key not in rows_by_key:
             rows_by_key[key] = {
                 "user": user,
-                "poste_id": None,
-                "poste_nom": None,
+                "poste_id": poste.id
+                if (user.is_vacant_placeholder and poste is not None)
+                else None,
+                "poste_nom": poste.nom
+                if (user.is_vacant_placeholder and poste is not None)
+                else None,
                 "assignments": [],
             }
         if rows_by_key[key]["poste_id"] is None and poste is not None:
@@ -477,6 +526,7 @@ async def get_planning_grid(
             assign.heure_debut,
             assign.heure_fin,
             plan_j,
+            est_heure_repos=st.est_heure_repos,
         )
         rows_by_key[key]["assignments"].append(
             {
@@ -487,6 +537,9 @@ async def get_planning_grid(
                 "type_horaire_code": st.code,
                 "type_horaire_nom": st.nom,
                 "type_horaire_couleur": st.couleur,
+                "est_heure_repos": st.est_heure_repos,
+                "plan_journalier_id": assign.plan_journalier_id,
+                "custom_group_id": assign.custom_group_id,
                 "heure_debut": assign.heure_debut,
                 "heure_fin": assign.heure_fin,
                 "duree_travail_minutes": work_min,
@@ -511,6 +564,7 @@ async def get_planning_grid(
                 select(User).where(
                     User.equipe_id.in_(fallback_team_ids),
                     User.is_active.is_(True),
+                    User.is_vacant_placeholder.is_(False),
                     or_(User.date_depart.is_(None), User.date_depart >= period_start),
                 )
             )
@@ -518,7 +572,7 @@ async def get_planning_grid(
         for user in fallback_users:
             if user.equipe_id is None:
                 continue
-            key = (user.equipe_id, user.id)
+            key = (user.equipe_id, None, user.id)
             if key not in rows_by_key:
                 rows_by_key[key] = {
                     "user": user,
@@ -528,7 +582,7 @@ async def get_planning_grid(
                 }
 
     sortable_rows: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
-    for (eq_id, _uid), entry in rows_by_key.items():
+    for (eq_id, _poste_key, _uid), entry in rows_by_key.items():
         row_poste_id: int | None = entry["poste_id"]
         if poste_id is not None and row_poste_id != poste_id:
             continue
@@ -565,6 +619,7 @@ async def get_planning_grid(
             "poste_nom": row_poste_nom,
             "poste_ordre": poste_ordre,
             "can_edit": can_user_edit_team(current_user, team, dept.service_id),
+            "is_vacant_placeholder": user.is_vacant_placeholder,
             "n_chambre": getattr(user, "n_chambre", None),
             "arret_navette": getattr(user, "arret_navette", None),
             "assignments": assignments,

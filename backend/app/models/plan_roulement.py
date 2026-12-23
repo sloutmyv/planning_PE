@@ -21,7 +21,6 @@ if TYPE_CHECKING:
 class PlanRoulement(TimestampMixin, Base):
     __tablename__ = "plans_roulement"
     __table_args__ = (
-        CheckConstraint("temps_pause >= 0", name="temps_pause_non_negative"),
         CheckConstraint(
             "duree_semaines >= 1 AND duree_semaines <= 52",
             name="duree_semaines_range",
@@ -32,7 +31,6 @@ class PlanRoulement(TimestampMixin, Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     nom: Mapped[str] = mapped_column(String(100), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
-    temps_pause: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     duree_semaines: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     sequence: Mapped[list[dict[str, Any]]] = mapped_column(
         JSON, nullable=False, default=list

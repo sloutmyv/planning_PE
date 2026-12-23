@@ -15,3 +15,6 @@ class ShiftType(TimestampMixin, Base):
     utilisable_dans_roulement: Mapped[bool] = mapped_column(
         Boolean, default=False, nullable=False
     )
+    est_heure_repos: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )

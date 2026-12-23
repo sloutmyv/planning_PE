@@ -1897,11 +1897,19 @@ export default function EquipesPage() {
                                     className="h-8 w-full rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
                                   >
                                     <option value="">Choisir un agent...</option>
-                                    {allAgents.map((agent) => (
-                                      <option key={agent.id} value={agent.id}>
-                                        {agent.matricule} — {agent.prenom} {agent.nom}
-                                      </option>
-                                    ))}
+                                    {[...allAgents]
+                                      .sort(
+                                        (a, b) =>
+                                          Number(Boolean(b.is_vacant_placeholder)) -
+                                          Number(Boolean(a.is_vacant_placeholder)),
+                                      )
+                                      .map((agent) => (
+                                        <option key={agent.id} value={agent.id}>
+                                          {agent.is_vacant_placeholder
+                                            ? "Poste Vacant (spécial — multi-postes)"
+                                            : `${agent.matricule} — ${agent.prenom} ${agent.nom}`}
+                                        </option>
+                                      ))}
                                   </select>
                                 </div>
 

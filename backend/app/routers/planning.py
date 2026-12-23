@@ -189,6 +189,7 @@ async def list_assignments(
             ShiftType.code,
             ShiftType.nom,
             ShiftType.couleur,
+            ShiftType.est_heure_repos,
             PlanRoulementJournalier,
         )
         .join(User, Assignment.user_id == User.id)
@@ -228,6 +229,7 @@ async def list_assignments(
         st_code,
         st_nom,
         st_couleur,
+        st_est_heure_repos,
         plan_j,
     ) in rows:
         work_min, pause_min = compute_assignment_work_and_pause_minutes(
@@ -236,6 +238,7 @@ async def list_assignments(
             assign.heure_debut,
             assign.heure_fin,
             plan_j,
+            est_heure_repos=st_est_heure_repos,
         )
         items.append(
             AssignmentOut(
@@ -254,7 +257,9 @@ async def list_assignments(
                 type_horaire_code=st_code,
                 type_horaire_nom=st_nom,
                 type_horaire_couleur=st_couleur,
+                est_heure_repos=st_est_heure_repos,
                 plan_journalier_id=assign.plan_journalier_id,
+                custom_group_id=assign.custom_group_id,
                 heure_debut=assign.heure_debut,
                 heure_fin=assign.heure_fin,
                 duree_travail_minutes=work_min,

@@ -28,6 +28,7 @@ interface TypeHoraireFormState {
   nom: string;
   couleur: string | null;
   utilisable_dans_roulement: boolean;
+  est_heure_repos: boolean;
 }
 
 const INITIAL_FORM_STATE: TypeHoraireFormState = {
@@ -35,6 +36,7 @@ const INITIAL_FORM_STATE: TypeHoraireFormState = {
   nom: "",
   couleur: DEFAULT_COLOR,
   utilisable_dans_roulement: true,
+  est_heure_repos: false,
 };
 
 function getErrorMessage(err: unknown, fallback: string): string {
@@ -118,6 +120,7 @@ export default function TypesHorairePage() {
       nom: shiftType.nom,
       couleur: shiftType.couleur,
       utilisable_dans_roulement: shiftType.utilisable_dans_roulement,
+      est_heure_repos: Boolean(shiftType.est_heure_repos),
     });
     setFormError(null);
     setIsModalOpen(true);
@@ -155,6 +158,7 @@ export default function TypesHorairePage() {
       nom: trimmedNom,
       couleur: trimmedColor.toUpperCase(),
       utilisable_dans_roulement: form.utilisable_dans_roulement,
+      est_heure_repos: form.est_heure_repos,
     };
 
     setIsSubmitting(true);
@@ -308,6 +312,12 @@ export default function TypesHorairePage() {
                 </th>
                 <th
                   scope="col"
+                  className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
+                >
+                  Heures de repos
+                </th>
+                <th
+                  scope="col"
                   className="px-4 py-3 text-right font-semibold text-slate-700 whitespace-nowrap"
                 >
                   Actions
@@ -317,7 +327,7 @@ export default function TypesHorairePage() {
             <tbody className="divide-y divide-slate-200 bg-white">
               {loading ? (
                 <tr>
-                  <td colSpan={5} className="px-4 py-10 text-center text-slate-500">
+                  <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
                     <span className="inline-flex items-center gap-2">
                       <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                       <span>Chargement des types horaire...</span>
@@ -326,7 +336,7 @@ export default function TypesHorairePage() {
                 </tr>
               ) : typesHoraire.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-4 py-10 text-center text-slate-500">
+                  <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
                     Aucun type horaire trouvé.
                   </td>
                 </tr>
@@ -350,6 +360,17 @@ export default function TypesHorairePage() {
                     <td className="px-4 py-3 whitespace-nowrap">
                       {shiftType.utilisable_dans_roulement ? (
                         <span className="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
+                          Oui
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600 ring-1 ring-inset ring-slate-500/10">
+                          Non
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 whitespace-nowrap">
+                      {shiftType.est_heure_repos ? (
+                        <span className="inline-flex items-center rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-800 ring-1 ring-inset ring-amber-600/20">
                           Oui
                         </span>
                       ) : (
@@ -437,20 +458,42 @@ export default function TypesHorairePage() {
             onChange={(value) => setForm((prev) => ({ ...prev, couleur: value }))}
           />
 
-          <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={form.utilisable_dans_roulement}
-              onChange={(event) =>
-                setForm((prev) => ({
-                  ...prev,
-                  utilisable_dans_roulement: event.target.checked,
-                }))
-              }
-              className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
-            />
-            <span>Utilisable dans roulement</span>
-          </label>
+          <div className="space-y-2.5">
+            <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={form.utilisable_dans_roulement}
+                onChange={(event) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    utilisable_dans_roulement: event.target.checked,
+                  }))
+                }
+                className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+              />
+              <span>Utilisable dans roulement</span>
+            </label>
+
+            <div className="space-y-1">
+              <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={form.est_heure_repos}
+                  onChange={(event) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      est_heure_repos: event.target.checked,
+                    }))
+                  }
+                  className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                />
+                <span>Heures de repos</span>
+              </label>
+              <p className="pl-6 text-xs text-slate-500">
+                Non comptabilisé dans les heures travaillées (calcul des heures supplémentaires)
+              </p>
+            </div>
+          </div>
 
           <div className="flex items-center justify-end gap-2 pt-2">
             <button

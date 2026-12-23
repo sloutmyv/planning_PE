@@ -143,7 +143,6 @@ async def test_plans_roulement_crud_cycles_and_52_weeks(
         json={
             "nom": " Semaine standard ",
             "description": "",
-            "temps_pause": 45,
             "duree_semaines": 1,
             "service_id": s1["id"],
             "sequence": [
@@ -166,7 +165,7 @@ async def test_plans_roulement_crud_cycles_and_52_weeks(
     assert p1["nom"] == "Semaine standard"
     assert p1["description"] is None
     assert "type" not in p1
-    assert p1["temps_pause"] == 45
+    assert "temps_pause" not in p1
     assert p1["duree_semaines"] == 1
     assert p1["service_nom"] == "Doniambo"
     assert len(p1["sequence"]) == 1
@@ -183,7 +182,6 @@ async def test_plans_roulement_crud_cycles_and_52_weeks(
         json={
             "nom": "Quart 4x8",
             "description": "Roulement continu 4 semaines",
-            "temps_pause": 30,
             "duree_semaines": 4,
             "service_id": s1["id"],
             "sequence": [
@@ -214,7 +212,6 @@ async def test_plans_roulement_crud_cycles_and_52_weeks(
         headers=admin_auth_headers,
         json={
             "nom": "Annuel 52",
-            "temps_pause": 0,
             "duree_semaines": 52,
             "service_id": s1["id"],
             "sequence": [
@@ -247,11 +244,11 @@ async def test_plans_roulement_crud_cycles_and_52_weeks(
     upd = await api_client.put(
         f"/api/v1/admin/plans-roulement/{p1['id']}",
         headers=admin_auth_headers,
-        json={"nom": "Semaine standard v2", "temps_pause": 60},
+        json={"nom": "Semaine standard v2"},
     )
     assert upd.status_code == 200
     assert upd.json()["nom"] == "Semaine standard v2"
-    assert upd.json()["temps_pause"] == 60
+    assert "temps_pause" not in upd.json()
 
     null_upd = await api_client.put(
         f"/api/v1/admin/plans-roulement/{p1['id']}",
@@ -340,11 +337,10 @@ async def test_plans_roulement_validation_errors(
     pj_s1_cp = refs["pj_s1_cp"]
     pj_s2_jour = refs["pj_s2_jour"]
 
-    # duree_semaines = 0 ou 53 -> 422 ; temps_pause = -1 -> 422
+    # duree_semaines = 0 ou 53 -> 422
     for invalid_payload in (
         {"nom": "Bad 0", "duree_semaines": 0, "service_id": s1["id"]},
         {"nom": "Bad 53", "duree_semaines": 53, "service_id": s1["id"]},
-        {"nom": "Bad pause", "temps_pause": -1, "service_id": s1["id"]},
     ):
         resp = await api_client.post(
             "/api/v1/admin/plans-roulement",

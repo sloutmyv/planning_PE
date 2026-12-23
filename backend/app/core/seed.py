@@ -6,36 +6,39 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.jour_ferie import JourFerie, TypeJourFerie
 from app.models.shift_type import ShiftType
+from app.models.user import TypeAgent, User, UserRole, UserStatut
 
-DEFAULT_SHIFT_TYPES: list[tuple[str, str, str, bool]] = [
-    ("JT", "Jour travaillé", "#3B82F6", True),
-    ("JTC", "Jour travaillé conduite", "#2563EB", True),
-    ("JTT", "Jour travaillé télétravail", "#60A5FA", True),
-    ("NUIT", "Nuit travail conduite", "#1E40AF", True),
-    ("J43", "Travail 43 journée", "#1D4ED8", True),
-    ("AS_SITE", "Astreinte sur site", "#F59E0B", True),
-    ("AS_DOM", "Astreinte à domicile", "#FBBF24", True),
-    ("REPOS", "Repos", "#6B7280", True),
-    ("FERIE", "Jour férié", "#9CA3AF", False),
-    ("CP", "Congés payés", "#10B981", False),
-    ("CP_PREV", "Congés payés prévisionnel", "#34D399", False),
-    ("RC", "Repos compensateur", "#059669", False),
-    ("JF", "Journée flottante", "#6EE7B7", False),
-    ("CS", "Congés spéciaux", "#A7F3D0", False),
-    ("NUIT_SUP", "Nuit supplémentaire", "#D1D5DB", False),
-    ("MALADIE", "Maladie", "#EF4444", False),
-    ("ABS_INJ", "Absence injustifiée", "#DC2626", False),
-    ("DELEG", "Délégation du personnel", "#F87171", False),
-    ("CE", "Comité d'entreprise", "#FCA5A5", False),
-    ("CHSCT", "Comité hygiène sécurité", "#FECACA", False),
-    ("FORM_SITE", "Formation sur site", "#8B5CF6", False),
-    ("FORM_EXT", "Formation à l'extérieur", "#A78BFA", False),
-    ("JIM", "Journée information mission", "#C4B5FD", False),
-    ("MISS_EXT", "Mission à l'extérieur", "#DDD6FE", False),
-    ("RQC", "Remplacement De Quart chimie", "#EDE9FE", False),
-    ("GREVE", "Grève", "#F3F4F6", False),
-    ("HS", "Heure supplémentaire", "#F97316", False),
-    ("VACANT", "Poste vacant", "#E5E7EB", False),
+VACANT_AGENT_MATRICULE = "POSTE_VACANT"
+
+DEFAULT_SHIFT_TYPES: list[tuple[str, str, str, bool, bool]] = [
+    ("JT", "Jour travaillé", "#3B82F6", True, False),
+    ("JTC", "Jour travaillé conduite", "#2563EB", True, False),
+    ("JTT", "Jour travaillé télétravail", "#60A5FA", True, False),
+    ("NUIT", "Nuit travail conduite", "#1E40AF", True, False),
+    ("J43", "Travail 43 journée", "#1D4ED8", True, False),
+    ("AS_SITE", "Astreinte sur site", "#F59E0B", True, True),
+    ("AS_DOM", "Astreinte à domicile", "#FBBF24", True, True),
+    ("REPOS", "Repos", "#6B7280", True, True),
+    ("FERIE", "Jour férié", "#9CA3AF", False, True),
+    ("CP", "Congés payés", "#10B981", False, True),
+    ("CP_PREV", "Congés payés prévisionnel", "#34D399", False, True),
+    ("RC", "Repos compensateur", "#059669", False, True),
+    ("JF", "Journée flottante", "#6EE7B7", False, True),
+    ("CS", "Congés spéciaux", "#A7F3D0", False, True),
+    ("NUIT_SUP", "Nuit supplémentaire", "#D1D5DB", False, True),
+    ("MALADIE", "Maladie", "#EF4444", False, True),
+    ("ABS_INJ", "Absence injustifiée", "#DC2626", False, True),
+    ("DELEG", "Délégation du personnel", "#F87171", False, False),
+    ("CE", "Comité d'entreprise", "#FCA5A5", False, False),
+    ("CHSCT", "Comité hygiène sécurité", "#FECACA", False, False),
+    ("FORM_SITE", "Formation sur site", "#8B5CF6", False, False),
+    ("FORM_EXT", "Formation à l'extérieur", "#A78BFA", False, False),
+    ("JIM", "Journée information mission", "#C4B5FD", False, False),
+    ("MISS_EXT", "Mission à l'extérieur", "#DDD6FE", False, False),
+    ("RQC", "Remplacement De Quart chimie", "#EDE9FE", False, False),
+    ("GREVE", "Grève", "#F3F4F6", False, True),
+    ("HS", "Heure supplémentaire", "#F97316", False, False),
+    ("VACANT", "Poste vacant", "#E5E7EB", False, True),
 ]
 
 
@@ -51,8 +54,9 @@ async def seed_default_shift_types(session: AsyncSession) -> int:
             nom=nom,
             couleur=couleur,
             utilisable_dans_roulement=utilisable,
+            est_heure_repos=est_heure_repos,
         )
-        for code, nom, couleur, utilisable in DEFAULT_SHIFT_TYPES
+        for code, nom, couleur, utilisable, est_heure_repos in DEFAULT_SHIFT_TYPES
         if code not in existing_codes
     ]
     if not to_create:
@@ -61,6 +65,37 @@ async def seed_default_shift_types(session: AsyncSession) -> int:
     session.add_all(to_create)
     await session.commit()
     return len(to_create)
+
+
+async def seed_vacant_agent(session: AsyncSession) -> User:
+    """Crée de manière idempotente l'agent système spécial « Poste Vacant »."""
+    existing = (
+        await session.execute(
+            select(User).where(User.matricule == VACANT_AGENT_MATRICULE)
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        if not existing.is_vacant_placeholder:
+            existing.is_vacant_placeholder = True
+            await session.commit()
+            await session.refresh(existing)
+        return existing
+
+    user = User(
+        matricule=VACANT_AGENT_MATRICULE,
+        nom="Vacant",
+        prenom="Poste",
+        role=UserRole.agent,
+        statut=UserStatut.executant,
+        type_agent=TypeAgent.enercal,
+        is_local_account=False,
+        is_active=True,
+        is_vacant_placeholder=True,
+    )
+    session.add(user)
+    await session.commit()
+    await session.refresh(user)
+    return user
 
 
 NC_FIXED_JOURS_FERIES: list[tuple[str, int, int]] = [

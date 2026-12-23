@@ -67,6 +67,7 @@ describe("Planning PE — CRUD Types horaire et Plans journalier", () => {
       nom: "Quart de jour",
       couleur: "#3B82F6",
       utilisable_dans_roulement: true,
+      est_heure_repos: false,
       created_at: "2026-01-01T00:00:00Z",
       updated_at: "2026-01-01T00:00:00Z",
     };
@@ -77,6 +78,7 @@ describe("Planning PE — CRUD Types horaire et Plans journalier", () => {
       nom: "Quart de nuit",
       couleur: "#1E293B",
       utilisable_dans_roulement: true,
+      est_heure_repos: true,
       created_at: "2026-01-02T00:00:00Z",
       updated_at: "2026-01-02T00:00:00Z",
     };
@@ -115,6 +117,7 @@ describe("Planning PE — CRUD Types horaire et Plans journalier", () => {
     renderWithRouter("/admin/types-horaire");
 
     expect(await screen.findByRole("heading", { name: "Types horaire" })).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "Heures de repos" })).toBeInTheDocument();
     expect(await screen.findByText("Quart de jour")).toBeInTheDocument();
     expect(screen.getByText("#3B82F6")).toBeInTheDocument();
 
@@ -125,6 +128,7 @@ describe("Planning PE — CRUD Types horaire et Plans journalier", () => {
     await user.type(within(dialog).getByLabelText(/Nom/i), "Quart de nuit");
     const colorInput = within(dialog).getByLabelText(/^Couleur/i);
     fireEvent.change(colorInput, { target: { value: "#1E293B" } });
+    await user.click(within(dialog).getByLabelText(/Heures de repos/i));
     await user.click(within(dialog).getByRole("button", { name: "Créer" }));
 
     expect(await screen.findByText("Quart de nuit")).toBeInTheDocument();
@@ -141,6 +145,7 @@ describe("Planning PE — CRUD Types horaire et Plans journalier", () => {
             nom: "Quart de nuit",
             couleur: "#1E293B",
             utilisable_dans_roulement: true,
+            est_heure_repos: true,
           }),
         }),
       );

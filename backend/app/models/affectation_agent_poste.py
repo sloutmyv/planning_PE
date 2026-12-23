@@ -2,7 +2,7 @@
 from datetime import date
 from typing import TYPE_CHECKING
 
-from sqlalchemy import CheckConstraint, Date, ForeignKey, column, text
+from sqlalchemy import Boolean, CheckConstraint, Date, ForeignKey, column, text
 from sqlalchemy.dialects.postgresql import ExcludeConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -26,6 +26,7 @@ class AffectationAgentPoste(TimestampMixin, Base):
             (text("daterange(date_debut, date_fin, '[]')"), "&&"),
             name="ex_aff_agent_poste_user_period",
             using="gist",
+            where=text("NOT allow_multi_poste"),
         ),
         ExcludeConstraint(
             (column("equipe_id"), "="),
@@ -48,6 +49,9 @@ class AffectationAgentPoste(TimestampMixin, Base):
     )
     date_debut: Mapped[date] = mapped_column(Date, nullable=False)
     date_fin: Mapped[date | None] = mapped_column(Date, nullable=True)
+    allow_multi_poste: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
 
     user: Mapped["User"] = relationship("User")
     poste: Mapped["Poste"] = relationship("Poste")

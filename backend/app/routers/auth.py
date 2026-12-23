@@ -94,6 +94,10 @@ async def login(
 
     result = await db.execute(select(User).where(User.matricule == matricule))
     user = result.scalar_one_or_none()
+    if user is not None and user.is_vacant_placeholder:
+        raise AppError(
+            401, "Matricule ou mot de passe incorrect", "AUTH_INVALID"
+        )
 
     local_auth_ok = (
         user is not None

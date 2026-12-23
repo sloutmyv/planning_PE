@@ -4,7 +4,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import create_access_token
-from app.core.seed import seed_default_shift_types
+from app.core.seed import seed_default_shift_types, seed_vacant_agent
 from app.models.shift_type import ShiftType
 from app.models.user import User, UserRole
 
@@ -52,8 +52,9 @@ async def test_types_horaire_crud_filter_and_validations(
     assert t1["nom"] == "Jour travaillé"
     assert t1["couleur"] == "#3B82F6"
     assert t1["utilisable_dans_roulement"] is True
+    assert t1["est_heure_repos"] is False
 
-    # Create utilisable=False
+    # Create utilisable=False avec est_heure_repos=True
     c2 = await api_client.post(
         "/api/v1/admin/types-horaire",
         headers=admin_auth_headers,
@@ -62,10 +63,12 @@ async def test_types_horaire_crud_filter_and_validations(
             "nom": "Congés payés",
             "couleur": "#10B981",
             "utilisable_dans_roulement": False,
+            "est_heure_repos": True,
         },
     )
     assert c2.status_code == 201
     t2 = c2.json()
+    assert t2["est_heure_repos"] is True
 
     # Doublon code -> 409 CONFLICT_DUPLICATE
     dup = await api_client.post(
@@ -110,11 +113,16 @@ async def test_types_horaire_crud_filter_and_validations(
     upd = await api_client.put(
         f"/api/v1/admin/types-horaire/{t1['id']}",
         headers=admin_auth_headers,
-        json={"nom": "Jour travaillé modifié", "couleur": "#2563eb"},
+        json={
+            "nom": "Jour travaillé modifié",
+            "couleur": "#2563eb",
+            "est_heure_repos": True,
+        },
     )
     assert upd.status_code == 200
     assert upd.json()["nom"] == "Jour travaillé modifié"
     assert upd.json()["couleur"] == "#2563EB"
+    assert upd.json()["est_heure_repos"] is True
 
     null_upd = await api_client.put(
         f"/api/v1/admin/types-horaire/{t1['id']}",
@@ -122,6 +130,13 @@ async def test_types_horaire_crud_filter_and_validations(
         json={"couleur": None},
     )
     assert null_upd.status_code == 422
+
+    null_repos = await api_client.put(
+        f"/api/v1/admin/types-horaire/{t1['id']}",
+        headers=admin_auth_headers,
+        json={"est_heure_repos": None},
+    )
+    assert null_repos.status_code == 422
 
     # Delete t2
     del_resp = await api_client.delete(
@@ -332,6 +347,36 @@ async def test_seed_default_shift_types_idempotent(
 
     total = int((await db_session.execute(select(func.count(ShiftType.id)))).scalar_one())
     assert total == 28
+
+    all_types = {
+        st.code: st
+        for st in (await db_session.execute(select(ShiftType))).scalars().all()
+    }
+    for repos_code in (
+        "CP",
+        "CP_PREV",
+        "RC",
+        "JF",
+        "CS",
+        "MALADIE",
+        "ABS_INJ",
+        "GREVE",
+        "VACANT",
+        "REPOS",
+        "FERIE",
+        "AS_SITE",
+        "AS_DOM",
+        "NUIT_SUP",
+    ):
+        assert all_types[repos_code].est_heure_repos is True
+    for work_code in ("JT", "JTC", "JTT", "NUIT", "J43", "HS"):
+        assert all_types[work_code].est_heure_repos is False
+
+    vacant1 = await seed_vacant_agent(db_session)
+    vacant2 = await seed_vacant_agent(db_session)
+    assert vacant1.id == vacant2.id
+    assert vacant1.is_vacant_placeholder is True
+    assert vacant1.matricule == "POSTE_VACANT"
 
 
 async def test_types_and_plans_rbac_non_admin_403(

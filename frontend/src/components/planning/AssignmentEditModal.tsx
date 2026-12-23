@@ -11,9 +11,16 @@ import {
   type DemiJournee,
   type PlanningCellAssignment,
   type PlanningGridRow,
+  type PlanningMetaPlanJournalier,
   type PlanningMetaShiftType,
 } from "../../lib/planningApi";
-import { assignmentToDateTimeRange } from "./slotGeometry";
+import {
+  assignmentToDateTimeRange,
+  computeGroupDateTimeRange,
+  formatDurationHours,
+} from "./slotGeometry";
+
+type SlotMode = "plan" | "custom";
 
 export interface AssignmentEditModalProps {
   isOpen: boolean;
@@ -22,7 +29,10 @@ export interface AssignmentEditModalProps {
   demiJournee: DemiJournee | null;
   assignment: PlanningCellAssignment | null;
   existingCellAssignments?: PlanningCellAssignment[];
+  groupAssignments?: PlanningCellAssignment[];
   shiftTypes: PlanningMetaShiftType[];
+  plansJournalier?: PlanningMetaPlanJournalier[];
+  serviceId?: number | null;
   onClose: () => void;
   onSaved: (row: PlanningGridRow, saved: AssignmentOut, originalAssignmentId?: number) => void;
   onDeleted: (
@@ -30,6 +40,7 @@ export interface AssignmentEditModalProps {
     date: string,
     demiJournee: DemiJournee,
     deletedId: number,
+    deletedGroupId?: string | null,
   ) => void;
 }
 
@@ -102,17 +113,31 @@ export default function AssignmentEditModal({
   demiJournee,
   assignment,
   existingCellAssignments = [],
+  groupAssignments = [],
   shiftTypes,
+  plansJournalier = [],
+  serviceId = null,
   onClose,
   onSaved,
   onDeleted,
 }: AssignmentEditModalProps) {
+  const planFieldId = useId();
   const typeHoraireFieldId = useId();
   const dateDebutFieldId = useId();
   const heureDebutFieldId = useId();
   const dateFinFieldId = useId();
   const heureFinFieldId = useId();
 
+  const availablePlans =
+    serviceId !== null
+      ? plansJournalier.filter((p) => p.service_id === serviceId)
+      : plansJournalier;
+  const effectivePlans = availablePlans.length > 0 ? availablePlans : plansJournalier;
+
+  const isGroupedEdit = groupAssignments.length >= 2;
+
+  const [mode, setMode] = useState<SlotMode>("custom");
+  const [planJournalierId, setPlanJournalierId] = useState<string>("");
   const [typeHoraireId, setTypeHoraireId] = useState<string>("");
   const [dateDebut, setDateDebut] = useState<string>("");
   const [heureDebut, setHeureDebut] = useState<string>("07:00");
@@ -131,20 +156,28 @@ export default function AssignmentEditModal({
       return;
     }
 
-    const initialRange = assignment
-      ? assignmentToDateTimeRange(
-          assignment.date,
-          assignment.demi_journee,
-          assignment.heure_debut,
-          assignment.heure_fin,
-        )
-      : existingCellAssignments.length > 0
-        ? (() => {
-            const smart = smartTimesForOccupiedSlot(demiJournee, existingCellAssignments);
-            return assignmentToDateTimeRange(date, demiJournee, smart.start, smart.end);
-          })()
-        : assignmentToDateTimeRange(date, demiJournee, null, null);
+    const initialRange =
+      groupAssignments.length >= 2
+        ? computeGroupDateTimeRange(groupAssignments)
+        : assignment
+          ? assignmentToDateTimeRange(
+              assignment.date,
+              assignment.demi_journee,
+              assignment.heure_debut,
+              assignment.heure_fin,
+            )
+          : existingCellAssignments.length > 0
+            ? (() => {
+                const smart = smartTimesForOccupiedSlot(demiJournee, existingCellAssignments);
+                return assignmentToDateTimeRange(date, demiJournee, smart.start, smart.end);
+              })()
+            : assignmentToDateTimeRange(date, demiJournee, null, null);
 
+    const hasPlan = Boolean(assignment?.plan_journalier_id);
+    setMode(hasPlan ? "plan" : "custom");
+    setPlanJournalierId(
+      assignment?.plan_journalier_id ? String(assignment.plan_journalier_id) : "",
+    );
     setTypeHoraireId(assignment ? String(assignment.type_horaire_id) : "");
     setDateDebut(initialRange.dateDebut);
     setHeureDebut(initialRange.heureDebut);
@@ -163,17 +196,19 @@ export default function AssignmentEditModal({
 
   const fullName = `${row.prenom} ${row.nom}`;
   const formattedDate = formatIsoDateFrLong(date);
+  const selectedPlan =
+    effectivePlans.find((p) => String(p.id) === planJournalierId) ?? null;
   const selectedShiftType =
     shiftTypes.find((st) => String(st.id) === typeHoraireId) ?? null;
 
   const isSaveDisabled =
     isSubmitting ||
     isDeleting ||
-    typeHoraireId === "" ||
     !dateDebut ||
     !dateFin ||
-    !heureDebut ||
-    !heureFin;
+    (mode === "plan"
+      ? !selectedPlan
+      : typeHoraireId === "" || !heureDebut || !heureFin);
 
   const modalTitle = row.can_edit
     ? assignment
@@ -184,6 +219,63 @@ export default function AssignmentEditModal({
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!row.can_edit || isSaveDisabled) {
+      return;
+    }
+
+    if (mode === "plan") {
+      if (!selectedPlan) {
+        setErrorMessage("Veuillez sélectionner un roulement journalier.");
+        return;
+      }
+      if (dateFin < dateDebut) {
+        setErrorMessage("La date de fin doit être postérieure ou égale à la date de début.");
+        return;
+      }
+
+      setErrorMessage(null);
+      setIsSubmitting(true);
+      try {
+        let saved: AssignmentOut;
+        if (assignment) {
+          saved = await updateAssignment(assignment.id, {
+            type_horaire_id: selectedPlan.type_horaire_id,
+            plan_journalier_id: selectedPlan.id,
+            apply_to_group: isGroupedEdit ? true : undefined,
+            statut: assignment.statut,
+            date_debut: dateDebut,
+            date_fin: dateFin,
+            heure_debut: selectedPlan.heure_debut.slice(0, 5),
+            heure_fin: selectedPlan.heure_fin.slice(0, 5),
+            check_conflicts: false,
+          });
+        } else {
+          saved = await createAssignment({
+            user_id: row.user_id,
+            date: dateDebut,
+            date_fin: dateFin,
+            demi_journee: demiJournee,
+            type_horaire_id: selectedPlan.type_horaire_id,
+            plan_journalier_id: selectedPlan.id,
+            equipe_id: row.equipe_id,
+            poste_id: row.poste_id,
+            heure_debut: selectedPlan.heure_debut.slice(0, 5),
+            heure_fin: selectedPlan.heure_fin.slice(0, 5),
+            statut: "planifie",
+            replace_existing: false,
+            check_conflicts: false,
+          });
+        }
+        onSaved(row, saved, assignment?.id);
+        onClose();
+      } catch (err) {
+        if (err instanceof ApiError) {
+          setErrorMessage(err.message);
+        } else {
+          setErrorMessage("Impossible d'enregistrer le créneau. Veuillez réessayer.");
+        }
+      } finally {
+        setIsSubmitting(false);
+      }
       return;
     }
 
@@ -208,6 +300,8 @@ export default function AssignmentEditModal({
       if (assignment) {
         saved = await updateAssignment(assignment.id, {
           type_horaire_id: parsedTypeId,
+          plan_journalier_id: null,
+          apply_to_group: isGroupedEdit ? true : undefined,
           statut: assignment.statut,
           date_debut: dateDebut,
           date_fin: dateFin,
@@ -222,6 +316,7 @@ export default function AssignmentEditModal({
           date_fin: dateFin,
           demi_journee: demiJournee,
           type_horaire_id: parsedTypeId,
+          plan_journalier_id: null,
           equipe_id: row.equipe_id,
           poste_id: row.poste_id,
           heure_debut: heureDebut,
@@ -254,8 +349,14 @@ export default function AssignmentEditModal({
     setIsDeleting(true);
 
     try {
-      await deleteAssignment(assignment.id);
-      onDeleted(row, date, demiJournee, assignment.id);
+      await deleteAssignment(assignment.id, isGroupedEdit ? { deleteGroup: true } : undefined);
+      onDeleted(
+        row,
+        date,
+        demiJournee,
+        assignment.id,
+        isGroupedEdit ? assignment.custom_group_id : null,
+      );
       onClose();
     } catch (err) {
       if (err instanceof ApiError) {
@@ -367,6 +468,12 @@ export default function AssignmentEditModal({
             </p>
           </div>
 
+          {isGroupedEdit && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900">
+              Créneau groupé ({groupAssignments.length} demi-journées)
+            </div>
+          )}
+
           {!assignment && existingCellAssignments.length > 0 && (
             <div className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-900">
               Créneau(x) déjà présent(s) :{" "}
@@ -383,120 +490,262 @@ export default function AssignmentEditModal({
             </div>
           )}
 
-          <div className="space-y-1.5">
-            <label
-              htmlFor={typeHoraireFieldId}
-              className="block text-sm font-medium text-slate-700"
+          <div
+            role="tablist"
+            aria-label="Mode de saisie du créneau"
+            className="grid grid-cols-2 rounded-lg border border-slate-200 bg-slate-100 p-1 text-xs font-medium"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "plan"}
+              onClick={() => setMode("plan")}
+              className={`rounded-md px-3 py-1.5 transition-colors ${
+                mode === "plan"
+                  ? "bg-white text-slate-900 shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
             >
-              Type d&apos;horaire
-            </label>
-            <div className="flex items-center gap-2.5">
-              <span
-                aria-hidden="true"
-                className="h-5 w-5 shrink-0 rounded-full border border-black/15"
-                style={{
-                  backgroundColor: selectedShiftType?.couleur ?? "#e2e8f0",
-                }}
-              />
-              <select
-                id={typeHoraireFieldId}
-                value={typeHoraireId}
-                onChange={(event) => setTypeHoraireId(event.target.value)}
-                required
-                className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-              >
-                <option value="">Sélectionner un type d&apos;horaire…</option>
-                {shiftTypes.map((st) => (
-                  <option key={st.id} value={String(st.id)}>
-                    {st.code} — {st.nom}
-                  </option>
-                ))}
-              </select>
-            </div>
+              Roulement journalier
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "custom"}
+              onClick={() => setMode("custom")}
+              className={`rounded-md px-3 py-1.5 transition-colors ${
+                mode === "custom"
+                  ? "bg-white text-slate-900 shadow-sm"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              Sur mesure
+            </button>
           </div>
 
-          <div className="space-y-2">
-            <div className="grid grid-cols-2 gap-3">
+          {mode === "plan" ? (
+            <div className="space-y-4">
               <div className="space-y-1.5">
                 <label
-                  htmlFor={dateDebutFieldId}
+                  htmlFor={planFieldId}
                   className="block text-sm font-medium text-slate-700"
                 >
-                  Date début
+                  Roulement journalier
                 </label>
-                <input
-                  id={dateDebutFieldId}
-                  type="date"
-                  value={dateDebut}
-                  onChange={(event) => {
-                    const next = event.target.value;
-                    setDateDebut(next);
-                    if (dateFin < next) {
-                      setDateFin(next);
-                    }
-                  }}
-                  required
-                  className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-                />
+                <div className="flex items-center gap-2.5">
+                  <span
+                    aria-hidden="true"
+                    className="h-5 w-5 shrink-0 rounded-full border border-black/15"
+                    style={{
+                      backgroundColor: selectedPlan?.type_horaire_couleur ?? "#e2e8f0",
+                    }}
+                  />
+                  <select
+                    id={planFieldId}
+                    value={planJournalierId}
+                    onChange={(event) => setPlanJournalierId(event.target.value)}
+                    required
+                    className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                  >
+                    <option value="">Sélectionner un roulement journalier…</option>
+                    {effectivePlans.map((plan) => (
+                      <option key={plan.id} value={String(plan.id)}>
+                        {plan.nom} — {plan.type_horaire_code} ({plan.heure_debut.slice(0, 5)}–
+                        {plan.heure_fin.slice(0, 5)} · Travail{" "}
+                        {formatDurationHours(plan.duree_travail_minutes)}
+                        {plan.duree_pause_minutes > 0
+                          ? `, pause ${formatDurationHours(plan.duree_pause_minutes)}`
+                          : ""}
+                        )
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
-              <div className="space-y-1.5">
-                <label
-                  htmlFor={heureDebutFieldId}
-                  className="block text-sm font-medium text-slate-700"
-                >
-                  Heure début
-                </label>
-                <input
-                  id={heureDebutFieldId}
-                  type="time"
-                  value={heureDebut}
-                  onChange={(event) => setHeureDebut(event.target.value)}
-                  required
-                  className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-                />
-              </div>
+              {selectedPlan && (
+                <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-700 space-y-1">
+                  <p>
+                    <span className="font-semibold text-slate-900">
+                      {selectedPlan.type_horaire_code}
+                    </span>{" "}
+                    — {selectedPlan.type_horaire_nom}
+                  </p>
+                  <p>
+                    Horaires : {selectedPlan.heure_debut.slice(0, 5)}–
+                    {selectedPlan.heure_fin.slice(0, 5)}
+                    {selectedPlan.duree_pause_minutes > 0
+                      ? ` · Pause : ${formatDurationHours(selectedPlan.duree_pause_minutes)}`
+                      : ""}
+                    {" · "}Travail effectif :{" "}
+                    <span className="font-semibold text-slate-900">
+                      {formatDurationHours(selectedPlan.duree_travail_minutes)}
+                    </span>
+                  </p>
+                </div>
+              )}
 
-              <div className="space-y-1.5">
-                <label
-                  htmlFor={dateFinFieldId}
-                  className="block text-sm font-medium text-slate-700"
-                >
-                  Date fin
-                </label>
-                <input
-                  id={dateFinFieldId}
-                  type="date"
-                  value={dateFin}
-                  min={dateDebut}
-                  onChange={(event) => setDateFin(event.target.value)}
-                  required
-                  className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-                />
-              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor={dateDebutFieldId}
+                    className="block text-sm font-medium text-slate-700"
+                  >
+                    Date début
+                  </label>
+                  <input
+                    id={dateDebutFieldId}
+                    type="date"
+                    value={dateDebut}
+                    onChange={(event) => {
+                      const next = event.target.value;
+                      setDateDebut(next);
+                      if (dateFin < next) {
+                        setDateFin(next);
+                      }
+                    }}
+                    required
+                    className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                  />
+                </div>
 
-              <div className="space-y-1.5">
-                <label
-                  htmlFor={heureFinFieldId}
-                  className="block text-sm font-medium text-slate-700"
-                >
-                  Heure fin
-                </label>
-                <input
-                  id={heureFinFieldId}
-                  type="time"
-                  value={heureFin}
-                  onChange={(event) => setHeureFin(event.target.value)}
-                  required
-                  className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-                />
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor={dateFinFieldId}
+                    className="block text-sm font-medium text-slate-700"
+                  >
+                    Date fin
+                  </label>
+                  <input
+                    id={dateFinFieldId}
+                    type="date"
+                    value={dateFin}
+                    min={dateDebut}
+                    onChange={(event) => setDateFin(event.target.value)}
+                    required
+                    className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                  />
+                </div>
               </div>
             </div>
-            <p className="text-xs text-slate-500">
-              Un créneau dépassant 07:00 ou 19:00 ou couvrant plusieurs jours est automatiquement
-              découpé par demi-journée de 12h.
-            </p>
-          </div>
+          ) : (
+            <>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor={typeHoraireFieldId}
+                  className="block text-sm font-medium text-slate-700"
+                >
+                  Type d&apos;horaire
+                </label>
+                <div className="flex items-center gap-2.5">
+                  <span
+                    aria-hidden="true"
+                    className="h-5 w-5 shrink-0 rounded-full border border-black/15"
+                    style={{
+                      backgroundColor: selectedShiftType?.couleur ?? "#e2e8f0",
+                    }}
+                  />
+                  <select
+                    id={typeHoraireFieldId}
+                    value={typeHoraireId}
+                    onChange={(event) => setTypeHoraireId(event.target.value)}
+                    required
+                    className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                  >
+                    <option value="">Sélectionner un type d&apos;horaire…</option>
+                    {shiftTypes.map((st) => (
+                      <option key={st.id} value={String(st.id)}>
+                        {st.code} — {st.nom}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor={dateDebutFieldId}
+                      className="block text-sm font-medium text-slate-700"
+                    >
+                      Date début
+                    </label>
+                    <input
+                      id={dateDebutFieldId}
+                      type="date"
+                      value={dateDebut}
+                      onChange={(event) => {
+                        const next = event.target.value;
+                        setDateDebut(next);
+                        if (dateFin < next) {
+                          setDateFin(next);
+                        }
+                      }}
+                      required
+                      className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor={heureDebutFieldId}
+                      className="block text-sm font-medium text-slate-700"
+                    >
+                      Heure début
+                    </label>
+                    <input
+                      id={heureDebutFieldId}
+                      type="time"
+                      value={heureDebut}
+                      onChange={(event) => setHeureDebut(event.target.value)}
+                      required
+                      className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor={dateFinFieldId}
+                      className="block text-sm font-medium text-slate-700"
+                    >
+                      Date fin
+                    </label>
+                    <input
+                      id={dateFinFieldId}
+                      type="date"
+                      value={dateFin}
+                      min={dateDebut}
+                      onChange={(event) => setDateFin(event.target.value)}
+                      required
+                      className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor={heureFinFieldId}
+                      className="block text-sm font-medium text-slate-700"
+                    >
+                      Heure fin
+                    </label>
+                    <input
+                      id={heureFinFieldId}
+                      type="time"
+                      value={heureFin}
+                      onChange={(event) => setHeureFin(event.target.value)}
+                      required
+                      className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                    />
+                  </div>
+                </div>
+                <p className="text-xs text-slate-500">
+                  Un créneau dépassant 07:00 ou 19:00 ou couvrant plusieurs jours est
+                  automatiquement découpé par demi-journée de 12h.
+                </p>
+              </div>
+            </>
+          )}
 
           {errorMessage && (
             <div
@@ -521,7 +770,9 @@ export default function AssignmentEditModal({
                   ) : (
                     <Trash2 className="h-4 w-4" aria-hidden="true" />
                   )}
-                  <span>Supprimer le créneau</span>
+                  <span>
+                    {isGroupedEdit ? "Supprimer la période" : "Supprimer le créneau"}
+                  </span>
                 </button>
               )}
             </div>

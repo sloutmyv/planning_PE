@@ -153,7 +153,6 @@ describe("Planning — CRUD Plans roulement multi-semaines et multi-créneaux", 
       id: 50,
       nom: "Cycle 24h/24",
       description: "Roulement test",
-      temps_pause: 30,
       duree_semaines: 3,
       sequence: expectedSequence,
       service_id: 1,
@@ -221,6 +220,7 @@ describe("Planning — CRUD Plans roulement multi-semaines et multi-créneaux", 
     expect(await screen.findByText("Aucun plan roulement trouvé.")).toBeInTheDocument();
     expect(screen.queryByLabelText("Filtrer par type")).not.toBeInTheDocument();
     expect(screen.queryByRole("columnheader", { name: "Type" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("columnheader", { name: "Pause" })).not.toBeInTheDocument();
 
     await waitFor(() => {
       expect(screen.getByRole("option", { name: /Centrale Nouméa \(NOU\)/i })).toBeInTheDocument();
@@ -230,12 +230,10 @@ describe("Planning — CRUD Plans roulement multi-semaines et multi-créneaux", 
 
     const dialog = await screen.findByRole("dialog", { name: /Nouveau plan roulement/i });
     expect(within(dialog).queryByLabelText(/^Type/i)).not.toBeInTheDocument();
+    expect(within(dialog).queryByLabelText(/Temps de pause/i)).not.toBeInTheDocument();
 
     await user.type(within(dialog).getByLabelText(/^Nom/i), "Cycle 24h/24");
     await user.selectOptions(within(dialog).getByLabelText(/^Service/i), "1");
-    fireEvent.change(within(dialog).getByLabelText(/Temps de pause/i), {
-      target: { value: "30" },
-    });
     await user.type(within(dialog).getByLabelText(/Description/i), "Roulement test");
 
     await waitFor(() => {
@@ -298,7 +296,6 @@ describe("Planning — CRUD Plans roulement multi-semaines et multi-créneaux", 
 
     expect(await screen.findByText("Cycle 24h/24")).toBeInTheDocument();
     expect(screen.getByText("3 sem.")).toBeInTheDocument();
-    expect(screen.getByText("30 min")).toBeInTheDocument();
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(
@@ -309,7 +306,6 @@ describe("Planning — CRUD Plans roulement multi-semaines et multi-créneaux", 
           body: JSON.stringify({
             nom: "Cycle 24h/24",
             description: "Roulement test",
-            temps_pause: 30,
             duree_semaines: 3,
             sequence: expectedSequence,
             service_id: 1,

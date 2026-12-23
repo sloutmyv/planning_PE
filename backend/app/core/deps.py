@@ -16,8 +16,8 @@ bearer_scheme = HTTPBearer(auto_error=False)
 
 
 def is_user_allowed(user: User | None) -> bool:
-    """Vérifie qu'un utilisateur existe, est actif et n'est pas parti."""
-    if user is None or not user.is_active:
+    """Vérifie qu'un utilisateur existe, est actif, n'est pas parti et n'est pas un placeholder vacant."""
+    if user is None or not user.is_active or user.is_vacant_placeholder:
         return False
     return user.date_depart is None or user.date_depart > date.today()
 

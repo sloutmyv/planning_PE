@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import create_access_token
+from app.core.seed import seed_vacant_agent
 from app.models import (
     AffectationAgentPoste,
     Assignment,
@@ -882,3 +883,98 @@ async def test_planning_grid_durations_pause_trim_and_include_deviations_false(
     )
     assert res_no_dev.status_code == 200
     assert res_no_dev.json()["deviations"] == []
+
+
+@pytest.mark.asyncio
+async def test_planning_meta_plans_journalier_repos_durations_and_vacant_rows(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Vérifie meta.plans_journalier, est_heure_repos->0m et 2 lignes distinctes pour Poste Vacant."""
+    env = await _seed_view_env(db_session)
+    vacant = await seed_vacant_agent(db_session)
+    env["st_cp"].est_heure_repos = True
+
+    pj_s1 = PlanRoulementJournalier(
+        nom="JTC Pause 1h",
+        type_horaire_id=env["st_jt"].id,
+        service_id=env["s1"].id,
+        heure_debut=time(7, 0),
+        heure_fin=time(19, 0),
+        pause_debut=time(12, 0),
+        pause_fin=time(13, 0),
+    )
+    pj_s2 = PlanRoulementJournalier(
+        nom="Plan S2",
+        type_horaire_id=env["st_jt"].id,
+        service_id=env["s2"].id,
+        heure_debut=time(8, 0),
+        heure_fin=time(16, 0),
+    )
+    db_session.add_all([pj_s1, pj_s2])
+    await db_session.flush()
+
+    # Affecter Poste Vacant à 2 postes sur t1_maint (aucun autre agent affecté à ces postes)
+    db_session.add_all(
+        [
+            EquipePoste(equipe_id=env["t1_maint"].id, poste_id=env["p_chef"].id, ordre=1),
+            EquipePoste(equipe_id=env["t1_maint"].id, poste_id=env["p_rondier"].id, ordre=2),
+            AffectationAgentPoste(
+                user_id=vacant.id,
+                equipe_id=env["t1_maint"].id,
+                poste_id=env["p_chef"].id,
+                date_debut=date(2026, 4, 1),
+                allow_multi_poste=True,
+            ),
+            AffectationAgentPoste(
+                user_id=vacant.id,
+                equipe_id=env["t1_maint"].id,
+                poste_id=env["p_rondier"].id,
+                date_debut=date(2026, 4, 1),
+                allow_multi_poste=True,
+            ),
+            Assignment(
+                user_id=vacant.id,
+                equipe_id=env["t1_maint"].id,
+                poste_id=env["p_chef"].id,
+                date=date(2026, 4, 10),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=env["st_cp"].id,
+                plan_journalier_id=pj_s1.id,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    # 1. meta.plans_journalier scoped pour cadre_s1 et exclusion de Poste Vacant dans meta.agents
+    res_meta = await api_client.get(
+        "/api/v1/planning/meta",
+        headers=_auth_headers(env["cadre_s1"]),
+    )
+    assert res_meta.status_code == 200
+    meta = res_meta.json()
+    assert [p["nom"] for p in meta["plans_journalier"]] == ["JTC Pause 1h"]
+    assert meta["plans_journalier"][0]["duree_travail_minutes"] == 660
+    assert meta["plans_journalier"][0]["duree_pause_minutes"] == 60
+    assert all(a["matricule"] != "POSTE_VACANT" for a in meta["agents"])
+    st_cp_meta = next(s for s in meta["shift_types"] if s["code"] == "CP")
+    assert st_cp_meta["est_heure_repos"] is True
+
+    # 2. Grille pour t1_maint : 2 lignes distinctes pour Poste Vacant + est_heure_repos -> 0m
+    res_grid = await api_client.get(
+        "/api/v1/planning/departement",
+        params={"date": "2026-04-10", "period": "1m", "equipe_id": env["t1_maint"].id},
+        headers=_auth_headers(env["admin"]),
+    )
+    assert res_grid.status_code == 200
+    rows = res_grid.json()["rows"]
+    vacant_rows = [r for r in rows if r["is_vacant_placeholder"]]
+    assert len(vacant_rows) == 2
+    assert [(r["poste_id"], r["poste_nom"]) for r in vacant_rows] == [
+        (env["p_chef"].id, "Chef de Bloc"),
+        (env["p_rondier"].id, "Rondier"),
+    ]
+    assert len(vacant_rows[0]["assignments"]) == 1
+    assert vacant_rows[0]["assignments"][0]["est_heure_repos"] is True
+    assert vacant_rows[0]["assignments"][0]["duree_travail_minutes"] == 0
+    assert vacant_rows[0]["assignments"][0]["duree_pause_minutes"] == 0
+    assert vacant_rows[1]["assignments"] == []

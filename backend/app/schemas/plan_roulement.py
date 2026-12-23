@@ -79,7 +79,6 @@ def validate_sequence_against_duration(
 class PlanRoulementCreate(BaseModel):
     nom: str = Field(..., max_length=100)
     description: str | None = None
-    temps_pause: int = Field(default=0, ge=0)
     duree_semaines: int = Field(default=1, ge=1, le=52)
     sequence: list[SequenceSemaine] = Field(default_factory=list)
     service_id: int
@@ -103,7 +102,6 @@ class PlanRoulementCreate(BaseModel):
 class PlanRoulementUpdate(BaseModel):
     nom: str | None = Field(default=None, max_length=100)
     description: str | None = None
-    temps_pause: int | None = Field(default=None, ge=0)
     duree_semaines: int | None = Field(default=None, ge=1, le=52)
     sequence: list[SequenceSemaine] | None = None
     service_id: int | None = None
@@ -124,7 +122,6 @@ class PlanRoulementUpdate(BaseModel):
     def reject_null_required(self) -> "PlanRoulementUpdate":
         for field_name in (
             "nom",
-            "temps_pause",
             "duree_semaines",
             "sequence",
             "service_id",
@@ -140,7 +137,6 @@ class PlanRoulementOut(BaseModel):
     id: int
     nom: str
     description: str | None = None
-    temps_pause: int
     duree_semaines: int
     sequence: list[SequenceSemaine]
     service_id: int

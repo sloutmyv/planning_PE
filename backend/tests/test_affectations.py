@@ -7,6 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import create_access_token
+from app.core.seed import seed_vacant_agent
 from app.models import (
     AffectationAgentPoste,
     AffectationPlanPoste,
@@ -580,3 +581,73 @@ async def test_affectations_rbac_non_admin_403(
     )
     assert post_resp.status_code == 403
     assert post_resp.json()["code"] == "ADMIN_REQUIRED"
+
+
+async def test_affectations_vacant_placeholder_multi_poste_and_slot_guard(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+    db_session: AsyncSession,
+) -> None:
+    """Poste Vacant peut être affecté à plusieurs postes/équipes simultanément sans muter son service_id."""
+    ctx = await _seed_affectations_context(db_session)
+    vacant = await seed_vacant_agent(db_session)
+    today = date.today()
+
+    # 1. Affectation sur équipe 1 / poste 1 -> 201
+    r1 = await api_client.post(
+        "/api/v1/admin/affectations/agent-poste",
+        headers=admin_auth_headers,
+        json={
+            "user_id": vacant.id,
+            "equipe_id": ctx["t1"],
+            "poste_id": ctx["p1"],
+            "date_debut": today.isoformat(),
+        },
+    )
+    assert r1.status_code == 201
+
+    # 2. Affectation simultanée sur équipe 1 / poste 2 -> 201 (pas de conflit user_id)
+    r2 = await api_client.post(
+        "/api/v1/admin/affectations/agent-poste",
+        headers=admin_auth_headers,
+        json={
+            "user_id": vacant.id,
+            "equipe_id": ctx["t1"],
+            "poste_id": ctx["p2"],
+            "date_debut": today.isoformat(),
+        },
+    )
+    assert r2.status_code == 201
+
+    # 3. Affectation simultanée sur équipe 2 / poste 1 -> 201
+    r3 = await api_client.post(
+        "/api/v1/admin/affectations/agent-poste",
+        headers=admin_auth_headers,
+        json={
+            "user_id": vacant.id,
+            "equipe_id": ctx["t2"],
+            "poste_id": ctx["p1"],
+            "date_debut": today.isoformat(),
+        },
+    )
+    assert r3.status_code == 201
+
+    # user.service_id / departement_id / equipe_id restent None
+    await db_session.refresh(vacant)
+    assert vacant.service_id is None
+    assert vacant.departement_id is None
+    assert vacant.equipe_id is None
+
+    # 4. Double affectation sur le même (equipe_id, poste_id) -> 409 CONFLICT_OVERLAP
+    dup_slot = await api_client.post(
+        "/api/v1/admin/affectations/agent-poste",
+        headers=admin_auth_headers,
+        json={
+            "user_id": ctx["u1"],
+            "equipe_id": ctx["t1"],
+            "poste_id": ctx["p1"],
+            "date_debut": today.isoformat(),
+        },
+    )
+    assert dup_slot.status_code == 409
+    assert dup_slot.json()["code"] == "CONFLICT_OVERLAP"

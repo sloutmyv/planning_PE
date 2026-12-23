@@ -39,6 +39,23 @@ export interface PlanningMetaShiftType {
   nom: string;
   couleur: string;
   utilisable_dans_roulement: boolean;
+  est_heure_repos?: boolean;
+}
+
+export interface PlanningMetaPlanJournalier {
+  id: number;
+  nom: string;
+  service_id: number;
+  type_horaire_id: number;
+  type_horaire_code: string;
+  type_horaire_nom: string;
+  type_horaire_couleur: string;
+  heure_debut: string;
+  heure_fin: string;
+  pause_debut: string | null;
+  pause_fin: string | null;
+  duree_travail_minutes: number;
+  duree_pause_minutes: number;
 }
 
 export interface PlanningMetaAgent {
@@ -63,6 +80,7 @@ export interface PlanningMeta {
   equipes: PlanningMetaTeam[];
   postes: PlanningMetaPoste[];
   shift_types: PlanningMetaShiftType[];
+  plans_journalier?: PlanningMetaPlanJournalier[];
   agents?: PlanningMetaAgent[];
   default_service_id: number | null;
   default_departement_id: number | null;
@@ -80,6 +98,9 @@ export interface PlanningCellAssignment {
   heure_fin: string | null;
   duree_travail_minutes?: number | null;
   duree_pause_minutes?: number | null;
+  plan_journalier_id?: number | null;
+  est_heure_repos?: boolean;
+  custom_group_id?: string | null;
   statut: AssignmentStatut;
   is_manual: boolean;
   override_reason: string | null;
@@ -101,6 +122,7 @@ export interface PlanningGridRow {
   poste_nom: string | null;
   poste_ordre: number | null;
   can_edit: boolean;
+  is_vacant_placeholder?: boolean;
   n_chambre: string | null;
   arret_navette: string | null;
   assignments: PlanningCellAssignment[];
@@ -173,6 +195,7 @@ export interface CreateAssignmentPayload {
   date_fin?: string | null;
   demi_journee: DemiJournee;
   type_horaire_id: number;
+  plan_journalier_id?: number | null;
   equipe_id?: number | null;
   poste_id?: number | null;
   heure_debut?: string | null;
@@ -186,6 +209,8 @@ export interface CreateAssignmentPayload {
 
 export interface UpdateAssignmentPayload {
   type_horaire_id?: number;
+  plan_journalier_id?: number | null;
+  apply_to_group?: boolean;
   statut?: AssignmentStatut;
   date_debut?: string | null;
   date_fin?: string | null;
@@ -208,6 +233,7 @@ export interface BulkCreateAssignmentPayload {
   date_fin: string;
   demi_journees?: DemiJournee[];
   type_horaire_id: number;
+  plan_journalier_id?: number | null;
   heure_debut?: string | null;
   heure_fin?: string | null;
   ecraser_existants: boolean;
@@ -287,8 +313,12 @@ export async function updateAssignment(
   });
 }
 
-export async function deleteAssignment(id: number): Promise<void> {
-  await apiFetch<void>(`/assignments/${id}`, {
+export async function deleteAssignment(
+  id: number,
+  options?: { deleteGroup?: boolean },
+): Promise<void> {
+  const qs = options?.deleteGroup ? "?delete_group=true" : "";
+  await apiFetch<void>(`/assignments/${id}${qs}`, {
     method: "DELETE",
   });
 }

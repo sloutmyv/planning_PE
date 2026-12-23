@@ -10,6 +10,7 @@ from sqlalchemy import (
     Enum as SAEnum,
     ForeignKey,
     Index,
+    String,
     Text,
     Time,
 )
@@ -89,6 +90,9 @@ class Assignment(TimestampMixin, Base):
     plan_journalier_id: Mapped[int | None] = mapped_column(
         ForeignKey("plans_roulement_journalier.id", ondelete="SET NULL"),
         nullable=True,
+    )
+    custom_group_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True, index=True
     )
     heure_debut: Mapped[datetime.time | None] = mapped_column(Time, nullable=True)
     heure_fin: Mapped[datetime.time | None] = mapped_column(Time, nullable=True)

@@ -55,12 +55,22 @@ export interface ShiftBadgeProps {
   assignment: PlanningCellAssignment;
   dimmed?: boolean;
   widthPercent?: number;
+  cellEffectiveMinutes?: number;
+  cellOvertimeMinutes?: number;
+  overrideTooltip?: string;
+  showYellowDot?: boolean;
+  effectivePx?: number;
 }
 
 export default function ShiftBadge({
   assignment,
   dimmed = false,
   widthPercent = 100,
+  cellEffectiveMinutes,
+  cellOvertimeMinutes,
+  overrideTooltip,
+  showYellowDot,
+  effectivePx,
 }: ShiftBadgeProps) {
   const badgeRef = useRef<HTMLSpanElement | null>(null);
   const [measuredWidthPx, setMeasuredWidthPx] = useState<number | null>(null);
@@ -98,29 +108,52 @@ export default function ShiftBadge({
       : {}),
   };
 
-  const timeRange =
-    assignment.heure_debut && assignment.heure_fin
-      ? ` (${assignment.heure_debut.slice(0, 5)}–${assignment.heure_fin.slice(0, 5)})`
-      : "";
-  const workMin =
-    assignment.duree_travail_minutes ??
-    computeHalfDayGeometry(
-      assignment.demi_journee,
-      assignment.heure_debut,
-      assignment.heure_fin,
-    ).durationMinutes;
-  const pauseMin = assignment.duree_pause_minutes ?? 0;
-  const durationPart =
-    pauseMin > 0
-      ? ` · Travail : ${formatDurationHours(workMin)} (pause ${formatDurationHours(pauseMin)})`
-      : ` · Travail : ${formatDurationHours(workMin)}`;
-  const tooltip = `${assignment.type_horaire_code} — ${assignment.type_horaire_nom}${timeRange}${durationPart}`;
+  let tooltip: string;
+  if (overrideTooltip !== undefined) {
+    tooltip = overrideTooltip;
+  } else {
+    const timeRange =
+      assignment.heure_debut && assignment.heure_fin
+        ? ` (${assignment.heure_debut.slice(0, 5)}–${assignment.heure_fin.slice(0, 5)})`
+        : "";
+    if (assignment.est_heure_repos) {
+      tooltip = `${assignment.type_horaire_code} — ${assignment.type_horaire_nom}${timeRange} · Repos · Travail effectif : 0h`;
+    } else {
+      const workMin =
+        assignment.duree_travail_minutes ??
+        computeHalfDayGeometry(
+          assignment.demi_journee,
+          assignment.heure_debut,
+          assignment.heure_fin,
+        ).durationMinutes;
+      const pauseMin = assignment.duree_pause_minutes ?? 0;
+      const durationPart =
+        pauseMin > 0
+          ? ` · Travail effectif : ${formatDurationHours(workMin)} (pause ${formatDurationHours(pauseMin)})`
+          : ` · Travail effectif : ${formatDurationHours(workMin)}`;
+      tooltip = `${assignment.type_horaire_code} — ${assignment.type_horaire_nom}${timeRange}${durationPart}`;
+    }
+
+    if (cellEffectiveMinutes !== undefined) {
+      const hsPart =
+        cellOvertimeMinutes && cellOvertimeMinutes > 0
+          ? ` (dont ${formatDurationHours(cellOvertimeMinutes)} HS)`
+          : "";
+      tooltip += ` | Travail effectif ${assignment.demi_journee} : ${formatDurationHours(cellEffectiveMinutes)}${hsPart}`;
+    }
+  }
 
   const availablePx =
     measuredWidthPx !== null && measuredWidthPx > 0
       ? measuredWidthPx
-      : (widthPercent / 100) * 42;
+      : effectivePx !== undefined
+        ? effectivePx
+        : (widthPercent / 100) * 42;
   const showLabel = canCodeFitInWidth(assignment.type_horaire_code, availablePx);
+  const shouldShowYellowDot =
+    showYellowDot !== undefined
+      ? showYellowDot
+      : Boolean(assignment.is_manual && !assignment.plan_journalier_id);
 
   return (
     <span
@@ -137,10 +170,10 @@ export default function ShiftBadge({
         .join(" ")}
     >
       {showLabel && <span className="truncate">{assignment.type_horaire_code}</span>}
-      {assignment.is_manual && (
+      {shouldShowYellowDot && (
         <span
-          title="Modification manuelle"
-          aria-label="Modification manuelle"
+          title="Créneau sur mesure"
+          aria-label="Créneau sur mesure"
           className="absolute -top-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-amber-400 ring-1 ring-white"
         />
       )}

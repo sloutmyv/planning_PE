@@ -1,4 +1,4 @@
-import type { DemiJournee } from "../../lib/planningApi";
+import type { DemiJournee, PlanningCellAssignment } from "../../lib/planningApi";
 
 const HALF_DAY_MINUTES = 720;
 
@@ -6,6 +6,13 @@ export interface HalfDayGeometry {
   leftPercent: number;
   widthPercent: number;
   durationMinutes: number;
+  startOffsetMin: number;
+  endOffsetMin: number;
+}
+
+export interface CellEffectiveWorkSummary {
+  totalEffectiveMinutes: number;
+  overtimeMinutes: number;
 }
 
 export interface AssignmentDateTimeRange {
@@ -51,13 +58,25 @@ export function computeHalfDayGeometry(
   heureFin: string | null,
 ): HalfDayGeometry {
   if (!heureDebut || !heureFin) {
-    return { leftPercent: 0, widthPercent: 100, durationMinutes: HALF_DAY_MINUTES };
+    return {
+      leftPercent: 0,
+      widthPercent: 100,
+      durationMinutes: HALF_DAY_MINUTES,
+      startOffsetMin: 0,
+      endOffsetMin: HALF_DAY_MINUTES,
+    };
   }
 
   const startMin = parseTimeToMinutes(heureDebut);
   const endMin = parseTimeToMinutes(heureFin);
   if (startMin === null || endMin === null) {
-    return { leftPercent: 0, widthPercent: 100, durationMinutes: HALF_DAY_MINUTES };
+    return {
+      leftPercent: 0,
+      widthPercent: 100,
+      durationMinutes: HALF_DAY_MINUTES,
+      startOffsetMin: 0,
+      endOffsetMin: HALF_DAY_MINUTES,
+    };
   }
 
   let startOffset = toHalfDayOffset(demiJournee, startMin, false);
@@ -78,6 +97,77 @@ export function computeHalfDayGeometry(
     leftPercent: (clampedStart / HALF_DAY_MINUTES) * 100,
     widthPercent: (durationMinutes / HALF_DAY_MINUTES) * 100,
     durationMinutes,
+    startOffsetMin: clampedStart,
+    endOffsetMin: clampedEnd,
+  };
+}
+
+export function computeCellEffectiveWorkSummary(
+  assignments: PlanningCellAssignment[],
+): CellEffectiveWorkSummary {
+  let totalEffectiveMinutes = 0;
+  let overtimeMinutes = 0;
+
+  for (const assignment of assignments) {
+    const minutes = assignment.est_heure_repos
+      ? 0
+      : (assignment.duree_travail_minutes ??
+        computeHalfDayGeometry(
+          assignment.demi_journee,
+          assignment.heure_debut,
+          assignment.heure_fin,
+        ).durationMinutes);
+
+    totalEffectiveMinutes += minutes;
+    if (assignment.type_horaire_code.toUpperCase() === "HS") {
+      overtimeMinutes += minutes;
+    }
+  }
+
+  return { totalEffectiveMinutes, overtimeMinutes };
+}
+
+export function computeGroupDateTimeRange(
+  assignments: PlanningCellAssignment[],
+): AssignmentDateTimeRange {
+  if (assignments.length === 0) {
+    return { dateDebut: "", heureDebut: "07:00", dateFin: "", heureFin: "19:00" };
+  }
+
+  let minStartKey = "";
+  let minStartDate = "";
+  let minStartTime = "";
+  let maxEndKey = "";
+  let maxEndDate = "";
+  let maxEndTime = "";
+
+  for (const item of assignments) {
+    const range = assignmentToDateTimeRange(
+      item.date,
+      item.demi_journee,
+      item.heure_debut,
+      item.heure_fin,
+    );
+    const startKey = `${range.dateDebut}T${range.heureDebut}`;
+    const endKey = `${range.dateFin}T${range.heureFin}`;
+
+    if (minStartKey === "" || startKey < minStartKey) {
+      minStartKey = startKey;
+      minStartDate = range.dateDebut;
+      minStartTime = range.heureDebut;
+    }
+    if (maxEndKey === "" || endKey > maxEndKey) {
+      maxEndKey = endKey;
+      maxEndDate = range.dateFin;
+      maxEndTime = range.heureFin;
+    }
+  }
+
+  return {
+    dateDebut: minStartDate,
+    heureDebut: minStartTime,
+    dateFin: maxEndDate,
+    heureFin: maxEndTime,
   };
 }
 

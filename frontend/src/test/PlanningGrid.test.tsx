@@ -639,14 +639,14 @@ describe("Planning PE — Grille planning basique", () => {
     expect(nuitBadge?.textContent).toBe("");
     expect(nuitBadge).toHaveAttribute(
       "title",
-      "NUIT — Nuit Courte (19:00–21:00) · Travail : 2h",
+      "NUIT — Nuit Courte (19:00–21:00) · Travail effectif : 2h",
     );
 
     // Tooltip avec pause et sans statut "planifié"
     const jtBadge = jtButton.querySelector("span[title]");
     expect(jtBadge).toHaveAttribute(
       "title",
-      "JT — Jour Terrain (07:00–12:00) · Travail : 4h30 (pause 0h30)",
+      "JT — Jour Terrain (07:00–12:00) · Travail effectif : 4h30 (pause 0h30) | Travail effectif 07-19 : 11h30",
     );
     expect(jtBadge?.getAttribute("title")).not.toMatch(/planifi/i);
 
@@ -869,5 +869,387 @@ describe("Planning PE — Grille planning basique", () => {
     expect(
       screen.getByRole("button", { name: "Jean Dupont - 01/12/2026 - 07-19 - RC" }),
     ).toBeInTheDocument();
+  });
+
+  it("n'affiche le rond jaune que pour un créneau sur mesure sans plan_journalier_id", async () => {
+    const adminUser = makeUser({ role: "admin" });
+    const tokenPayload: TokenResponse = {
+      access_token: "token-admin",
+      token_type: "bearer",
+      expires_in: 900,
+      user: adminUser,
+    };
+
+    const grid = makeGrid({
+      period_start: "2026-12-01",
+      period_end: "2026-12-02",
+      reference_date: "2026-12-01",
+      rows: [
+        {
+          ...makeGrid().rows[0],
+          assignments: [
+            {
+              id: 301,
+              date: "2026-12-01",
+              demi_journee: "07-19",
+              type_horaire_id: 1,
+              type_horaire_code: "JTC",
+              type_horaire_nom: "Jour Terrain Court",
+              type_horaire_couleur: "#0ea5e9",
+              heure_debut: "07:00",
+              heure_fin: "19:00",
+              duree_travail_minutes: 600,
+              duree_pause_minutes: 120,
+              plan_journalier_id: 10,
+              statut: "planifie",
+              is_manual: true,
+              override_reason: null,
+              poste_id: 1,
+              equipe_id: 1,
+            },
+            {
+              id: 302,
+              date: "2026-12-02",
+              demi_journee: "07-19",
+              type_horaire_id: 1,
+              type_horaire_code: "HS",
+              type_horaire_nom: "Heures Sup",
+              type_horaire_couleur: "#f97316",
+              heure_debut: "07:00",
+              heure_fin: "10:00",
+              duree_travail_minutes: 180,
+              duree_pause_minutes: 0,
+              plan_journalier_id: null,
+              statut: "planifie",
+              is_manual: true,
+              override_reason: null,
+              poste_id: 1,
+              equipe_id: 1,
+            },
+          ],
+        },
+      ],
+    });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/v1/auth/refresh")) return jsonResponse(tokenPayload, 200);
+      if (url.endsWith("/api/v1/planning/meta")) return jsonResponse(makeMeta(), 200);
+      if (url.includes("/api/v1/planning/departement")) return jsonResponse(grid, 200);
+      return jsonResponse({ detail: `Unexpected URL: ${url}` }, 500);
+    });
+
+    renderPlanning();
+
+    const jtcButton = await screen.findByRole("button", {
+      name: "Jean Dupont - 01/12/2026 - 07-19 - JTC",
+    });
+    expect(within(jtcButton).queryByLabelText("Créneau sur mesure")).not.toBeInTheDocument();
+
+    const hsButton = screen.getByRole("button", {
+      name: "Jean Dupont - 02/12/2026 - 07-19 - HS",
+    });
+    expect(within(hsButton).getByLabelText("Créneau sur mesure")).toBeInTheDocument();
+  });
+
+  it("pré-sélectionne le mode Roulement journalier et envoie plan_journalier_id dans AssignmentEditModal", async () => {
+    const adminUser = makeUser({ role: "admin" });
+    const tokenPayload: TokenResponse = {
+      access_token: "token-admin",
+      token_type: "bearer",
+      expires_in: 900,
+      user: adminUser,
+    };
+
+    const meta = makeMeta();
+    meta.plans_journalier = [
+      {
+        id: 10,
+        nom: "PE01",
+        service_id: 1,
+        type_horaire_id: 1,
+        type_horaire_code: "JTC",
+        type_horaire_nom: "Jour Terrain Court",
+        type_horaire_couleur: "#0ea5e9",
+        heure_debut: "07:00",
+        heure_fin: "19:00",
+        pause_debut: "11:00",
+        pause_fin: "13:00",
+        duree_travail_minutes: 600,
+        duree_pause_minutes: 120,
+      },
+    ];
+
+    const grid = makeGrid({
+      period_start: "2026-12-01",
+      period_end: "2026-12-01",
+      reference_date: "2026-12-01",
+      rows: [
+        {
+          ...makeGrid().rows[0],
+          assignments: [
+            {
+              id: 401,
+              date: "2026-12-01",
+              demi_journee: "07-19",
+              type_horaire_id: 1,
+              type_horaire_code: "JTC",
+              type_horaire_nom: "Jour Terrain Court",
+              type_horaire_couleur: "#0ea5e9",
+              heure_debut: "07:00",
+              heure_fin: "19:00",
+              duree_travail_minutes: 600,
+              duree_pause_minutes: 120,
+              plan_journalier_id: 10,
+              statut: "planifie",
+              is_manual: false,
+              override_reason: null,
+              poste_id: 1,
+              equipe_id: 1,
+            },
+          ],
+        },
+      ],
+    });
+
+    let putBody: Record<string, unknown> | null = null;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url.endsWith("/api/v1/auth/refresh")) return jsonResponse(tokenPayload, 200);
+      if (url.endsWith("/api/v1/planning/meta")) return jsonResponse(meta, 200);
+      if (url.includes("/api/v1/planning/departement")) return jsonResponse(grid, 200);
+      if (url.endsWith("/api/v1/assignments/401") && method === "PUT") {
+        putBody = init?.body ? JSON.parse(String(init.body)) : {};
+        return jsonResponse({ ...grid.rows[0].assignments[0], user_id: 1 }, 200);
+      }
+      return jsonResponse({ detail: `Unexpected URL: ${method} ${url}` }, 500);
+    });
+
+    renderPlanning();
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Jean Dupont - 01/12/2026 - 07-19 - JTC" }),
+    );
+
+    const dialog = await screen.findByRole("dialog", { name: "Modifier le créneau" });
+    expect(within(dialog).getByRole("tab", { name: "Roulement journalier" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(within(dialog).getByLabelText("Roulement journalier")).toHaveValue("10");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Enregistrer" }));
+
+    await waitFor(() => {
+      expect(putBody).not.toBeNull();
+    });
+    expect(putBody).toMatchObject({ plan_journalier_id: 10 });
+  });
+
+  it("affiche le temps de travail effectif (JTC 10h + HS 2h = 12h, CP repos = 0h) dans les tooltips", async () => {
+    const adminUser = makeUser({ role: "admin" });
+    const tokenPayload: TokenResponse = {
+      access_token: "token-admin",
+      token_type: "bearer",
+      expires_in: 900,
+      user: adminUser,
+    };
+
+    const grid = makeGrid({
+      period_start: "2026-12-01",
+      period_end: "2026-12-02",
+      reference_date: "2026-12-01",
+      rows: [
+        {
+          ...makeGrid().rows[0],
+          assignments: [
+            {
+              id: 501,
+              date: "2026-12-01",
+              demi_journee: "07-19",
+              type_horaire_id: 1,
+              type_horaire_code: "JTC",
+              type_horaire_nom: "Jour Terrain Court",
+              type_horaire_couleur: "#0ea5e9",
+              heure_debut: "07:00",
+              heure_fin: "19:00",
+              duree_travail_minutes: 600,
+              duree_pause_minutes: 120,
+              plan_journalier_id: 10,
+              statut: "planifie",
+              is_manual: false,
+              override_reason: null,
+              poste_id: 1,
+              equipe_id: 1,
+            },
+            {
+              id: 502,
+              date: "2026-12-01",
+              demi_journee: "07-19",
+              type_horaire_id: 2,
+              type_horaire_code: "HS",
+              type_horaire_nom: "Heures Sup",
+              type_horaire_couleur: "#f97316",
+              heure_debut: "11:00",
+              heure_fin: "13:00",
+              duree_travail_minutes: 120,
+              duree_pause_minutes: 0,
+              plan_journalier_id: null,
+              statut: "planifie",
+              is_manual: true,
+              override_reason: null,
+              poste_id: 1,
+              equipe_id: 1,
+            },
+            {
+              id: 503,
+              date: "2026-12-02",
+              demi_journee: "07-19",
+              type_horaire_id: 3,
+              type_horaire_code: "CP",
+              type_horaire_nom: "Congé payé",
+              type_horaire_couleur: "#22c55e",
+              heure_debut: "07:00",
+              heure_fin: "19:00",
+              duree_travail_minutes: 720,
+              duree_pause_minutes: 0,
+              est_heure_repos: true,
+              statut: "planifie",
+              is_manual: false,
+              override_reason: null,
+              poste_id: 1,
+              equipe_id: 1,
+            },
+          ],
+        },
+      ],
+    });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/v1/auth/refresh")) return jsonResponse(tokenPayload, 200);
+      if (url.endsWith("/api/v1/planning/meta")) return jsonResponse(makeMeta(), 200);
+      if (url.includes("/api/v1/planning/departement")) return jsonResponse(grid, 200);
+      return jsonResponse({ detail: `Unexpected URL: ${url}` }, 500);
+    });
+
+    renderPlanning();
+
+    const jtcButton = await screen.findByRole("button", {
+      name: "Jean Dupont - 01/12/2026 - 07-19 - JTC",
+    });
+    const jtcCell = jtcButton.closest("td");
+    expect(jtcCell).toHaveAttribute(
+      "title",
+      "Travail effectif 07-19 : 12h (dont 2h HS)",
+    );
+
+    const cpButton = screen.getByRole("button", {
+      name: "Jean Dupont - 02/12/2026 - 07-19 - CP",
+    });
+    const cpBadge = cpButton.querySelector("span[title]");
+    expect(cpBadge?.getAttribute("title")).toContain("Repos · Travail effectif : 0h");
+    expect(cpButton.closest("td")).toHaveAttribute("title", "Travail effectif 07-19 : 0h");
+  });
+
+  it("fusionne un créneau sur mesure multi-jours (custom_group_id) en un seul <td colSpan> et affiche 2 lignes Poste Vacant distinctes", async () => {
+    const adminUser = makeUser({ role: "admin" });
+    const tokenPayload: TokenResponse = {
+      access_token: "token-admin",
+      token_type: "bearer",
+      expires_in: 900,
+      user: adminUser,
+    };
+
+    const grid = makeGrid({
+      period_start: "2026-12-01",
+      period_end: "2026-12-02",
+      reference_date: "2026-12-01",
+      rows: [
+        {
+          ...makeGrid().rows[0],
+          user_id: 99,
+          matricule: "VACANT",
+          nom: "Vacant",
+          prenom: "Poste",
+          poste_id: 1,
+          poste_nom: "Opérateur 1",
+          is_vacant_placeholder: true,
+          assignments: [
+            {
+              id: 601,
+              date: "2026-12-01",
+              demi_journee: "07-19",
+              type_horaire_id: 1,
+              type_horaire_code: "STG",
+              type_horaire_nom: "Stage",
+              type_horaire_couleur: "#8b5cf6",
+              heure_debut: "07:00",
+              heure_fin: "19:00",
+              duree_travail_minutes: 600,
+              duree_pause_minutes: 120,
+              custom_group_id: "grp-123",
+              plan_journalier_id: null,
+              statut: "planifie",
+              is_manual: true,
+              override_reason: null,
+              poste_id: 1,
+              equipe_id: 1,
+            },
+            {
+              id: 602,
+              date: "2026-12-01",
+              demi_journee: "19-07",
+              type_horaire_id: 1,
+              type_horaire_code: "STG",
+              type_horaire_nom: "Stage",
+              type_horaire_couleur: "#8b5cf6",
+              heure_debut: "19:00",
+              heure_fin: "07:00",
+              duree_travail_minutes: 720,
+              duree_pause_minutes: 0,
+              custom_group_id: "grp-123",
+              plan_journalier_id: null,
+              statut: "planifie",
+              is_manual: true,
+              override_reason: null,
+              poste_id: 1,
+              equipe_id: 1,
+            },
+          ],
+        },
+        {
+          ...makeGrid().rows[0],
+          user_id: 99,
+          matricule: "VACANT",
+          nom: "Vacant",
+          prenom: "Poste",
+          poste_id: 2,
+          poste_nom: "Opérateur 2",
+          is_vacant_placeholder: true,
+          assignments: [],
+        },
+      ],
+    });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/v1/auth/refresh")) return jsonResponse(tokenPayload, 200);
+      if (url.endsWith("/api/v1/planning/meta")) return jsonResponse(makeMeta(), 200);
+      if (url.includes("/api/v1/planning/departement")) return jsonResponse(grid, 200);
+      return jsonResponse({ detail: `Unexpected URL: ${url}` }, 500);
+    });
+
+    renderPlanning();
+
+    const vacantBadges = await screen.findAllByText("Poste Vacant");
+    expect(vacantBadges).toHaveLength(2);
+    expect(screen.getByText("Opérateur 1")).toBeInTheDocument();
+    expect(screen.getByText("Opérateur 2")).toBeInTheDocument();
+
+    const mergedTd = document.querySelector('td[data-merged-span="2"]');
+    expect(mergedTd).not.toBeNull();
+    expect(mergedTd).toHaveAttribute("colspan", "2");
   });
 });

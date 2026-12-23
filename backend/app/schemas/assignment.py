@@ -12,8 +12,9 @@ class AssignmentCreateRequest(BaseModel):
     user_id: int
     date: datetime.date
     date_fin: datetime.date | None = None
-    demi_journee: DemiJournee
-    type_horaire_id: int
+    demi_journee: DemiJournee | None = None
+    type_horaire_id: int | None = None
+    plan_journalier_id: int | None = None
     equipe_id: int | None = None
     poste_id: int | None = None
     heure_debut: datetime.time | None = None
@@ -33,11 +34,22 @@ class AssignmentCreateRequest(BaseModel):
                 )
             if (self.date_fin - self.date).days > 366:
                 raise ValueError("La période ne peut pas dépasser 366 jours")
+        if self.plan_journalier_id is None:
+            if self.demi_journee is None:
+                raise ValueError(
+                    "La demi-journée est obligatoire hors roulement journalier"
+                )
+            if self.type_horaire_id is None:
+                raise ValueError(
+                    "Le type d'horaire est obligatoire hors roulement journalier"
+                )
         return self
 
 
 class AssignmentUpdateRequest(BaseModel):
     type_horaire_id: int | None = None
+    plan_journalier_id: int | None = None
+    apply_to_group: bool = False
     statut: AssignmentStatut | None = None
     date_debut: datetime.date | None = None
     date_fin: datetime.date | None = None
@@ -76,7 +88,8 @@ class AssignmentBulkCreateRequest(BaseModel):
     date_debut: datetime.date
     date_fin: datetime.date
     demi_journees: list[DemiJournee] = [DemiJournee.jour]
-    type_horaire_id: int
+    type_horaire_id: int | None = None
+    plan_journalier_id: int | None = None
     heure_debut: datetime.time | None = None
     heure_fin: datetime.time | None = None
     ecraser_existants: bool = False
@@ -90,6 +103,13 @@ class AssignmentBulkCreateRequest(BaseModel):
             )
         if (self.date_fin - self.date_debut).days > 366:
             raise ValueError("La période ne peut pas dépasser 366 jours")
+        if self.plan_journalier_id is not None:
+            self.demi_journees = list(dict.fromkeys(self.demi_journees))
+            return self
+        if self.type_horaire_id is None:
+            raise ValueError(
+                "Le type d'horaire est obligatoire hors roulement journalier"
+            )
         if self.mode == "per_day":
             if not self.demi_journees:
                 raise ValueError("Veuillez sélectionner au moins une demi-journée")
