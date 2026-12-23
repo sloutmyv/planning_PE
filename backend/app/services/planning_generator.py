@@ -357,6 +357,167 @@ async def compute_target_assignments(
     return targets, holidays_applied, conflicts
 
 
+async def _load_teams_by_id(
+    db: AsyncSession, equipe_ids: list[int]
+) -> tuple[list[int], dict[int, Team]]:
+    """Valide, déduplique et charge les équipes demandées en conservant l'ordre."""
+    if not equipe_ids:
+        raise AppError(
+            422,
+            "Veuillez sélectionner au moins une équipe",
+            "VALIDATION_ERROR",
+            field="equipe_ids",
+        )
+    ordered_ids = list(dict.fromkeys(equipe_ids))
+    teams = (
+        await db.execute(select(Team).where(Team.id.in_(ordered_ids)))
+    ).scalars().all()
+    teams_by_id = {team.id: team for team in teams}
+    for eq_id in ordered_ids:
+        if eq_id not in teams_by_id:
+            raise AppError(404, "Équipe introuvable", "NOT_FOUND", field="equipe_id")
+    return ordered_ids, teams_by_id
+
+
+async def generate_planning_multi(
+    db: AsyncSession,
+    equipe_ids: list[int],
+    date_debut: date,
+    date_fin: date,
+    current_user: User,
+    jours_feries_mode: str = "poste",
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Génère les créneaux de planning pour plusieurs équipes sur [date_debut, date_fin]."""
+    ordered_equipe_ids, teams_by_id = await _load_teams_by_id(db, equipe_ids)
+
+    if date_fin < date_debut:
+        raise AppError(
+            422,
+            "La date de fin doit être postérieure ou égale à la date de début",
+            "VALIDATION_ERROR",
+            field="date_fin",
+        )
+    if (date_fin - date_debut).days > 730:
+        raise AppError(
+            422,
+            "La période de génération ne peut pas dépasser 730 jours",
+            "VALIDATION_ERROR",
+            field="date_fin",
+        )
+
+    planned_keys: set[tuple[int, date, DemiJournee]] = set()
+    to_create: list[Assignment] = []
+    all_conflicts: list[dict[str, Any]] = []
+    per_team: list[dict[str, Any]] = []
+
+    total_generated = 0
+    total_holidays_applied = 0
+    total_skipped_existing = 0
+
+    for eq_id in ordered_equipe_ids:
+        targets, team_holidays_applied, raw_conflicts = await compute_target_assignments(
+            db,
+            eq_id,
+            date_debut,
+            date_fin,
+            jours_feries_mode=jours_feries_mode,
+        )
+        team_conflicts = [{**c, "equipe_id": eq_id} for c in raw_conflicts]
+
+        existing_keys: set[tuple[int, date, DemiJournee]] = set()
+        if targets:
+            target_user_ids = {user_id for user_id, _, _ in targets}
+            existing_rows = (
+                await db.execute(
+                    select(
+                        Assignment.user_id,
+                        Assignment.date,
+                        Assignment.demi_journee,
+                    ).where(
+                        Assignment.user_id.in_(target_user_ids),
+                        Assignment.date >= date_debut,
+                        Assignment.date <= date_fin,
+                    )
+                )
+            ).all()
+            existing_keys = {(row[0], row[1], row[2]) for row in existing_rows}
+
+        team_generated = 0
+        team_skipped = 0
+
+        for key, target in targets.items():
+            if key in existing_keys or key in planned_keys:
+                team_skipped += 1
+                team_conflicts.append(
+                    {
+                        "code": "ALREADY_EXISTS",
+                        "detail": (
+                            f"Un créneau existe déjà le {target.date.isoformat()} "
+                            f"({target.demi_journee.value}) pour l'agent #{target.user_id}"
+                        ),
+                        "date": target.date,
+                        "user_id": target.user_id,
+                        "demi_journee": target.demi_journee.value,
+                        "poste_id": target.poste_id,
+                        "equipe_id": eq_id,
+                    }
+                )
+                continue
+
+            planned_keys.add(key)
+            team_generated += 1
+            if not dry_run:
+                to_create.append(
+                    Assignment(
+                        user_id=target.user_id,
+                        equipe_id=target.equipe_id,
+                        poste_id=target.poste_id,
+                        date=target.date,
+                        demi_journee=target.demi_journee,
+                        type_horaire_id=target.type_horaire_id,
+                        plan_journalier_id=target.plan_journalier_id,
+                        heure_debut=target.heure_debut,
+                        heure_fin=target.heure_fin,
+                        statut=AssignmentStatut.planifie,
+                        is_manual=False,
+                        created_by=current_user.id,
+                    )
+                )
+
+        total_generated += team_generated
+        total_holidays_applied += team_holidays_applied
+        total_skipped_existing += team_skipped
+        all_conflicts.extend(team_conflicts)
+        per_team.append(
+            {
+                "equipe_id": eq_id,
+                "equipe_nom": teams_by_id[eq_id].nom,
+                "generated": team_generated,
+                "holidays_applied": team_holidays_applied,
+                "skipped_existing": team_skipped,
+                "conflicts_count": len(team_conflicts),
+            }
+        )
+
+    if not dry_run and to_create:
+        db.add_all(to_create)
+        await db.commit()
+
+    return {
+        "equipe_id": ordered_equipe_ids[0] if len(ordered_equipe_ids) == 1 else None,
+        "equipe_ids": ordered_equipe_ids,
+        "date_debut": date_debut,
+        "date_fin": date_fin,
+        "dry_run": dry_run,
+        "generated": total_generated,
+        "holidays_applied": total_holidays_applied,
+        "skipped_existing": total_skipped_existing,
+        "conflicts": all_conflicts,
+        "per_team": per_team,
+    }
+
+
 async def generate_planning(
     db: AsyncSession,
     equipe_id: int,
@@ -367,92 +528,351 @@ async def generate_planning(
     dry_run: bool = False,
 ) -> dict[str, Any]:
     """Génère les créneaux de planning pour une équipe sur [date_debut, date_fin]."""
-    targets, holidays_applied, conflicts = await compute_target_assignments(
-        db,
-        equipe_id,
-        date_debut,
-        date_fin,
+    return await generate_planning_multi(
+        db=db,
+        equipe_ids=[equipe_id],
+        date_debut=date_debut,
+        date_fin=date_fin,
+        current_user=current_user,
         jours_feries_mode=jours_feries_mode,
+        dry_run=dry_run,
     )
-
-    existing_keys: set[tuple[int, date, DemiJournee]] = set()
-    if targets:
-        target_user_ids = {user_id for user_id, _, _ in targets}
-        existing_rows = (
-            await db.execute(
-                select(
-                    Assignment.user_id,
-                    Assignment.date,
-                    Assignment.demi_journee,
-                ).where(
-                    Assignment.user_id.in_(target_user_ids),
-                    Assignment.date >= date_debut,
-                    Assignment.date <= date_fin,
-                )
-            )
-        ).all()
-        existing_keys = {(row[0], row[1], row[2]) for row in existing_rows}
-
-    generated = 0
-    skipped_existing = 0
-    to_create: list[Assignment] = []
-
-    for key, target in targets.items():
-        if key in existing_keys:
-            skipped_existing += 1
-            conflicts.append(
-                {
-                    "code": "ALREADY_EXISTS",
-                    "detail": (
-                        f"Un créneau existe déjà le {target.date.isoformat()} "
-                        f"({target.demi_journee.value}) pour l'agent #{target.user_id}"
-                    ),
-                    "date": target.date,
-                    "user_id": target.user_id,
-                    "demi_journee": target.demi_journee.value,
-                    "poste_id": target.poste_id,
-                }
-            )
-            continue
-
-        generated += 1
-        if not dry_run:
-            to_create.append(
-                Assignment(
-                    user_id=target.user_id,
-                    equipe_id=target.equipe_id,
-                    poste_id=target.poste_id,
-                    date=target.date,
-                    demi_journee=target.demi_journee,
-                    type_horaire_id=target.type_horaire_id,
-                    plan_journalier_id=target.plan_journalier_id,
-                    heure_debut=target.heure_debut,
-                    heure_fin=target.heure_fin,
-                    statut=AssignmentStatut.planifie,
-                    is_manual=False,
-                    created_by=current_user.id,
-                )
-            )
-
-    if not dry_run and to_create:
-        db.add_all(to_create)
-        await db.commit()
-
-    return {
-        "equipe_id": equipe_id,
-        "date_debut": date_debut,
-        "date_fin": date_fin,
-        "dry_run": dry_run,
-        "generated": generated,
-        "holidays_applied": holidays_applied,
-        "skipped_existing": skipped_existing,
-        "conflicts": conflicts,
-    }
 
 
 def _last_day_of_month(day: date) -> date:
     """Retourne le dernier jour du mois contenant `day`."""
     return date(day.year, day.month, calendar.monthrange(day.year, day.month)[1])
+
+
+@dataclass(slots=True)
+class _TeamRegenPass1:
+    """État intermédiaire d'une équipe après la passe 1 de régénération."""
+
+    equipe_id: int
+    equipe_nom: str
+    date_fin: date
+    existing_by_key: dict[tuple[int, date, DemiJournee], Assignment]
+    targets: dict[tuple[int, date, DemiJournee], TargetAssignment]
+    conflicts: list[dict[str, Any]]
+    to_update: int
+    to_delete: int
+    preserved: int
+    holidays_applied: int
+    regenerated: int
+
+
+async def regenerate_planning_multi(
+    db: AsyncSession,
+    equipe_ids: list[int],
+    date_debut: date,
+    date_fin: date | None,
+    current_user: User,
+    conserver_modifications: bool = True,
+    jours_feries_mode: str = "poste",
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Régénère le planning de plusieurs équipes en 2 passes atomiques sans toucher au passé."""
+    ordered_equipe_ids, teams_by_id = await _load_teams_by_id(db, equipe_ids)
+
+    effective_date_fin_by_team: dict[int, date] = {}
+    for eq_id in ordered_equipe_ids:
+        if date_fin is None:
+            last_day = _last_day_of_month(date_debut)
+            max_existing = (
+                await db.execute(
+                    select(func.max(Assignment.date)).where(
+                        Assignment.equipe_id == eq_id,
+                        Assignment.date >= date_debut,
+                    )
+                )
+            ).scalar_one_or_none()
+            team_date_fin = (
+                max(max_existing, last_day) if max_existing is not None else last_day
+            )
+        else:
+            team_date_fin = date_fin
+
+        if team_date_fin < date_debut:
+            raise AppError(
+                422,
+                "La date de fin doit être postérieure ou égale à la date de début",
+                "VALIDATION_ERROR",
+                field="date_fin",
+            )
+        if (team_date_fin - date_debut).days > 730:
+            raise AppError(
+                422,
+                "La période de régénération ne peut pas dépasser 730 jours",
+                "VALIDATION_ERROR",
+                field="date_fin",
+            )
+        effective_date_fin_by_team[eq_id] = team_date_fin
+
+    batch_deleted_keys: set[tuple[int, date, DemiJournee]] = set()
+    batch_kept_keys: set[tuple[int, date, DemiJournee]] = set()
+    all_delete_objs: list[Assignment] = []
+    all_updates: list[tuple[Assignment, TargetAssignment]] = []
+    pass1_states: list[_TeamRegenPass1] = []
+
+    # Passe 1 : inventaire des lignes existantes (conservées, mises à jour, supprimées)
+    for eq_id in ordered_equipe_ids:
+        team_date_fin = effective_date_fin_by_team[eq_id]
+        existing_rows = list(
+            (
+                await db.execute(
+                    select(Assignment).where(
+                        Assignment.equipe_id == eq_id,
+                        Assignment.date >= date_debut,
+                        Assignment.date <= team_date_fin,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        existing_by_key: dict[tuple[int, date, DemiJournee], Assignment] = {
+            (a.user_id, a.date, a.demi_journee): a for a in existing_rows
+        }
+
+        targets, _raw_holidays_applied, raw_conflicts = await compute_target_assignments(
+            db,
+            eq_id,
+            date_debut,
+            team_date_fin,
+            jours_feries_mode=jours_feries_mode,
+        )
+        team_conflicts = [{**c, "equipe_id": eq_id} for c in raw_conflicts]
+
+        team_to_update = 0
+        team_to_delete = 0
+        team_preserved = 0
+        team_holidays_applied = 0
+        team_regenerated = 0
+
+        for key, existing in existing_by_key.items():
+            if existing.is_manual and conserver_modifications:
+                team_preserved += 1
+                batch_kept_keys.add(key)
+                continue
+
+            target = targets.get(key)
+            if target is not None:
+                team_to_update += 1
+                team_regenerated += 1
+                if target.is_holiday:
+                    team_holidays_applied += 1
+                batch_kept_keys.add(key)
+                if not dry_run:
+                    all_updates.append((existing, target))
+            else:
+                team_to_delete += 1
+                batch_deleted_keys.add(key)
+                if not dry_run:
+                    all_delete_objs.append(existing)
+
+        pass1_states.append(
+            _TeamRegenPass1(
+                equipe_id=eq_id,
+                equipe_nom=teams_by_id[eq_id].nom,
+                date_fin=team_date_fin,
+                existing_by_key=existing_by_key,
+                targets=targets,
+                conflicts=team_conflicts,
+                to_update=team_to_update,
+                to_delete=team_to_delete,
+                preserved=team_preserved,
+                holidays_applied=team_holidays_applied,
+                regenerated=team_regenerated,
+            )
+        )
+
+    # Passe 2 : créations et détection des conflits inter-équipes en tenant compte des suppressions du lot
+    batch_claimed_keys: dict[tuple[int, date, DemiJournee], int] = {}
+    all_create_objs: list[Assignment] = []
+    all_conflicts: list[dict[str, Any]] = []
+    per_team: list[dict[str, Any]] = []
+
+    total_to_create = 0
+    total_to_update = 0
+    total_to_delete = 0
+    total_preserved = 0
+    total_holidays_applied = 0
+    total_regenerated = 0
+
+    for state in pass1_states:
+        eq_id = state.equipe_id
+        other_team_by_key: dict[tuple[int, date, DemiJournee], Assignment] = {}
+        new_target_user_ids = {
+            target.user_id
+            for key, target in state.targets.items()
+            if key not in state.existing_by_key
+        }
+        if new_target_user_ids:
+            other_rows = (
+                await db.execute(
+                    select(Assignment).where(
+                        Assignment.user_id.in_(new_target_user_ids),
+                        Assignment.equipe_id.is_distinct_from(eq_id),
+                        Assignment.date >= date_debut,
+                        Assignment.date <= state.date_fin,
+                    )
+                )
+            ).scalars().all()
+            other_team_by_key = {
+                (a.user_id, a.date, a.demi_journee): a for a in other_rows
+            }
+
+        team_to_create = 0
+        team_holidays_applied = state.holidays_applied
+        team_regenerated = state.regenerated
+
+        for key, target in state.targets.items():
+            if key in state.existing_by_key:
+                continue
+
+            claiming_eq_id = batch_claimed_keys.get(key)
+            other_assign = other_team_by_key.get(key)
+
+            if claiming_eq_id is not None:
+                state.conflicts.append(
+                    {
+                        "code": "OTHER_TEAM_ASSIGNMENT",
+                        "detail": (
+                            f"L'agent #{target.user_id} a déjà un créneau le {target.date.isoformat()} "
+                            f"({target.demi_journee.value}) sur l'équipe #{claiming_eq_id}"
+                        ),
+                        "date": target.date,
+                        "user_id": target.user_id,
+                        "demi_journee": target.demi_journee.value,
+                        "poste_id": target.poste_id,
+                        "equipe_id": eq_id,
+                    }
+                )
+                continue
+
+            if other_assign is not None and key not in batch_deleted_keys:
+                team_label = (
+                    f"l'équipe #{other_assign.equipe_id}"
+                    if other_assign.equipe_id is not None
+                    else "aucune équipe"
+                )
+                state.conflicts.append(
+                    {
+                        "code": "OTHER_TEAM_ASSIGNMENT",
+                        "detail": (
+                            f"L'agent #{target.user_id} a déjà un créneau le {target.date.isoformat()} "
+                            f"({target.demi_journee.value}) sur {team_label}"
+                        ),
+                        "date": target.date,
+                        "user_id": target.user_id,
+                        "demi_journee": target.demi_journee.value,
+                        "poste_id": target.poste_id,
+                        "equipe_id": eq_id,
+                    }
+                )
+                continue
+
+            if key in batch_kept_keys:
+                state.conflicts.append(
+                    {
+                        "code": "OTHER_TEAM_ASSIGNMENT",
+                        "detail": (
+                            f"L'agent #{target.user_id} a déjà un créneau le {target.date.isoformat()} "
+                            f"({target.demi_journee.value}) sur une autre équipe du lot"
+                        ),
+                        "date": target.date,
+                        "user_id": target.user_id,
+                        "demi_journee": target.demi_journee.value,
+                        "poste_id": target.poste_id,
+                        "equipe_id": eq_id,
+                    }
+                )
+                continue
+
+            batch_claimed_keys[key] = eq_id
+            team_to_create += 1
+            team_regenerated += 1
+            if target.is_holiday:
+                team_holidays_applied += 1
+            if not dry_run:
+                all_create_objs.append(
+                    Assignment(
+                        user_id=target.user_id,
+                        equipe_id=target.equipe_id,
+                        poste_id=target.poste_id,
+                        date=target.date,
+                        demi_journee=target.demi_journee,
+                        type_horaire_id=target.type_horaire_id,
+                        plan_journalier_id=target.plan_journalier_id,
+                        heure_debut=target.heure_debut,
+                        heure_fin=target.heure_fin,
+                        statut=AssignmentStatut.planifie,
+                        is_manual=False,
+                        created_by=current_user.id,
+                    )
+                )
+
+        total_to_create += team_to_create
+        total_to_update += state.to_update
+        total_to_delete += state.to_delete
+        total_preserved += state.preserved
+        total_holidays_applied += team_holidays_applied
+        total_regenerated += team_regenerated
+        all_conflicts.extend(state.conflicts)
+
+        per_team.append(
+            {
+                "equipe_id": eq_id,
+                "equipe_nom": state.equipe_nom,
+                "date_fin": state.date_fin,
+                "to_create": team_to_create,
+                "to_update": state.to_update,
+                "to_delete": state.to_delete,
+                "preserved": state.preserved,
+                "holidays_applied": team_holidays_applied,
+                "regenerated": team_regenerated,
+                "conflicts_count": len(state.conflicts),
+            }
+        )
+
+    if not dry_run:
+        if all_delete_objs:
+            for obj in all_delete_objs:
+                await db.delete(obj)
+            await db.flush()
+        for existing, target in all_updates:
+            existing.poste_id = target.poste_id
+            existing.type_horaire_id = target.type_horaire_id
+            existing.plan_journalier_id = target.plan_journalier_id
+            existing.heure_debut = target.heure_debut
+            existing.heure_fin = target.heure_fin
+            existing.statut = AssignmentStatut.planifie
+            existing.is_manual = False
+            existing.override_reason = None
+            existing.override_by = None
+            existing.updated_by = current_user.id
+        if all_create_objs:
+            db.add_all(all_create_objs)
+        if all_delete_objs or all_create_objs or all_updates:
+            await db.commit()
+
+    return {
+        "equipe_id": ordered_equipe_ids[0] if len(ordered_equipe_ids) == 1 else None,
+        "equipe_ids": ordered_equipe_ids,
+        "date_debut": date_debut,
+        "date_fin": max(effective_date_fin_by_team.values()),
+        "conserver_modifications": conserver_modifications,
+        "jours_feries_mode": jours_feries_mode,
+        "dry_run": dry_run,
+        "to_create": total_to_create,
+        "to_update": total_to_update,
+        "to_delete": total_to_delete,
+        "preserved": total_preserved,
+        "holidays_applied": total_holidays_applied,
+        "regenerated": total_regenerated,
+        "conflicts": all_conflicts,
+        "per_team": per_team,
+    }
 
 
 async def regenerate_planning(
@@ -466,190 +886,13 @@ async def regenerate_planning(
     dry_run: bool = False,
 ) -> dict[str, Any]:
     """Régénère le planning d'une équipe à partir de date_debut sans toucher au passé."""
-    team_exists = (
-        await db.execute(select(Team.id).where(Team.id == equipe_id))
-    ).scalar_one_or_none()
-    if team_exists is None:
-        raise AppError(404, "Équipe introuvable", "NOT_FOUND", field="equipe_id")
-
-    if date_fin is None:
-        last_day = _last_day_of_month(date_debut)
-        max_existing = (
-            await db.execute(
-                select(func.max(Assignment.date)).where(
-                    Assignment.equipe_id == equipe_id,
-                    Assignment.date >= date_debut,
-                )
-            )
-        ).scalar_one_or_none()
-        effective_date_fin = (
-            max(max_existing, last_day) if max_existing is not None else last_day
-        )
-    else:
-        effective_date_fin = date_fin
-
-    if effective_date_fin < date_debut:
-        raise AppError(
-            422,
-            "La date de fin doit être postérieure ou égale à la date de début",
-            "VALIDATION_ERROR",
-            field="date_fin",
-        )
-    if (effective_date_fin - date_debut).days > 730:
-        raise AppError(
-            422,
-            "La période de régénération ne peut pas dépasser 730 jours",
-            "VALIDATION_ERROR",
-            field="date_fin",
-        )
-
-    existing_rows = list(
-        (
-            await db.execute(
-                select(Assignment).where(
-                    Assignment.equipe_id == equipe_id,
-                    Assignment.date >= date_debut,
-                    Assignment.date <= effective_date_fin,
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
-    existing_by_key: dict[tuple[int, date, DemiJournee], Assignment] = {
-        (a.user_id, a.date, a.demi_journee): a for a in existing_rows
-    }
-
-    targets, _raw_holidays_applied, conflicts = await compute_target_assignments(
-        db,
-        equipe_id,
-        date_debut,
-        effective_date_fin,
+    return await regenerate_planning_multi(
+        db=db,
+        equipe_ids=[equipe_id],
+        date_debut=date_debut,
+        date_fin=date_fin,
+        current_user=current_user,
+        conserver_modifications=conserver_modifications,
         jours_feries_mode=jours_feries_mode,
+        dry_run=dry_run,
     )
-
-    other_team_by_key: dict[tuple[int, date, DemiJournee], Assignment] = {}
-    if targets:
-        target_user_ids = {user_id for user_id, _, _ in targets}
-        other_rows = (
-            await db.execute(
-                select(Assignment).where(
-                    Assignment.user_id.in_(target_user_ids),
-                    Assignment.equipe_id.is_distinct_from(equipe_id),
-                    Assignment.date >= date_debut,
-                    Assignment.date <= effective_date_fin,
-                )
-            )
-        ).scalars().all()
-        other_team_by_key = {
-            (a.user_id, a.date, a.demi_journee): a for a in other_rows
-        }
-
-    to_create = 0
-    to_update = 0
-    to_delete = 0
-    preserved = 0
-    holidays_applied = 0
-    regenerated = 0
-
-    to_create_objs: list[Assignment] = []
-    to_delete_objs: list[Assignment] = []
-
-    for key, existing in existing_by_key.items():
-        if existing.is_manual and conserver_modifications:
-            preserved += 1
-            continue
-
-        target = targets.get(key)
-        if target is not None:
-            to_update += 1
-            regenerated += 1
-            if target.is_holiday:
-                holidays_applied += 1
-            if not dry_run:
-                existing.poste_id = target.poste_id
-                existing.type_horaire_id = target.type_horaire_id
-                existing.plan_journalier_id = target.plan_journalier_id
-                existing.heure_debut = target.heure_debut
-                existing.heure_fin = target.heure_fin
-                existing.statut = AssignmentStatut.planifie
-                existing.is_manual = False
-                existing.override_reason = None
-                existing.override_by = None
-                existing.updated_by = current_user.id
-        else:
-            to_delete += 1
-            if not dry_run:
-                to_delete_objs.append(existing)
-
-    for key, target in targets.items():
-        if key in existing_by_key:
-            continue
-
-        other_assign = other_team_by_key.get(key)
-        if other_assign is not None:
-            team_label = (
-                f"l'équipe #{other_assign.equipe_id}"
-                if other_assign.equipe_id is not None
-                else "aucune équipe"
-            )
-            conflicts.append(
-                {
-                    "code": "OTHER_TEAM_ASSIGNMENT",
-                    "detail": (
-                        f"L'agent #{target.user_id} a déjà un créneau le {target.date.isoformat()} "
-                        f"({target.demi_journee.value}) sur {team_label}"
-                    ),
-                    "date": target.date,
-                    "user_id": target.user_id,
-                    "demi_journee": target.demi_journee.value,
-                    "poste_id": target.poste_id,
-                }
-            )
-            continue
-
-        to_create += 1
-        regenerated += 1
-        if target.is_holiday:
-            holidays_applied += 1
-        if not dry_run:
-            to_create_objs.append(
-                Assignment(
-                    user_id=target.user_id,
-                    equipe_id=target.equipe_id,
-                    poste_id=target.poste_id,
-                    date=target.date,
-                    demi_journee=target.demi_journee,
-                    type_horaire_id=target.type_horaire_id,
-                    plan_journalier_id=target.plan_journalier_id,
-                    heure_debut=target.heure_debut,
-                    heure_fin=target.heure_fin,
-                    statut=AssignmentStatut.planifie,
-                    is_manual=False,
-                    created_by=current_user.id,
-                )
-            )
-
-    if not dry_run:
-        for obj in to_delete_objs:
-            await db.delete(obj)
-        if to_create_objs:
-            db.add_all(to_create_objs)
-        if to_delete_objs or to_create_objs or to_update > 0:
-            await db.commit()
-
-    return {
-        "equipe_id": equipe_id,
-        "date_debut": date_debut,
-        "date_fin": effective_date_fin,
-        "conserver_modifications": conserver_modifications,
-        "jours_feries_mode": jours_feries_mode,
-        "dry_run": dry_run,
-        "to_create": to_create,
-        "to_update": to_update,
-        "to_delete": to_delete,
-        "preserved": preserved,
-        "holidays_applied": holidays_applied,
-        "regenerated": regenerated,
-        "conflicts": conflicts,
-    }

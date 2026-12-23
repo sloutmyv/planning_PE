@@ -16,10 +16,56 @@ class PlanningConflictOut(BaseModel):
     user_id: int | None = None
     demi_journee: str | None = None
     poste_id: int | None = None
+    equipe_id: int | None = None
 
 
-class PlanningGenerateRequest(BaseModel):
+class TeamGenerateSummaryOut(BaseModel):
     equipe_id: int
+    equipe_nom: str
+    generated: int
+    holidays_applied: int
+    skipped_existing: int
+    conflicts_count: int
+
+
+class TeamRegenerateSummaryOut(BaseModel):
+    equipe_id: int
+    equipe_nom: str
+    date_fin: datetime.date
+    to_create: int
+    to_update: int
+    to_delete: int
+    preserved: int
+    holidays_applied: int
+    regenerated: int
+    conflicts_count: int
+
+
+class _MultiTeamPlanningRequest(BaseModel):
+    equipe_id: int | None = None
+    equipe_ids: list[int] | None = None
+
+    @model_validator(mode="after")
+    def validate_teams(self) -> "_MultiTeamPlanningRequest":
+        if self.equipe_ids is not None:
+            if not self.equipe_ids:
+                raise ValueError("Veuillez sélectionner au moins une équipe")
+            deduped = list(dict.fromkeys(self.equipe_ids))
+            if self.equipe_id is not None and self.equipe_id not in deduped:
+                raise ValueError("equipe_id doit appartenir à equipe_ids")
+            self.equipe_ids = deduped
+        elif self.equipe_id is not None:
+            self.equipe_ids = [self.equipe_id]
+        else:
+            raise ValueError("Veuillez sélectionner au moins une équipe")
+        return self
+
+    @property
+    def resolved_equipe_ids(self) -> list[int]:
+        return list(self.equipe_ids or [])
+
+
+class PlanningGenerateRequest(_MultiTeamPlanningRequest):
     date_debut: datetime.date
     date_fin: datetime.date
     jours_feries_mode: JoursFeriesMode = "poste"
@@ -39,7 +85,8 @@ class PlanningGenerateRequest(BaseModel):
 
 
 class PlanningGenerateOut(BaseModel):
-    equipe_id: int
+    equipe_id: int | None
+    equipe_ids: list[int]
     date_debut: datetime.date
     date_fin: datetime.date
     dry_run: bool
@@ -47,10 +94,10 @@ class PlanningGenerateOut(BaseModel):
     holidays_applied: int
     skipped_existing: int
     conflicts: list[PlanningConflictOut]
+    per_team: list[TeamGenerateSummaryOut]
 
 
-class PlanningRegenerateRequest(BaseModel):
-    equipe_id: int
+class PlanningRegenerateRequest(_MultiTeamPlanningRequest):
     date_debut: datetime.date
     date_fin: datetime.date | None = None
     conserver_modifications: bool = True
@@ -72,7 +119,8 @@ class PlanningRegenerateRequest(BaseModel):
 
 
 class PlanningRegenerateOut(BaseModel):
-    equipe_id: int
+    equipe_id: int | None
+    equipe_ids: list[int]
     date_debut: datetime.date
     date_fin: datetime.date
     conserver_modifications: bool
@@ -85,6 +133,7 @@ class PlanningRegenerateOut(BaseModel):
     holidays_applied: int
     regenerated: int
     conflicts: list[PlanningConflictOut]
+    per_team: list[TeamRegenerateSummaryOut]
 
 
 class AssignmentOut(BaseModel):

@@ -428,12 +428,19 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Objectif** : Simplifier et fiabiliser les écrans d'affectations (`/admin/affectations`) en imposant le filtre `Service` en tête des modales et en supportant la génération/régénération multi-équipes atomique avec réconciliation indépendante de l'ordre.
 
 **Livrables** :
-- [ ] Onglets « Agents → Postes » et « Plans → Postes » sans compteurs numériques
-- [ ] Champ `Service` obligatoire en tête des modales de création agent→poste et plan→poste (filtrage en cascade `Service → Équipe → Poste`, regroupement agents du service / autres services dans la modale agent, plans filtrés par service dans la modale plan, rappel explicite `Service` dans les modales d'édition)
-- [ ] API `POST /api/v1/planning/generate` et `POST /api/v1/planning/regenerate` multi-équipes : `equipe_ids` (liste non vide, dédupliquée, atomique ; `equipe_id` conservé pour rétrocompatibilité), `equipe_id` nullable en réponse, `per_team` (`TeamGenerateSummaryOut` / `TeamRegenerateSummaryOut`), `equipe_id` optionnel sur `PlanningConflictOut`
-- [ ] Réconciliation en 2 passes sur `POST /api/v1/planning/regenerate` multi-équipes (mutation inter-équipes dans le même lot sans faux conflit `OTHER_TEAM_ASSIGNMENT`)
-- [ ] Onglet « Génération & Régénération » : sélection multi-équipes (filtre rapide par service, boutons « Tout sélectionner » / « Tout désélectionner »), récapitulatif global et détail par équipe (`per_team`), invalidation complète de l'aperçu d'impact à tout changement de paramètre
-- [ ] Retrait du tableau « Aperçu des créneaux générés » et du bouton « Voir les créneaux » (visualisation différée à la vue planning Phase 4)
+- [x] Onglets « Agents → Postes » et « Plans → Postes » sans compteurs numériques
+- [x] Champ `Service` obligatoire en tête des modales de création agent→poste et plan→poste (filtrage en cascade `Service → Équipe → Poste`, regroupement agents du service / autres services dans la modale agent, plans filtrés par service dans la modale plan, rappel explicite `Service` dans les modales d'édition)
+- [x] API `POST /api/v1/planning/generate` et `POST /api/v1/planning/regenerate` multi-équipes : `equipe_ids` (liste non vide, dédupliquée, atomique ; `equipe_id` conservé pour rétrocompatibilité), `equipe_id` nullable en réponse, `per_team` (`TeamGenerateSummaryOut` / `TeamRegenerateSummaryOut`), `equipe_id` optionnel sur `PlanningConflictOut`
+- [x] Réconciliation en 2 passes sur `POST /api/v1/planning/regenerate` multi-équipes (mutation inter-équipes dans le même lot sans faux conflit `OTHER_TEAM_ASSIGNMENT`)
+- [x] Onglet « Génération & Régénération » : sélection multi-équipes (filtre rapide par service, boutons « Tout sélectionner » / « Tout désélectionner »), récapitulatif global et détail par équipe (`per_team`), invalidation complète de l'aperçu d'impact à tout changement de paramètre
+- [x] Retrait du tableau « Aperçu des créneaux générés » et du bouton « Voir les créneaux » (visualisation différée à la vue planning Phase 4)
+
+**Validation (2026-12-23)** :
+- Build Docker `planning-pe:dev` : OK (`tsc` / `npm run build` OK)
+- Vitest (`frontend-test`) : 8 fichiers / 27 tests passés (`3.96s`)
+- Revue de code Bloc 3.4 (`Gemini Helium Low`) : 0 bloquant, 0 mineur
+- Pytest (`planning_pe_test`, Redis `/1`) : 92/92 passés en `43.75s` (5 warnings préexistants)
+- Contrôles live non destructifs (`:8080`, `planning_pe`) : health OK (`db: connected`, `redis: connected`), `POST /api/v1/planning/generate` (`equipe_ids: [1]`, `dry_run: true`, `2026-12-01` → `2026-12-07`) 200 avec `per_team` (`QUART A`, `skipped_existing: 12`), `POST /api/v1/planning/regenerate` (`equipe_ids: [1]`, `dry_run: true`, `date_fin: null` étendue à `2027-02-26`) 200 avec `per_team` (`QUART A`, `to_update: 176`, `conflicts: []`), toutes les données live préservées (2 services, 7 départements, 1 équipe, 22 postes, 62 agents, 28 shift types, 24 jours fériés, 4 affectations agents, 4 affectations plans, 2 roulements journaliers, 1 plan roulement, 4 `equipe_postes`, 176 `assignments`)
 
 **Critères d'acceptation** :
 - Les onglets « Agents → Postes » et « Plans → Postes » n'affichent aucun compteur numérique
@@ -691,7 +698,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 3 | 3.1 Affectations | Validé | 2026-12-22 | 2026-12-22 | da30e8f |
 | 3 | 3.2 Génération | Validé | 2026-12-22 | 2026-12-22 | 73c7b65 |
 | 3 | 3.3 Régénération | Validé | 2026-12-22 | 2026-12-22 | 8b3fb15 |
-| 3 | 3.4 Raffinements affect. | En cours | 2026-12-23 | — | — |
+| 3 | 3.4 Raffinements affect. | Validé | 2026-12-23 | 2026-12-23 | — |
 | 4 | 4.1 Grille | À faire | — | — | — |
 | 4 | 4.2 Modif demi-j | À faire | — | — | — |
 | 4 | 4.3 Filtres | À faire | — | — | — |

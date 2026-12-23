@@ -1130,6 +1130,28 @@ export type JoursFeriesMode = "poste" | "tous" | "aucun";
 export type DemiJournee = "07-19" | "19-07";
 export type AssignmentStatut = "planifie" | "confirme" | "realise" | "annule" | "absent";
 
+export interface TeamGenerateSummary {
+  equipe_id: number;
+  equipe_nom: string;
+  generated: number;
+  holidays_applied: number;
+  skipped_existing: number;
+  conflicts_count: number;
+}
+
+export interface TeamRegenerateSummary {
+  equipe_id: number;
+  equipe_nom: string;
+  date_fin: string;
+  to_create: number;
+  to_update: number;
+  to_delete: number;
+  preserved: number;
+  holidays_applied: number;
+  regenerated: number;
+  conflicts_count: number;
+}
+
 export interface PlanningConflict {
   code: string;
   detail: string;
@@ -1137,10 +1159,12 @@ export interface PlanningConflict {
   user_id: number | null;
   demi_journee: string | null;
   poste_id: number | null;
+  equipe_id?: number | null;
 }
 
 export interface GeneratePlanningPayload {
-  equipe_id: number;
+  equipe_id?: number;
+  equipe_ids?: number[];
   date_debut: string;
   date_fin: string;
   jours_feries_mode: JoursFeriesMode;
@@ -1148,7 +1172,9 @@ export interface GeneratePlanningPayload {
 }
 
 export interface GeneratePlanningResult {
-  equipe_id: number;
+  equipe_id: number | null;
+  equipe_ids: number[];
+  per_team: TeamGenerateSummary[];
   date_debut: string;
   date_fin: string;
   dry_run: boolean;
@@ -1159,7 +1185,8 @@ export interface GeneratePlanningResult {
 }
 
 export interface RegeneratePlanningPayload {
-  equipe_id: number;
+  equipe_id?: number;
+  equipe_ids?: number[];
   date_debut: string;
   date_fin?: string | null;
   conserver_modifications: boolean;
@@ -1168,7 +1195,9 @@ export interface RegeneratePlanningPayload {
 }
 
 export interface RegeneratePlanningResult {
-  equipe_id: number;
+  equipe_id: number | null;
+  equipe_ids: number[];
+  per_team: TeamRegenerateSummary[];
   date_debut: string;
   date_fin: string;
   conserver_modifications: boolean;

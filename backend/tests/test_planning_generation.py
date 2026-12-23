@@ -1708,3 +1708,440 @@ async def test_regenerate_rbac_403_and_permissions(
             json={**payload, "equipe_id": 999999},
         )
     ).status_code == 404
+
+
+async def test_multi_team_generate_dry_run_and_real(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+    db_session: AsyncSession,
+) -> None:
+    """POST /generate multi-équipes : dry_run=True puis False, totaux agrégés et per_team."""
+    env = await _seed_planning_env(db_session)
+
+    ep_other = EquipePoste(equipe_id=env["t1_other"].id, poste_id=env["p2"].id, ordre=1)
+    db_session.add(ep_other)
+    await db_session.flush()
+
+    # t1 : agent1 sur p1 (ancre 2026-03-02 -> S2 du 09 au 11/03 : 09/03 NUIT, 10/03 JT = 2)
+    # t1_other : agent2 sur p2 (ancre 2026-03-09 -> S1 du 09 au 11/03 : 09/03 JT, 10/03 JT+NUIT, 11/03 REPOS = 4)
+    db_session.add_all(
+        [
+            AffectationAgentPoste(
+                user_id=env["agent1"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date_debut=date(2026, 3, 1),
+                date_fin=None,
+            ),
+            AffectationPlanPoste(
+                plan_roulement_id=env["plan_2w"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date_debut=date(2026, 3, 2),
+                date_fin=None,
+            ),
+            AffectationAgentPoste(
+                user_id=env["agent2"].id,
+                equipe_id=env["t1_other"].id,
+                poste_id=env["p2"].id,
+                date_debut=date(2026, 3, 1),
+                date_fin=None,
+            ),
+            AffectationPlanPoste(
+                plan_roulement_id=env["plan_2w"].id,
+                equipe_id=env["t1_other"].id,
+                poste_id=env["p2"].id,
+                date_debut=date(2026, 3, 9),
+                date_fin=None,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    dry_resp = await api_client.post(
+        "/api/v1/planning/generate",
+        headers=admin_auth_headers,
+        json={
+            "equipe_ids": [env["t1"].id, env["t1_other"].id, env["t1"].id],
+            "date_debut": "2026-03-09",
+            "date_fin": "2026-03-11",
+            "dry_run": True,
+        },
+    )
+    assert dry_resp.status_code == 200
+    dry_data = dry_resp.json()
+    assert dry_data["equipe_id"] is None
+    assert dry_data["equipe_ids"] == [env["t1"].id, env["t1_other"].id]
+    assert dry_data["dry_run"] is True
+    assert dry_data["generated"] == 6
+    assert dry_data["holidays_applied"] == 0
+    assert dry_data["skipped_existing"] == 0
+    assert dry_data["conflicts"] == []
+    assert dry_data["per_team"] == [
+        {
+            "equipe_id": env["t1"].id,
+            "equipe_nom": env["t1"].nom,
+            "generated": 2,
+            "holidays_applied": 0,
+            "skipped_existing": 0,
+            "conflicts_count": 0,
+        },
+        {
+            "equipe_id": env["t1_other"].id,
+            "equipe_nom": env["t1_other"].nom,
+            "generated": 4,
+            "holidays_applied": 0,
+            "skipped_existing": 0,
+            "conflicts_count": 0,
+        },
+    ]
+
+    db_count_after_dry = int(
+        (await db_session.execute(select(func.count(Assignment.id)))).scalar_one()
+    )
+    assert db_count_after_dry == 0
+
+    real_resp = await api_client.post(
+        "/api/v1/planning/generate",
+        headers=admin_auth_headers,
+        json={
+            "equipe_ids": [env["t1"].id, env["t1_other"].id],
+            "date_debut": "2026-03-09",
+            "date_fin": "2026-03-11",
+            "dry_run": False,
+        },
+    )
+    assert real_resp.status_code == 200
+    real_data = real_resp.json()
+    assert real_data["dry_run"] is False
+    assert real_data["equipe_id"] is None
+    assert real_data["equipe_ids"] == [env["t1"].id, env["t1_other"].id]
+    assert real_data["generated"] == 6
+    assert real_data["per_team"] == dry_data["per_team"]
+
+    t1_count = int(
+        (
+            await db_session.execute(
+                select(func.count(Assignment.id)).where(
+                    Assignment.equipe_id == env["t1"].id
+                )
+            )
+        ).scalar_one()
+    )
+    t_other_count = int(
+        (
+            await db_session.execute(
+                select(func.count(Assignment.id)).where(
+                    Assignment.equipe_id == env["t1_other"].id
+                )
+            )
+        ).scalar_one()
+    )
+    assert t1_count == 2
+    assert t_other_count == 4
+
+
+async def test_multi_team_regenerate_reverse_order_agent_transfer(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+    db_session: AsyncSession,
+) -> None:
+    """POST /regenerate multi-équipes dans l'ordre inverse d'une mutation team1 -> team2."""
+    env = await _seed_planning_env(db_session)
+    team1 = env["t1"]
+    team2 = env["t1_other"]
+
+    db_session.add(EquipePoste(equipe_id=team2.id, poste_id=env["p2"].id, ordre=1))
+    await db_session.flush()
+
+    # agent1 muté de team1 vers team2 le 2026-03-09 :
+    # - team1 : affectation terminée le 2026-03-08 ; créneaux passés (< 09/03) + obsolètes (>= 09/03)
+    # - team2 : nouvelle affectation à partir du 2026-03-09 (ancre 09/03 -> S1 : 09/03 JT, 10/03 JT+NUIT, 11/03 REPOS = 4)
+    db_session.add_all(
+        [
+            AffectationAgentPoste(
+                user_id=env["agent1"].id,
+                equipe_id=team1.id,
+                poste_id=env["p1"].id,
+                date_debut=date(2026, 3, 1),
+                date_fin=date(2026, 3, 8),
+            ),
+            AffectationPlanPoste(
+                plan_roulement_id=env["plan_2w"].id,
+                equipe_id=team1.id,
+                poste_id=env["p1"].id,
+                date_debut=date(2026, 3, 2),
+                date_fin=None,
+            ),
+            AffectationAgentPoste(
+                user_id=env["agent1"].id,
+                equipe_id=team2.id,
+                poste_id=env["p2"].id,
+                date_debut=date(2026, 3, 9),
+                date_fin=None,
+            ),
+            AffectationPlanPoste(
+                plan_roulement_id=env["plan_2w"].id,
+                equipe_id=team2.id,
+                poste_id=env["p2"].id,
+                date_debut=date(2026, 3, 9),
+                date_fin=None,
+            ),
+            # Passé < 2026-03-09 sur team1 -> doit rester strictement intact
+            Assignment(
+                user_id=env["agent1"].id,
+                equipe_id=team1.id,
+                poste_id=env["p1"].id,
+                date=date(2026, 3, 2),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=env["st_jt"].id,
+                statut=AssignmentStatut.planifie,
+                is_manual=False,
+            ),
+            Assignment(
+                user_id=env["agent1"].id,
+                equipe_id=team1.id,
+                poste_id=env["p1"].id,
+                date=date(2026, 3, 3),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=env["st_repos"].id,
+                statut=AssignmentStatut.confirme,
+                is_manual=True,
+                override_reason="Passé team1",
+            ),
+            # Obsolètes sur team1 (>= 2026-03-09), en collision directe avec les nouveaux créneaux team2
+            Assignment(
+                user_id=env["agent1"].id,
+                equipe_id=team1.id,
+                poste_id=env["p1"].id,
+                date=date(2026, 3, 9),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=env["st_jt"].id,
+                statut=AssignmentStatut.planifie,
+                is_manual=False,
+            ),
+            Assignment(
+                user_id=env["agent1"].id,
+                equipe_id=team1.id,
+                poste_id=env["p1"].id,
+                date=date(2026, 3, 10),
+                demi_journee=DemiJournee.nuit,
+                type_horaire_id=env["st_nuit"].id,
+                statut=AssignmentStatut.planifie,
+                is_manual=False,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    payload = {
+        "equipe_ids": [team2.id, team1.id],
+        "date_debut": "2026-03-09",
+        "date_fin": "2026-03-11",
+        "conserver_modifications": True,
+    }
+
+    dry_resp = await api_client.post(
+        "/api/v1/planning/regenerate",
+        headers=admin_auth_headers,
+        json={**payload, "dry_run": True},
+    )
+    assert dry_resp.status_code == 200
+    dry_data = dry_resp.json()
+    assert dry_data["dry_run"] is True
+    assert dry_data["equipe_id"] is None
+    assert dry_data["equipe_ids"] == [team2.id, team1.id]
+    assert dry_data["conflicts"] == []
+
+    # Aucune modification en DB après dry_run=True
+    rows_after_dry = (await db_session.execute(select(Assignment))).scalars().all()
+    assert len(rows_after_dry) == 4
+    assert all(r.equipe_id == team1.id for r in rows_after_dry)
+
+    real_resp = await api_client.post(
+        "/api/v1/planning/regenerate",
+        headers=admin_auth_headers,
+        json={**payload, "dry_run": False},
+    )
+    assert real_resp.status_code == 200
+    real_data = real_resp.json()
+    assert real_data["dry_run"] is False
+
+    for field in (
+        "equipe_id",
+        "equipe_ids",
+        "date_fin",
+        "to_create",
+        "to_update",
+        "to_delete",
+        "preserved",
+        "holidays_applied",
+        "regenerated",
+        "conflicts",
+        "per_team",
+    ):
+        assert dry_data[field] == real_data[field]
+
+    assert real_data["to_create"] == 4
+    assert real_data["to_delete"] == 2
+    assert real_data["to_update"] == 0
+    assert real_data["preserved"] == 0
+    assert real_data["regenerated"] == 4
+    assert real_data["per_team"] == [
+        {
+            "equipe_id": team2.id,
+            "equipe_nom": team2.nom,
+            "date_fin": "2026-03-11",
+            "to_create": 4,
+            "to_update": 0,
+            "to_delete": 0,
+            "preserved": 0,
+            "holidays_applied": 0,
+            "regenerated": 4,
+            "conflicts_count": 0,
+        },
+        {
+            "equipe_id": team1.id,
+            "equipe_nom": team1.nom,
+            "date_fin": "2026-03-11",
+            "to_create": 0,
+            "to_update": 0,
+            "to_delete": 2,
+            "preserved": 0,
+            "holidays_applied": 0,
+            "regenerated": 0,
+            "conflicts_count": 0,
+        },
+    ]
+
+    # Passé < 2026-03-09 intact sur team1
+    past_team1 = (
+        await db_session.execute(
+            select(Assignment)
+            .where(Assignment.date < date(2026, 3, 9))
+            .order_by(Assignment.date.asc())
+        )
+    ).scalars().all()
+    assert len(past_team1) == 2
+    assert all(r.equipe_id == team1.id for r in past_team1)
+    assert past_team1[1].override_reason == "Passé team1"
+
+    # >= 2026-03-09 : plus aucun créneau sur team1, 4 créneaux créés sur team2
+    future_rows = (
+        await db_session.execute(
+            select(Assignment)
+            .where(Assignment.date >= date(2026, 3, 9))
+            .order_by(Assignment.date.asc(), Assignment.demi_journee.asc())
+        )
+    ).scalars().all()
+    assert len(future_rows) == 4
+    assert all(r.equipe_id == team2.id for r in future_rows)
+
+
+async def test_multi_team_validation_errors_422(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+    db_session: AsyncSession,
+) -> None:
+    """Validation 422 si equipe_ids=[], ni equipe_id ni equipe_ids, ou equipe_id hors equipe_ids."""
+    env = await _seed_planning_env(db_session)
+
+    for endpoint, base_payload in (
+        ("/api/v1/planning/generate", {"date_debut": "2026-03-09", "date_fin": "2026-03-11"}),
+        ("/api/v1/planning/regenerate", {"date_debut": "2026-03-09", "date_fin": "2026-03-11"}),
+    ):
+        assert (
+            await api_client.post(
+                endpoint,
+                headers=admin_auth_headers,
+                json={**base_payload, "equipe_ids": []},
+            )
+        ).status_code == 422
+
+        assert (
+            await api_client.post(
+                endpoint,
+                headers=admin_auth_headers,
+                json=base_payload,
+            )
+        ).status_code == 422
+
+        assert (
+            await api_client.post(
+                endpoint,
+                headers=admin_auth_headers,
+                json={
+                    **base_payload,
+                    "equipe_id": env["t1"].id,
+                    "equipe_ids": [env["t1_other"].id],
+                },
+            )
+        ).status_code == 422
+
+
+async def test_multi_team_atomic_rbac_403(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    """RBAC 403 atomique : une équipe autorisée + une équipe d'un autre service -> 0 écriture DB."""
+    env = await _seed_planning_env(db_session)
+
+    cadre_s1 = User(
+        matricule="CAD_MULTI_S1",
+        nom="Cadre",
+        prenom="Multi",
+        role=UserRole.cadre,
+        service_id=env["s1"].id,
+    )
+    db_session.add(cadre_s1)
+
+    # t1 a un agent et un plan actifs -> générerait sans contrôle RBAC atomique
+    db_session.add_all(
+        [
+            AffectationAgentPoste(
+                user_id=env["agent1"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date_debut=date(2026, 3, 1),
+                date_fin=None,
+            ),
+            AffectationPlanPoste(
+                plan_roulement_id=env["plan_2w"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date_debut=date(2026, 3, 2),
+                date_fin=None,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    # t1 (s1, autorisé) + t2 (s2, interdit) -> 403 et 0 ligne écrite
+    gen_resp = await api_client.post(
+        "/api/v1/planning/generate",
+        headers=_auth_headers(cadre_s1),
+        json={
+            "equipe_ids": [env["t1"].id, env["t2"].id],
+            "date_debut": "2026-03-09",
+            "date_fin": "2026-03-11",
+            "dry_run": False,
+        },
+    )
+    assert gen_resp.status_code == 403
+
+    regen_resp = await api_client.post(
+        "/api/v1/planning/regenerate",
+        headers=_auth_headers(cadre_s1),
+        json={
+            "equipe_ids": [env["t1"].id, env["t2"].id],
+            "date_debut": "2026-03-09",
+            "date_fin": "2026-03-11",
+            "dry_run": False,
+        },
+    )
+    assert regen_resp.status_code == 403
+
+    db_count = int(
+        (await db_session.execute(select(func.count(Assignment.id)))).scalar_one()
+    )
+    assert db_count == 0

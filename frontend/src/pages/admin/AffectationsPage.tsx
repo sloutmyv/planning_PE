@@ -14,6 +14,7 @@ import { DeleteIconButton, EditIconButton } from "../../components/admin/ActionI
 import ConfirmDialog from "../../components/admin/ConfirmDialog";
 import Modal from "../../components/admin/Modal";
 import Pagination from "../../components/admin/Pagination";
+import TeamMultiSelect from "../../components/admin/TeamMultiSelect";
 import {
   createAgentPosteAffectation,
   createPlanPosteAffectation,
@@ -25,7 +26,6 @@ import {
   listAgents,
   listDepartements,
   listEquipes,
-  listPlanningAssignments,
   listPlansRoulement,
   listServices,
   regeneratePlanning,
@@ -35,11 +35,9 @@ import {
   type AffectationPlanPoste,
   type AffectationStatus,
   type Agent,
-  type AssignmentStatut,
   type Departement,
   type GeneratePlanningResult,
   type JoursFeriesMode,
-  type PlanningAssignment,
   type PlanRoulement,
   type RegeneratePlanningResult,
   type Service,
@@ -75,32 +73,6 @@ const AFFECTATION_TABS: TabDefinition[] = [
     createLabel: "",
   },
 ];
-
-const ASSIGNMENT_STATUT_CONFIG: Record<
-  AssignmentStatut,
-  { label: string; className: string }
-> = {
-  planifie: {
-    label: "Planifié",
-    className: "bg-blue-50 text-blue-700 border-blue-200",
-  },
-  confirme: {
-    label: "Confirmé",
-    className: "bg-emerald-50 text-emerald-700 border-emerald-200",
-  },
-  realise: {
-    label: "Réalisé",
-    className: "bg-slate-100 text-slate-700 border-slate-200",
-  },
-  annule: {
-    label: "Annulé",
-    className: "bg-amber-50 text-amber-700 border-amber-200",
-  },
-  absent: {
-    label: "Absent",
-    className: "bg-red-50 text-red-700 border-red-200",
-  },
-};
 
 function firstDayOfCurrentMonthIso(): string {
   const now = new Date();
@@ -171,6 +143,7 @@ function isPosteOccupied(poste: TeamCompositionPoste): boolean {
 }
 
 interface AgentFormState {
+  service_id: string;
   user_id: string;
   equipe_id: string;
   poste_id: string;
@@ -179,6 +152,7 @@ interface AgentFormState {
 }
 
 interface PlanFormState {
+  service_id: string;
   equipe_id: string;
   poste_id: string;
   plan_roulement_id: string;
@@ -228,6 +202,7 @@ export default function AffectationsPage() {
     null,
   );
   const [agentForm, setAgentForm] = useState<AgentFormState>({
+    service_id: "",
     user_id: "",
     equipe_id: "",
     poste_id: "",
@@ -245,6 +220,7 @@ export default function AffectationsPage() {
     null,
   );
   const [planForm, setPlanForm] = useState<PlanFormState>({
+    service_id: "",
     equipe_id: "",
     poste_id: "",
     plan_roulement_id: "",
@@ -261,8 +237,8 @@ export default function AffectationsPage() {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
-  // Génération planning (Bloc 3.2)
-  const [genEquipeId, setGenEquipeId] = useState("");
+  // Génération planning (Bloc 3.2 / 3.4 multi-équipes)
+  const [genEquipeIds, setGenEquipeIds] = useState<number[]>([]);
   const [genDateDebut, setGenDateDebut] = useState(firstDayOfCurrentMonthIso);
   const [genDateFin, setGenDateFin] = useState(lastDayOfCurrentMonthIso);
   const [genJoursFeriesMode, setGenJoursFeriesMode] = useState<JoursFeriesMode>("poste");
@@ -271,8 +247,8 @@ export default function AffectationsPage() {
   const [genError, setGenError] = useState<string | null>(null);
   const [genResult, setGenResult] = useState<GeneratePlanningResult | null>(null);
 
-  // Régénération planning (Bloc 3.3)
-  const [regenEquipeId, setRegenEquipeId] = useState("");
+  // Régénération planning (Bloc 3.3 / 3.4 multi-équipes)
+  const [regenEquipeIds, setRegenEquipeIds] = useState<number[]>([]);
   const [regenDateDebut, setRegenDateDebut] = useState(todayIso);
   const [regenDateFin, setRegenDateFin] = useState("");
   const [regenConserverModifs, setRegenConserverModifs] = useState(true);
@@ -285,12 +261,6 @@ export default function AffectationsPage() {
   const [regenPreviewSignature, setRegenPreviewSignature] = useState<string | null>(
     null,
   );
-
-  const [previewAssignments, setPreviewAssignments] = useState<PlanningAssignment[]>([]);
-  const [previewTotal, setPreviewTotal] = useState(0);
-  const [isLoadingPreview, setIsLoadingPreview] = useState(false);
-  const [previewError, setPreviewError] = useState<string | null>(null);
-  const [hasLoadedPreview, setHasLoadedPreview] = useState(false);
 
   // Chargement initial des référentiels
   useEffect(() => {
@@ -343,6 +313,22 @@ export default function AffectationsPage() {
     return map;
   }, [departements]);
 
+  const serviceNameMap = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const service of services) {
+      map.set(service.id, service.nom);
+    }
+    return map;
+  }, [services]);
+
+  const equipeNameMap = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const team of equipes) {
+      map.set(team.id, team.nom);
+    }
+    return map;
+  }, [equipes]);
+
   const filteredEquipes = useMemo(() => {
     if (!serviceFilter) {
       return equipes;
@@ -353,24 +339,58 @@ export default function AffectationsPage() {
     );
   }, [equipes, serviceFilter, deptToServiceMap]);
 
-  // Plans filtrés sur le service de l'équipe sélectionnée dans la modale plan->poste
-  const selectedPlanTeamServiceId = useMemo(() => {
-    if (!planForm.equipe_id) {
-      return null;
+  // Équipes filtrées sur le service sélectionné dans la modale Agent -> Poste
+  const agentModalEquipes = useMemo(() => {
+    if (!agentForm.service_id) {
+      return [];
     }
-    const team = equipes.find((t) => String(t.id) === planForm.equipe_id);
-    if (!team) {
-      return null;
-    }
-    return deptToServiceMap.get(team.departement_id) ?? null;
-  }, [planForm.equipe_id, equipes, deptToServiceMap]);
+    const targetServiceId = Number(agentForm.service_id);
+    return equipes.filter(
+      (team) => deptToServiceMap.get(team.departement_id) === targetServiceId,
+    );
+  }, [equipes, agentForm.service_id, deptToServiceMap]);
 
-  const availablePlansForModal = useMemo(() => {
-    if (selectedPlanTeamServiceId === null) {
-      return plans;
+  // Agents groupés par service dans la modale Agent -> Poste
+  const groupedAgentsForModal = useMemo(() => {
+    if (!agentForm.service_id) {
+      return { inService: agents, otherServices: [] as Agent[], shouldGroup: false };
     }
-    return plans.filter((plan) => plan.service_id === selectedPlanTeamServiceId);
-  }, [plans, selectedPlanTeamServiceId]);
+    const targetServiceId = Number(agentForm.service_id);
+    const inService: Agent[] = [];
+    const otherServices: Agent[] = [];
+    for (const agent of agents) {
+      if (agent.service_id === targetServiceId) {
+        inService.push(agent);
+      } else {
+        otherServices.push(agent);
+      }
+    }
+    return {
+      inService,
+      otherServices,
+      shouldGroup: otherServices.length > 0,
+    };
+  }, [agents, agentForm.service_id]);
+
+  // Équipes filtrées sur le service sélectionné dans la modale Plan -> Poste
+  const planModalEquipes = useMemo(() => {
+    if (!planForm.service_id) {
+      return [];
+    }
+    const targetServiceId = Number(planForm.service_id);
+    return equipes.filter(
+      (team) => deptToServiceMap.get(team.departement_id) === targetServiceId,
+    );
+  }, [equipes, planForm.service_id, deptToServiceMap]);
+
+  // Plans filtrés sur le service sélectionné dans la modale Plan -> Poste
+  const availablePlansForModal = useMemo(() => {
+    if (!planForm.service_id) {
+      return [];
+    }
+    const targetServiceId = Number(planForm.service_id);
+    return plans.filter((plan) => plan.service_id === targetServiceId);
+  }, [plans, planForm.service_id]);
 
   const currentPage = activeTab === "agent_poste" ? pageAgent : pagePlan;
 
@@ -495,12 +515,30 @@ export default function AffectationsPage() {
     setPagePlan(1);
   };
 
+  const resolveInitialServiceId = (): string => {
+    if (serviceFilter) {
+      return serviceFilter;
+    }
+    if (equipeFilter) {
+      const team = equipes.find((t) => String(t.id) === equipeFilter);
+      if (team) {
+        const svcId = deptToServiceMap.get(team.departement_id);
+        if (svcId !== undefined) {
+          return String(svcId);
+        }
+      }
+    }
+    return "";
+  };
+
   // Ouverture modales création
   const openCreateAgentModal = () => {
+    const initialServiceId = resolveInitialServiceId();
     setEditingAgentItem(null);
     setAgentForm({
+      service_id: initialServiceId,
       user_id: "",
-      equipe_id: equipeFilter || "",
+      equipe_id: initialServiceId ? equipeFilter || "" : "",
       poste_id: "",
       date_debut: todayIso(),
       date_fin: "",
@@ -512,6 +550,7 @@ export default function AffectationsPage() {
   const openEditAgentModal = (item: AffectationAgentPoste) => {
     setEditingAgentItem(item);
     setAgentForm({
+      service_id: String(item.service_id),
       user_id: String(item.user_id),
       equipe_id: String(item.equipe_id),
       poste_id: String(item.poste_id),
@@ -523,9 +562,11 @@ export default function AffectationsPage() {
   };
 
   const openCreatePlanModal = () => {
+    const initialServiceId = resolveInitialServiceId();
     setEditingPlanItem(null);
     setPlanForm({
-      equipe_id: equipeFilter || "",
+      service_id: initialServiceId,
+      equipe_id: initialServiceId ? equipeFilter || "" : "",
       poste_id: "",
       plan_roulement_id: "",
       date_debut: todayIso(),
@@ -538,6 +579,7 @@ export default function AffectationsPage() {
   const openEditPlanModal = (item: AffectationPlanPoste) => {
     setEditingPlanItem(item);
     setPlanForm({
+      service_id: String(item.service_id),
       equipe_id: String(item.equipe_id),
       poste_id: String(item.poste_id),
       plan_roulement_id: String(item.plan_roulement_id),
@@ -570,8 +612,15 @@ export default function AffectationsPage() {
     }
 
     if (!editingAgentItem) {
-      if (!agentForm.user_id || !agentForm.equipe_id || !agentForm.poste_id) {
-        setAgentFormError("Veuillez sélectionner un agent, une équipe et un poste.");
+      if (
+        !agentForm.service_id ||
+        !agentForm.user_id ||
+        !agentForm.equipe_id ||
+        !agentForm.poste_id
+      ) {
+        setAgentFormError(
+          "Veuillez sélectionner un service, une équipe, un poste et un agent.",
+        );
         return;
       }
     }
@@ -617,9 +666,14 @@ export default function AffectationsPage() {
     }
 
     if (!editingPlanItem) {
-      if (!planForm.equipe_id || !planForm.poste_id || !planForm.plan_roulement_id) {
+      if (
+        !planForm.service_id ||
+        !planForm.equipe_id ||
+        !planForm.poste_id ||
+        !planForm.plan_roulement_id
+      ) {
         setPlanFormError(
-          "Veuillez sélectionner une équipe, un poste et un plan de roulement.",
+          "Veuillez sélectionner un service, une équipe, un poste et un plan de roulement.",
         );
         return;
       }
@@ -673,35 +727,9 @@ export default function AffectationsPage() {
     }
   };
 
-  const fetchPreviewAssignments = useCallback(
-    async (equipeId: number, dateDebut: string, dateFin: string) => {
-      setIsLoadingPreview(true);
-      setPreviewError(null);
-      try {
-        const res = await listPlanningAssignments({
-          equipe_id: equipeId,
-          date_debut: dateDebut,
-          date_fin: dateFin,
-          page: 1,
-          page_size: PAGE_SIZE,
-        });
-        setPreviewAssignments(res.items);
-        setPreviewTotal(res.total);
-        setHasLoadedPreview(true);
-      } catch (err) {
-        setPreviewError(
-          getErrorMessage(err, "Impossible de charger les créneaux générés."),
-        );
-      } finally {
-        setIsLoadingPreview(false);
-      }
-    },
-    [],
-  );
-
   const validateGenerationForm = (): boolean => {
-    if (!genEquipeId) {
-      setGenError("Veuillez sélectionner une équipe.");
+    if (genEquipeIds.length === 0) {
+      setGenError("Veuillez sélectionner au moins une équipe.");
       return false;
     }
     if (!genDateDebut || !genDateFin) {
@@ -720,21 +748,17 @@ export default function AffectationsPage() {
     if (!validateGenerationForm()) {
       return;
     }
-    const equipeId = Number(genEquipeId);
     setIsGenerating(true);
     setGenAction(dryRun ? "preview" : "generate");
     try {
       const result = await generatePlanning({
-        equipe_id: equipeId,
+        equipe_ids: genEquipeIds,
         date_debut: genDateDebut,
         date_fin: genDateFin,
         jours_feries_mode: genJoursFeriesMode,
         dry_run: dryRun,
       });
       setGenResult(result);
-      if (!dryRun) {
-        await fetchPreviewAssignments(equipeId, genDateDebut, genDateFin);
-      }
     } catch (err) {
       setGenError(
         getErrorMessage(
@@ -750,26 +774,19 @@ export default function AffectationsPage() {
     }
   };
 
-  const handleLoadPreviewClick = async () => {
-    setGenError(null);
-    if (!validateGenerationForm()) {
-      return;
-    }
-    await fetchPreviewAssignments(Number(genEquipeId), genDateDebut, genDateFin);
-  };
-
-  const currentRegenSignature = `${regenEquipeId}|${regenDateDebut}|${regenDateFin}|${regenConserverModifs}|${regenJoursFeriesMode}`;
+  const currentRegenSignature = `${[...regenEquipeIds].sort((a, b) => a - b).join(",")}|${regenDateDebut}|${regenDateFin}|${regenConserverModifs}|${regenJoursFeriesMode}`;
   const isRegenPreviewValid =
     regenPreviewSignature !== null && regenPreviewSignature === currentRegenSignature;
 
   const invalidateRegenPreview = () => {
     setRegenPreviewSignature(null);
+    setRegenResult(null);
     setRegenError(null);
   };
 
   const validateRegenerationForm = (): boolean => {
-    if (!regenEquipeId) {
-      setRegenError("Veuillez sélectionner une équipe.");
+    if (regenEquipeIds.length === 0) {
+      setRegenError("Veuillez sélectionner au moins une équipe.");
       return false;
     }
     if (!regenDateDebut) {
@@ -793,12 +810,11 @@ export default function AffectationsPage() {
     if (!dryRun && !isRegenPreviewValid) {
       return;
     }
-    const equipeId = Number(regenEquipeId);
     setIsRegenerating(true);
     setRegenAction(dryRun ? "preview" : "apply");
     try {
       const result = await regeneratePlanning({
-        equipe_id: equipeId,
+        equipe_ids: regenEquipeIds,
         date_debut: regenDateDebut,
         date_fin: regenDateFin || null,
         conserver_modifications: regenConserverModifs,
@@ -810,7 +826,6 @@ export default function AffectationsPage() {
         setRegenPreviewSignature(currentRegenSignature);
       } else {
         setRegenPreviewSignature(null);
-        await fetchPreviewAssignments(equipeId, result.date_debut, result.date_fin);
       }
     } catch (err) {
       if (dryRun) {
@@ -868,8 +883,6 @@ export default function AffectationsPage() {
         >
           {AFFECTATION_TABS.map((tab) => {
             const isActive = activeTab === tab.id;
-            const showCount = tab.id !== "generation";
-            const count = tab.id === "agent_poste" ? agentTotal : planTotal;
             return (
               <button
                 key={tab.id}
@@ -886,17 +899,6 @@ export default function AffectationsPage() {
                 }`}
               >
                 <span>{tab.label}</span>
-                {showCount && (
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-xs font-medium ${
-                      isActive
-                        ? "bg-blue-50 text-blue-700"
-                        : "bg-slate-100 text-slate-600"
-                    }`}
-                  >
-                    {count}
-                  </span>
-                )}
               </button>
             );
           })}
@@ -959,11 +961,20 @@ export default function AffectationsPage() {
                 className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
               >
                 <option value="">Toutes les équipes</option>
-                {filteredEquipes.map((team) => (
-                  <option key={team.id} value={team.id}>
-                    {team.nom}
-                  </option>
-                ))}
+                {filteredEquipes.map((team) => {
+                  const serviceId = deptToServiceMap.get(team.departement_id);
+                  const serviceNom =
+                    serviceId !== undefined ? serviceNameMap.get(serviceId) : undefined;
+                  const label =
+                    !serviceFilter && services.length > 1 && serviceNom
+                      ? `${team.nom} — ${serviceNom}`
+                      : team.nom;
+                  return (
+                    <option key={team.id} value={team.id}>
+                      {label}
+                    </option>
+                  );
+                })}
               </select>
             </div>
 
@@ -1204,7 +1215,7 @@ export default function AffectationsPage() {
               </div>
               <div>
                 <h2 className="text-base font-semibold text-slate-900">
-                  Générer le planning d&apos;une équipe
+                  Générer le planning d&apos;une ou plusieurs équipes
                 </h2>
                 <p className="mt-0.5 text-sm text-slate-600">
                   Génère les créneaux journaliers (07-19 / 19-07) à partir des
@@ -1223,34 +1234,20 @@ export default function AffectationsPage() {
               </div>
             )}
 
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              <div>
-                <label
-                  htmlFor="gen-equipe"
-                  className="mb-1 block text-sm font-medium text-slate-700"
-                >
-                  Équipe
-                </label>
-                <select
-                  id="gen-equipe"
-                  required
-                  value={genEquipeId}
-                  onChange={(e) => {
-                    setGenEquipeId(e.target.value);
-                    setGenError(null);
-                  }}
-                  className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-                >
-                  <option value="">Sélectionner une équipe</option>
-                  {equipes.map((team) => (
-                    <option key={team.id} value={team.id}>
-                      {team.nom}
-                      {team.departement_nom ? ` (${team.departement_nom})` : ""}
-                    </option>
-                  ))}
-                </select>
-              </div>
+            <TeamMultiSelect
+              idPrefix="gen-equipes"
+              equipes={equipes}
+              departements={departements}
+              services={services}
+              selectedIds={genEquipeIds}
+              onChange={(ids) => {
+                setGenEquipeIds(ids);
+                setGenError(null);
+              }}
+              disabled={isGenerating}
+            />
 
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div>
                 <label
                   htmlFor="gen-date-debut"
@@ -1345,20 +1342,6 @@ export default function AffectationsPage() {
                 )}
                 <span>Générer le planning</span>
               </button>
-
-              <button
-                type="button"
-                disabled={isLoadingPreview}
-                onClick={() => {
-                  void handleLoadPreviewClick();
-                }}
-                className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-4 text-sm font-medium text-slate-700 hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:cursor-not-allowed disabled:opacity-60 sm:ml-auto"
-              >
-                {isLoadingPreview && (
-                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                )}
-                <span>Voir les créneaux</span>
-              </button>
             </div>
           </div>
 
@@ -1427,33 +1410,87 @@ export default function AffectationsPage() {
                 </div>
               </div>
 
+              {genResult.per_team.length > 1 && (
+                <div className="overflow-x-auto rounded-lg border border-slate-200">
+                  <table className="min-w-full divide-y divide-slate-200 text-xs">
+                    <thead className="bg-slate-50 text-left font-semibold uppercase tracking-wider text-slate-500">
+                      <tr>
+                        <th className="px-3 py-2">Équipe</th>
+                        <th className="px-3 py-2 text-right">Générés</th>
+                        <th className="px-3 py-2 text-right">Jours fériés</th>
+                        <th className="px-3 py-2 text-right">Ignorés</th>
+                        <th className="px-3 py-2 text-right">Conflits</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 bg-white">
+                      {genResult.per_team.map((teamSummary) => (
+                        <tr key={teamSummary.equipe_id}>
+                          <td className="px-3 py-2 font-medium text-slate-900">
+                            {teamSummary.equipe_nom}
+                          </td>
+                          <td className="px-3 py-2 text-right text-slate-700">
+                            {teamSummary.generated}
+                          </td>
+                          <td className="px-3 py-2 text-right text-blue-700">
+                            {teamSummary.holidays_applied}
+                          </td>
+                          <td className="px-3 py-2 text-right text-slate-600">
+                            {teamSummary.skipped_existing}
+                          </td>
+                          <td
+                            className={`px-3 py-2 text-right font-medium ${
+                              teamSummary.conflicts_count > 0
+                                ? "text-amber-700"
+                                : "text-emerald-700"
+                            }`}
+                          >
+                            {teamSummary.conflicts_count}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
               {genResult.conflicts.length > 0 && (
                 <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3 space-y-2">
                   <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-800">
                     Conflits détectés
                   </h3>
                   <ul className="space-y-1.5 text-xs text-amber-900">
-                    {genResult.conflicts.slice(0, 20).map((conflict, index) => (
-                      <li
-                        key={`${conflict.code}-${conflict.date ?? "na"}-${conflict.user_id ?? "na"}-${index}`}
-                        className="flex flex-wrap items-baseline gap-x-2"
-                      >
-                        <span className="font-mono font-semibold text-amber-800">
-                          {conflict.code}
-                        </span>
-                        {conflict.date && (
-                          <span className="text-amber-700">
-                            {formatDate(conflict.date)}
+                    {genResult.conflicts.slice(0, 20).map((conflict, index) => {
+                      const conflictTeamName =
+                        conflict.equipe_id != null
+                          ? equipeNameMap.get(conflict.equipe_id)
+                          : undefined;
+                      return (
+                        <li
+                          key={`${conflict.code}-${conflict.date ?? "na"}-${conflict.user_id ?? "na"}-${conflict.equipe_id ?? "na"}-${index}`}
+                          className="flex flex-wrap items-baseline gap-x-2"
+                        >
+                          <span className="font-mono font-semibold text-amber-800">
+                            {conflict.code}
                           </span>
-                        )}
-                        {conflict.demi_journee && (
-                          <span className="text-amber-700">
-                            ({conflict.demi_journee})
-                          </span>
-                        )}
-                        <span>{conflict.detail}</span>
-                      </li>
-                    ))}
+                          {conflictTeamName && (
+                            <span className="font-medium text-amber-800">
+                              [{conflictTeamName}]
+                            </span>
+                          )}
+                          {conflict.date && (
+                            <span className="text-amber-700">
+                              {formatDate(conflict.date)}
+                            </span>
+                          )}
+                          {conflict.demi_journee && (
+                            <span className="text-amber-700">
+                              ({conflict.demi_journee})
+                            </span>
+                          )}
+                          <span>{conflict.detail}</span>
+                        </li>
+                      );
+                    })}
                   </ul>
                   {genResult.conflicts.length > 20 && (
                     <p className="text-xs font-medium text-amber-800">
@@ -1477,8 +1514,9 @@ export default function AffectationsPage() {
                   Régénération à partir d&apos;une date
                 </h2>
                 <p className="mt-0.5 text-sm text-slate-600">
-                  Recalcule le planning d&apos;une équipe à partir d&apos;une date
-                  d&apos;effet après un changement d&apos;affectation ou de roulement.
+                  Recalcule le planning d&apos;une ou plusieurs équipes à partir
+                  d&apos;une date d&apos;effet après un changement d&apos;affectation ou
+                  de roulement.
                 </p>
               </div>
             </div>
@@ -1501,34 +1539,20 @@ export default function AffectationsPage() {
               </div>
             )}
 
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              <div>
-                <label
-                  htmlFor="regen-equipe"
-                  className="mb-1 block text-sm font-medium text-slate-700"
-                >
-                  Équipe
-                </label>
-                <select
-                  id="regen-equipe"
-                  required
-                  value={regenEquipeId}
-                  onChange={(e) => {
-                    setRegenEquipeId(e.target.value);
-                    invalidateRegenPreview();
-                  }}
-                  className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-                >
-                  <option value="">Sélectionner une équipe</option>
-                  {equipes.map((team) => (
-                    <option key={team.id} value={team.id}>
-                      {team.nom}
-                      {team.departement_nom ? ` (${team.departement_nom})` : ""}
-                    </option>
-                  ))}
-                </select>
-              </div>
+            <TeamMultiSelect
+              idPrefix="regen-equipes"
+              equipes={equipes}
+              departements={departements}
+              services={services}
+              selectedIds={regenEquipeIds}
+              onChange={(ids) => {
+                setRegenEquipeIds(ids);
+                invalidateRegenPreview();
+              }}
+              disabled={isRegenerating}
+            />
 
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div>
                 <label
                   htmlFor="regen-date-debut"
@@ -1722,33 +1746,95 @@ export default function AffectationsPage() {
                   </div>
                 </div>
 
+                {regenResult.per_team.length > 1 && (
+                  <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+                    <table className="min-w-full divide-y divide-slate-200 text-xs">
+                      <thead className="bg-slate-50 text-left font-semibold uppercase tracking-wider text-slate-500">
+                        <tr>
+                          <th className="px-3 py-2">Équipe</th>
+                          <th className="px-3 py-2 text-right">À créer</th>
+                          <th className="px-3 py-2 text-right">À maj</th>
+                          <th className="px-3 py-2 text-right">À suppr.</th>
+                          <th className="px-3 py-2 text-right">Préservés</th>
+                          <th className="px-3 py-2 text-right">Jours fériés</th>
+                          <th className="px-3 py-2 text-right">Conflits</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 bg-white">
+                        {regenResult.per_team.map((teamSummary) => (
+                          <tr key={teamSummary.equipe_id}>
+                            <td className="px-3 py-2 font-medium text-slate-900">
+                              {teamSummary.equipe_nom}
+                            </td>
+                            <td className="px-3 py-2 text-right text-emerald-700">
+                              {teamSummary.to_create}
+                            </td>
+                            <td className="px-3 py-2 text-right text-blue-700">
+                              {teamSummary.to_update}
+                            </td>
+                            <td className="px-3 py-2 text-right text-red-700">
+                              {teamSummary.to_delete}
+                            </td>
+                            <td className="px-3 py-2 text-right text-slate-600">
+                              {teamSummary.preserved}
+                            </td>
+                            <td className="px-3 py-2 text-right text-blue-700">
+                              {teamSummary.holidays_applied}
+                            </td>
+                            <td
+                              className={`px-3 py-2 text-right font-medium ${
+                                teamSummary.conflicts_count > 0
+                                  ? "text-amber-700"
+                                  : "text-emerald-700"
+                              }`}
+                            >
+                              {teamSummary.conflicts_count}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
                 {regenResult.conflicts.length > 0 && (
                   <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3 space-y-2">
                     <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-800">
                       Conflits détectés
                     </h3>
                     <ul className="space-y-1.5 text-xs text-amber-900">
-                      {regenResult.conflicts.slice(0, 20).map((conflict, index) => (
-                        <li
-                          key={`${conflict.code}-${conflict.date ?? "na"}-${conflict.user_id ?? "na"}-${index}`}
-                          className="flex flex-wrap items-baseline gap-x-2"
-                        >
-                          <span className="font-mono font-semibold text-amber-800">
-                            {conflict.code}
-                          </span>
-                          {conflict.date && (
-                            <span className="text-amber-700">
-                              {formatDate(conflict.date)}
+                      {regenResult.conflicts.slice(0, 20).map((conflict, index) => {
+                        const conflictTeamName =
+                          conflict.equipe_id != null
+                            ? equipeNameMap.get(conflict.equipe_id)
+                            : undefined;
+                        return (
+                          <li
+                            key={`${conflict.code}-${conflict.date ?? "na"}-${conflict.user_id ?? "na"}-${conflict.equipe_id ?? "na"}-${index}`}
+                            className="flex flex-wrap items-baseline gap-x-2"
+                          >
+                            <span className="font-mono font-semibold text-amber-800">
+                              {conflict.code}
                             </span>
-                          )}
-                          {conflict.demi_journee && (
-                            <span className="text-amber-700">
-                              ({conflict.demi_journee})
-                            </span>
-                          )}
-                          <span>{conflict.detail}</span>
-                        </li>
-                      ))}
+                            {conflictTeamName && (
+                              <span className="font-medium text-amber-800">
+                                [{conflictTeamName}]
+                              </span>
+                            )}
+                            {conflict.date && (
+                              <span className="text-amber-700">
+                                {formatDate(conflict.date)}
+                              </span>
+                            )}
+                            {conflict.demi_journee && (
+                              <span className="text-amber-700">
+                                ({conflict.demi_journee})
+                              </span>
+                            )}
+                            <span>{conflict.detail}</span>
+                          </li>
+                        );
+                      })}
                     </ul>
                     {regenResult.conflicts.length > 20 && (
                       <p className="text-xs font-medium text-amber-800">
@@ -1760,121 +1846,6 @@ export default function AffectationsPage() {
                 )}
               </div>
             )}
-          </div>
-
-          {/* Mini-aperçu des créneaux générés */}
-          <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
-              <h3 className="text-sm font-semibold text-slate-900">
-                Aperçu des créneaux générés
-              </h3>
-              {hasLoadedPreview && (
-                <span className="text-xs text-slate-500">
-                  {previewAssignments.length} affiché(s) sur {previewTotal}
-                </span>
-              )}
-            </div>
-
-            {previewError && (
-              <div
-                role="alert"
-                className="m-4 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-700"
-              >
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>{previewError}</span>
-              </div>
-            )}
-
-            <div className="overflow-x-auto">
-              <table className="min-w-full divide-y divide-slate-200 text-sm">
-                <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  <tr>
-                    <th className="px-4 py-3">Date</th>
-                    <th className="px-4 py-3">Demi-journée</th>
-                    <th className="px-4 py-3">Agent</th>
-                    <th className="px-4 py-3">Poste</th>
-                    <th className="px-4 py-3">Type horaire</th>
-                    <th className="px-4 py-3">Statut</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 bg-white">
-                  {isLoadingPreview ? (
-                    <tr>
-                      <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
-                        <span className="inline-flex items-center gap-2">
-                          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                          <span>Chargement des créneaux...</span>
-                        </span>
-                      </td>
-                    </tr>
-                  ) : !hasLoadedPreview ? (
-                    <tr>
-                      <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
-                        Cliquez sur « Voir les créneaux » ou lancez une génération pour
-                        afficher les créneaux enregistrés.
-                      </td>
-                    </tr>
-                  ) : previewAssignments.length === 0 ? (
-                    <tr>
-                      <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
-                        Aucun créneau trouvé pour cette équipe et cette période.
-                      </td>
-                    </tr>
-                  ) : (
-                    previewAssignments.map((assignment) => {
-                      const statutConfig =
-                        ASSIGNMENT_STATUT_CONFIG[assignment.statut] ??
-                        ASSIGNMENT_STATUT_CONFIG.planifie;
-                      return (
-                        <tr key={assignment.id} className="hover:bg-slate-50/70">
-                          <td className="px-4 py-3 whitespace-nowrap text-slate-800">
-                            {formatDate(assignment.date)}
-                          </td>
-                          <td className="px-4 py-3 whitespace-nowrap font-mono text-xs text-slate-700">
-                            {assignment.demi_journee}
-                          </td>
-                          <td className="px-4 py-3">
-                            <div className="font-medium text-slate-900">
-                              {assignment.user_prenom} {assignment.user_nom}
-                            </div>
-                            <div className="text-xs text-slate-500">
-                              {assignment.user_matricule}
-                            </div>
-                          </td>
-                          <td className="px-4 py-3 text-slate-800">
-                            {assignment.poste_nom}
-                          </td>
-                          <td className="px-4 py-3">
-                            {assignment.type_horaire_code ? (
-                              <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-medium text-slate-800">
-                                <span
-                                  className="h-2.5 w-2.5 rounded-full shrink-0"
-                                  style={{
-                                    backgroundColor:
-                                      assignment.type_horaire_couleur ?? "#64748b",
-                                  }}
-                                  aria-hidden="true"
-                                />
-                                <span>{assignment.type_horaire_code}</span>
-                              </span>
-                            ) : (
-                              <span className="text-slate-400">—</span>
-                            )}
-                          </td>
-                          <td className="px-4 py-3">
-                            <span
-                              className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium whitespace-nowrap ${statutConfig.className}`}
-                            >
-                              {statutConfig.label}
-                            </span>
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
           </div>
         </div>
       )}
@@ -1911,10 +1882,13 @@ export default function AffectationsPage() {
                 </span>
               </div>
               <div>
+                <span className="font-medium text-slate-500">Service : </span>
+                <span className="text-slate-900">{editingAgentItem.service_nom}</span>
+              </div>
+              <div>
                 <span className="font-medium text-slate-500">Équipe : </span>
                 <span className="text-slate-900">
-                  {editingAgentItem.service_nom} · {editingAgentItem.departement_nom} ·{" "}
-                  {editingAgentItem.equipe_nom}
+                  {editingAgentItem.departement_nom} · {editingAgentItem.equipe_nom}
                 </span>
               </div>
               <div>
@@ -1926,24 +1900,29 @@ export default function AffectationsPage() {
             <>
               <div>
                 <label
-                  htmlFor="agent-affectation-user"
+                  htmlFor="agent-affectation-service"
                   className="mb-1 block text-sm font-medium text-slate-700"
                 >
-                  Agent
+                  Service
                 </label>
                 <select
-                  id="agent-affectation-user"
+                  id="agent-affectation-service"
                   required
-                  value={agentForm.user_id}
+                  value={agentForm.service_id}
                   onChange={(e) =>
-                    setAgentForm((prev) => ({ ...prev, user_id: e.target.value }))
+                    setAgentForm((prev) => ({
+                      ...prev,
+                      service_id: e.target.value,
+                      equipe_id: "",
+                      poste_id: "",
+                    }))
                   }
                   className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
                 >
-                  <option value="">Sélectionner un agent</option>
-                  {agents.map((agent) => (
-                    <option key={agent.id} value={agent.id}>
-                      {agent.matricule} — {agent.prenom} {agent.nom}
+                  <option value="">Sélectionner un service</option>
+                  {services.map((service) => (
+                    <option key={service.id} value={service.id}>
+                      {service.nom}
                     </option>
                   ))}
                 </select>
@@ -1959,6 +1938,7 @@ export default function AffectationsPage() {
                 <select
                   id="agent-affectation-equipe"
                   required
+                  disabled={!agentForm.service_id}
                   value={agentForm.equipe_id}
                   onChange={(e) =>
                     setAgentForm((prev) => ({
@@ -1967,10 +1947,14 @@ export default function AffectationsPage() {
                       poste_id: "",
                     }))
                   }
-                  className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                  className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
                 >
-                  <option value="">Sélectionner une équipe</option>
-                  {equipes.map((team) => (
+                  <option value="">
+                    {!agentForm.service_id
+                      ? "Sélectionnez d'abord un service"
+                      : "Sélectionner une équipe"}
+                  </option>
+                  {agentModalEquipes.map((team) => (
                     <option key={team.id} value={team.id}>
                       {team.nom}
                       {team.departement_nom ? ` (${team.departement_nom})` : ""}
@@ -2008,6 +1992,52 @@ export default function AffectationsPage() {
                       {poste.nom} ({isPosteOccupied(poste) ? "Occupé" : "Vacant"})
                     </option>
                   ))}
+                </select>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="agent-affectation-user"
+                  className="mb-1 block text-sm font-medium text-slate-700"
+                >
+                  Agent
+                </label>
+                <select
+                  id="agent-affectation-user"
+                  required
+                  value={agentForm.user_id}
+                  onChange={(e) =>
+                    setAgentForm((prev) => ({ ...prev, user_id: e.target.value }))
+                  }
+                  className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                >
+                  <option value="">Sélectionner un agent</option>
+                  {groupedAgentsForModal.shouldGroup ? (
+                    <>
+                      {groupedAgentsForModal.inService.length > 0 && (
+                        <optgroup label="Agents du service">
+                          {groupedAgentsForModal.inService.map((agent) => (
+                            <option key={agent.id} value={agent.id}>
+                              {agent.matricule} — {agent.prenom} {agent.nom}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      <optgroup label="Autres services / sans service">
+                        {groupedAgentsForModal.otherServices.map((agent) => (
+                          <option key={agent.id} value={agent.id}>
+                            {agent.matricule} — {agent.prenom} {agent.nom}
+                          </option>
+                        ))}
+                      </optgroup>
+                    </>
+                  ) : (
+                    agents.map((agent) => (
+                      <option key={agent.id} value={agent.id}>
+                        {agent.matricule} — {agent.prenom} {agent.nom}
+                      </option>
+                    ))
+                  )}
                 </select>
               </div>
             </>
@@ -2106,10 +2136,13 @@ export default function AffectationsPage() {
                 </span>
               </div>
               <div>
+                <span className="font-medium text-slate-500">Service : </span>
+                <span className="text-slate-900">{editingPlanItem.service_nom}</span>
+              </div>
+              <div>
                 <span className="font-medium text-slate-500">Équipe : </span>
                 <span className="text-slate-900">
-                  {editingPlanItem.service_nom} · {editingPlanItem.departement_nom} ·{" "}
-                  {editingPlanItem.equipe_nom}
+                  {editingPlanItem.departement_nom} · {editingPlanItem.equipe_nom}
                 </span>
               </div>
               <div>
@@ -2121,6 +2154,37 @@ export default function AffectationsPage() {
             <>
               <div>
                 <label
+                  htmlFor="plan-affectation-service"
+                  className="mb-1 block text-sm font-medium text-slate-700"
+                >
+                  Service
+                </label>
+                <select
+                  id="plan-affectation-service"
+                  required
+                  value={planForm.service_id}
+                  onChange={(e) =>
+                    setPlanForm((prev) => ({
+                      ...prev,
+                      service_id: e.target.value,
+                      equipe_id: "",
+                      poste_id: "",
+                      plan_roulement_id: "",
+                    }))
+                  }
+                  className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                >
+                  <option value="">Sélectionner un service</option>
+                  {services.map((service) => (
+                    <option key={service.id} value={service.id}>
+                      {service.nom}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label
                   htmlFor="plan-affectation-equipe"
                   className="mb-1 block text-sm font-medium text-slate-700"
                 >
@@ -2129,19 +2193,23 @@ export default function AffectationsPage() {
                 <select
                   id="plan-affectation-equipe"
                   required
+                  disabled={!planForm.service_id}
                   value={planForm.equipe_id}
                   onChange={(e) =>
                     setPlanForm((prev) => ({
                       ...prev,
                       equipe_id: e.target.value,
                       poste_id: "",
-                      plan_roulement_id: "",
                     }))
                   }
-                  className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                  className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
                 >
-                  <option value="">Sélectionner une équipe</option>
-                  {equipes.map((team) => (
+                  <option value="">
+                    {!planForm.service_id
+                      ? "Sélectionnez d'abord un service"
+                      : "Sélectionner une équipe"}
+                  </option>
+                  {planModalEquipes.map((team) => (
                     <option key={team.id} value={team.id}>
                       {team.nom}
                       {team.departement_nom ? ` (${team.departement_nom})` : ""}
@@ -2192,7 +2260,7 @@ export default function AffectationsPage() {
                 <select
                   id="plan-affectation-plan"
                   required
-                  disabled={!planForm.equipe_id}
+                  disabled={!planForm.service_id}
                   value={planForm.plan_roulement_id}
                   onChange={(e) =>
                     setPlanForm((prev) => ({
@@ -2203,8 +2271,8 @@ export default function AffectationsPage() {
                   className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
                 >
                   <option value="">
-                    {!planForm.equipe_id
-                      ? "Sélectionnez d'abord une équipe"
+                    {!planForm.service_id
+                      ? "Sélectionnez d'abord un service"
                       : availablePlansForModal.length === 0
                         ? "Aucun plan pour ce service"
                         : "Sélectionner un plan de roulement"}

@@ -55,6 +55,8 @@ from app.schemas.planning import (
     PlanningGenerateRequest,
     PlanningRegenerateOut,
     PlanningRegenerateRequest,
+    TeamGenerateSummaryOut,
+    TeamRegenerateSummaryOut,
 )
 from app.schemas.poste import PosteBase, PosteCreate, PosteOut, PosteUpdate
 from app.schemas.service import (
@@ -166,11 +168,13 @@ __all__ = [
     "TeamCompositionOut",
     "TeamCreate",
     "TeamDetachLinksRequest",
+    "TeamGenerateSummaryOut",
     "TeamOut",
     "TeamPosteAttachRequest",
     "TeamPosteLinkOut",
     "TeamPosteOrdreOut",
     "TeamPosteOrdreUpdateRequest",
+    "TeamRegenerateSummaryOut",
     "TeamUpdate",
     "TokenResponse",
     "UserAuthOut",

@@ -440,8 +440,22 @@ function setupDefaultFetchMock(overrides?: {
     }
     if (url === "/api/v1/planning/generate" && method === "POST") {
       const body = init?.body ? JSON.parse(String(init.body)) : {};
+      const equipeIds: number[] = Array.isArray(body.equipe_ids)
+        ? body.equipe_ids
+        : body.equipe_id != null
+          ? [body.equipe_id]
+          : [100];
       const result: GeneratePlanningResult = {
-        equipe_id: body.equipe_id ?? 100,
+        equipe_id: equipeIds.length === 1 ? equipeIds[0] : null,
+        equipe_ids: equipeIds,
+        per_team: equipeIds.map((id) => ({
+          equipe_id: id,
+          equipe_nom: TEAMS.find((t) => t.id === id)?.nom ?? `Équipe ${id}`,
+          generated: id === 100 ? 8 : 4,
+          holidays_applied: 1,
+          skipped_existing: id === 100 ? 1 : 0,
+          conflicts_count: id === 100 ? 1 : 0,
+        })),
         date_debut: body.date_debut ?? "2026-03-01",
         date_fin: body.date_fin ?? "2026-03-31",
         dry_run: Boolean(body.dry_run),
@@ -456,6 +470,7 @@ function setupDefaultFetchMock(overrides?: {
             user_id: null,
             demi_journee: "07-19",
             poste_id: 51,
+            equipe_id: 100,
           },
         ],
       };
@@ -463,8 +478,26 @@ function setupDefaultFetchMock(overrides?: {
     }
     if (url === "/api/v1/planning/regenerate" && method === "POST") {
       const body = init?.body ? JSON.parse(String(init.body)) : {};
+      const equipeIds: number[] = Array.isArray(body.equipe_ids)
+        ? body.equipe_ids
+        : body.equipe_id != null
+          ? [body.equipe_id]
+          : [100];
       const result: RegeneratePlanningResult = {
-        equipe_id: body.equipe_id ?? 100,
+        equipe_id: equipeIds.length === 1 ? equipeIds[0] : null,
+        equipe_ids: equipeIds,
+        per_team: equipeIds.map((id) => ({
+          equipe_id: id,
+          equipe_nom: TEAMS.find((t) => t.id === id)?.nom ?? `Équipe ${id}`,
+          date_fin: body.date_fin ?? "2026-04-30",
+          to_create: id === 100 ? 3 : 2,
+          to_update: id === 100 ? 2 : 1,
+          to_delete: id === 100 ? 1 : 1,
+          preserved: id === 100 ? 3 : 1,
+          holidays_applied: id === 100 ? 1 : 0,
+          regenerated: body.dry_run ? 0 : id === 100 ? 5 : 3,
+          conflicts_count: id === 100 ? 1 : 0,
+        })),
         date_debut: body.date_debut ?? "2026-04-01",
         date_fin: body.date_fin ?? "2026-04-30",
         conserver_modifications: Boolean(body.conserver_modifications ?? true),
@@ -484,6 +517,7 @@ function setupDefaultFetchMock(overrides?: {
             user_id: 11,
             demi_journee: "07-19",
             poste_id: 50,
+            equipe_id: 100,
           },
         ],
       };
@@ -544,10 +578,12 @@ describe("Planning — Affectations périodiques (Bloc 3.1)", () => {
     expect(navLink).toHaveAttribute("href", "/admin/affectations");
     expect(navLink).toHaveAttribute("aria-current", "page");
 
-    const agentTab = screen.getByRole("tab", { name: /Agents → Postes/i });
-    const planTab = screen.getByRole("tab", { name: /Plans → Postes/i });
+    const agentTab = screen.getByRole("tab", { name: "Agents → Postes" });
+    const planTab = screen.getByRole("tab", { name: "Plans → Postes" });
     expect(agentTab).toHaveAttribute("aria-selected", "true");
     expect(planTab).toHaveAttribute("aria-selected", "false");
+    expect(agentTab.textContent).toBe("Agents → Postes");
+    expect(planTab.textContent).toBe("Plans → Postes");
 
     expect(await screen.findByText("Jean Dupont")).toBeInTheDocument();
     expect(screen.getByText("E1001")).toBeInTheDocument();
@@ -596,8 +632,20 @@ describe("Planning — Affectations périodiques (Bloc 3.1)", () => {
       name: "Nouvelle affectation agent",
     });
 
-    await user.selectOptions(within(dialog).getByLabelText("Agent"), "12");
-    await user.selectOptions(within(dialog).getByLabelText("Équipe"), "100");
+    const serviceSelect = within(dialog).getByLabelText("Service");
+    const equipeSelect = within(dialog).getByLabelText("Équipe");
+    expect(equipeSelect).toBeDisabled();
+
+    await user.selectOptions(serviceSelect, "1");
+    expect(equipeSelect).toBeEnabled();
+    expect(
+      within(equipeSelect).getByRole("option", { name: "Équipe A (Conduite)" }),
+    ).toBeInTheDocument();
+    expect(
+      within(equipeSelect).queryByRole("option", { name: /Équipe Yaté/i }),
+    ).not.toBeInTheDocument();
+
+    await user.selectOptions(equipeSelect, "100");
 
     const posteSelect = within(dialog).getByLabelText("Poste");
     await waitFor(() => {
@@ -609,6 +657,8 @@ describe("Planning — Affectations périodiques (Bloc 3.1)", () => {
       ).toBeInTheDocument();
     });
     await user.selectOptions(posteSelect, "51");
+
+    await user.selectOptions(within(dialog).getByLabelText("Agent"), "12");
 
     const debutInput = within(dialog).getByLabelText("Date début");
     await user.clear(debutInput);
@@ -699,7 +749,20 @@ describe("Planning — Affectations périodiques (Bloc 3.1)", () => {
       name: "Nouvelle affectation plan",
     });
 
-    await user.selectOptions(within(dialog).getByLabelText("Équipe"), "100");
+    const serviceSelect = within(dialog).getByLabelText("Service");
+    const equipeSelect = within(dialog).getByLabelText("Équipe");
+    expect(equipeSelect).toBeDisabled();
+
+    await user.selectOptions(serviceSelect, "1");
+    expect(equipeSelect).toBeEnabled();
+    expect(
+      within(equipeSelect).getByRole("option", { name: "Équipe A (Conduite)" }),
+    ).toBeInTheDocument();
+    expect(
+      within(equipeSelect).queryByRole("option", { name: /Équipe Yaté/i }),
+    ).not.toBeInTheDocument();
+
+    await user.selectOptions(equipeSelect, "100");
 
     const posteSelect = within(dialog).getByLabelText("Poste");
     await waitFor(() => {
@@ -794,7 +857,7 @@ describe("Planning — Affectations périodiques (Bloc 3.1)", () => {
     });
   });
 
-  it("exécute un aperçu puis une génération de planning et recharge les créneaux", async () => {
+  it("exécute un aperçu puis une génération multi-équipes et n'affiche plus l'aperçu des créneaux", async () => {
     const fetchMock = setupDefaultFetchMock();
     const user = userEvent.setup();
 
@@ -805,15 +868,29 @@ describe("Planning — Affectations périodiques (Bloc 3.1)", () => {
     await user.click(genTab);
     expect(genTab).toHaveAttribute("aria-selected", "true");
 
-    // Le bouton de création d'affectation et la barre de filtres sont masqués
+    // Le bouton de création d'affectation, la barre de filtres et l'aperçu créneaux sont masqués/retirés
     expect(
       screen.queryByRole("button", { name: /Nouvelle affectation/i }),
     ).not.toBeInTheDocument();
-    expect(screen.queryByPlaceholderText(/Rechercher agent, plan, poste/i)).not.toBeInTheDocument();
+    expect(
+      screen.queryByPlaceholderText(/Rechercher agent, plan, poste/i),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("Aperçu des créneaux générés"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Voir les créneaux" }),
+    ).not.toBeInTheDocument();
 
     const panel = screen.getByRole("tabpanel", { name: "Génération & Régénération" });
-    const equipeSelects = within(panel).getAllByLabelText("Équipe");
-    await user.selectOptions(equipeSelects[0], "100");
+    const fieldsets = within(panel).getAllByRole("group");
+    const genFieldset = fieldsets[0];
+
+    await user.click(within(genFieldset).getByLabelText(/Équipe A/i));
+    await user.click(within(genFieldset).getByLabelText(/Équipe Yaté/i));
+    expect(
+      within(genFieldset).getByText("Équipes (2 sélectionnée(s))"),
+    ).toBeInTheDocument();
 
     const debutInput = within(panel).getByLabelText("Date début");
     await user.clear(debutInput);
@@ -829,12 +906,20 @@ describe("Planning — Affectations périodiques (Bloc 3.1)", () => {
     // Aperçu (dry_run: true)
     await user.click(within(panel).getByRole("button", { name: "Aperçu" }));
 
+    const resultCard = await within(panel).findByLabelText(
+      "Résultat de la génération",
+    );
     expect(
-      await within(panel).findByText("Aperçu (aucune écriture)"),
+      within(resultCard).getByText("Aperçu (aucune écriture)"),
     ).toBeInTheDocument();
-    expect(within(panel).getByText("12")).toBeInTheDocument();
-    expect(within(panel).getByText("2")).toBeInTheDocument();
-    expect(within(panel).getByText("POSTE_VACANT")).toBeInTheDocument();
+    expect(within(resultCard).getByText("12")).toBeInTheDocument();
+    expect(within(resultCard).getByText("POSTE_VACANT")).toBeInTheDocument();
+    expect(within(resultCard).getByText("[Équipe A]")).toBeInTheDocument();
+
+    // Détail par équipe affiché car 2 équipes sélectionnées
+    const perTeamTable = within(resultCard).getByRole("table");
+    expect(within(perTeamTable).getByText("Équipe A")).toBeInTheDocument();
+    expect(within(perTeamTable).getByText("Équipe Yaté")).toBeInTheDocument();
 
     const previewCall = fetchMock.mock.calls.find(([input, init]) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -842,7 +927,7 @@ describe("Planning — Affectations périodiques (Bloc 3.1)", () => {
     });
     expect(previewCall).toBeTruthy();
     expect(JSON.parse(String(previewCall?.[1]?.body))).toEqual({
-      equipe_id: 100,
+      equipe_ids: [100, 200],
       date_debut: "2026-03-01",
       date_fin: "2026-03-31",
       jours_feries_mode: "tous",
@@ -870,31 +955,15 @@ describe("Planning — Affectations périodiques (Bloc 3.1)", () => {
       expect(realGenCall).toBeTruthy();
     });
 
-    await waitFor(() => {
-      const assignmentsCall = fetchMock.mock.calls.find(([input, init]) => {
-        const url = typeof input === "string" ? input : input.toString();
-        return (
-          url.startsWith("/api/v1/planning/assignments?") &&
-          url.includes("equipe_id=100") &&
-          url.includes("date_debut=2026-03-01") &&
-          url.includes("date_fin=2026-03-31") &&
-          (init?.method ?? "GET") === "GET"
-        );
-      });
-      expect(assignmentsCall).toBeTruthy();
+    // Aucun appel GET /api/v1/planning/assignments émis
+    const assignmentsCall = fetchMock.mock.calls.find(([input]) => {
+      const url = typeof input === "string" ? input : input.toString();
+      return url.startsWith("/api/v1/planning/assignments");
     });
-
-    // Mini-aperçu des créneaux affiché
-    const previewTable = within(panel).getByRole("table");
-    expect(within(previewTable).getByText("01/03/2026")).toBeInTheDocument();
-    expect(within(previewTable).getByText("07-19")).toBeInTheDocument();
-    expect(within(previewTable).getByText("Jean Dupont")).toBeInTheDocument();
-    expect(within(previewTable).getByText("Chef de quart")).toBeInTheDocument();
-    expect(within(previewTable).getByText("M")).toBeInTheDocument();
-    expect(within(previewTable).getByText("Planifié")).toBeInTheDocument();
+    expect(assignmentsCall).toBeUndefined();
   });
 
-  it("exécute le flux de régénération en 2 étapes, invalide l'aperçu au changement et gère conserver_modifications", async () => {
+  it("exécute le flux de régénération multi-équipes en 2 étapes, invalide l'aperçu et efface le résultat au changement", async () => {
     const fetchMock = setupDefaultFetchMock();
     const user = userEvent.setup();
 
@@ -916,8 +985,10 @@ describe("Planning — Affectations périodiques (Bloc 3.1)", () => {
     });
     expect(applyButton).toBeDisabled();
 
-    const equipeSelects = within(panel).getAllByLabelText("Équipe");
-    await user.selectOptions(equipeSelects[1], "100");
+    const fieldsets = within(panel).getAllByRole("group");
+    const regenFieldset = fieldsets[1];
+    await user.click(within(regenFieldset).getByLabelText(/Équipe A/i));
+    await user.click(within(regenFieldset).getByLabelText(/Équipe Yaté/i));
 
     const regenDebut = within(panel).getByLabelText("À partir du");
     await user.clear(regenDebut);
@@ -943,22 +1014,12 @@ describe("Planning — Affectations périodiques (Bloc 3.1)", () => {
       within(resultCard).getByText("Aperçu de l'impact (aucune écriture)"),
     ).toBeInTheDocument();
     expect(within(resultCard).getByText("01/04/2026 → 30/04/2026")).toBeInTheDocument();
-    expect(within(resultCard).getByText("À créer")).toBeInTheDocument();
-    expect(within(resultCard).getByText("5")).toBeInTheDocument();
-    expect(within(resultCard).getByText("À mettre à jour")).toBeInTheDocument();
-    expect(within(resultCard).getByText("3")).toBeInTheDocument();
-    expect(within(resultCard).getByText("À supprimer")).toBeInTheDocument();
-    expect(within(resultCard).getByText("2")).toBeInTheDocument();
-    expect(
-      within(resultCard).getByText("Modifications manuelles préservées"),
-    ).toBeInTheDocument();
-    expect(within(resultCard).getByText("4")).toBeInTheDocument();
-    expect(within(resultCard).getByText("Jours fériés")).toBeInTheDocument();
-    expect(within(resultCard).getByText("Conflits")).toBeInTheDocument();
     expect(within(resultCard).getByText("OTHER_TEAM_ASSIGNMENT")).toBeInTheDocument();
-    expect(
-      within(resultCard).getByText("Agent déjà affecté sur une autre équipe."),
-    ).toBeInTheDocument();
+    expect(within(resultCard).getByText("[Équipe A]")).toBeInTheDocument();
+
+    const perTeamTable = within(resultCard).getByRole("table");
+    expect(within(perTeamTable).getByText("Équipe A")).toBeInTheDocument();
+    expect(within(perTeamTable).getByText("Équipe Yaté")).toBeInTheDocument();
 
     expect(applyButton).toBeEnabled();
 
@@ -968,7 +1029,7 @@ describe("Planning — Affectations périodiques (Bloc 3.1)", () => {
     });
     expect(firstPreviewCall).toBeTruthy();
     expect(JSON.parse(String(firstPreviewCall?.[1]?.body))).toEqual({
-      equipe_id: 100,
+      equipe_ids: [100, 200],
       date_debut: "2026-04-01",
       date_fin: null,
       conserver_modifications: true,
@@ -976,12 +1037,15 @@ describe("Planning — Affectations périodiques (Bloc 3.1)", () => {
       dry_run: true,
     });
 
-    // Étape 2 : Changer une date invalide l'aperçu et désactive "Appliquer"
+    // Étape 2 : Changer une date invalide l'aperçu, efface la carte résultat et désactive "Appliquer"
     await user.clear(regenDebut);
     await user.type(regenDebut, "2026-04-05");
     expect(applyButton).toBeDisabled();
+    expect(
+      within(panel).queryByLabelText("Résultat de la régénération"),
+    ).not.toBeInTheDocument();
 
-    // Relancer un aperçu puis décocher la case doit aussi désactiver "Appliquer"
+    // Relancer un aperçu puis décocher la case doit aussi invalider et effacer le résultat
     await user.click(
       within(panel).getByRole("button", { name: "Aperçu de l'impact" }),
     );
@@ -992,6 +1056,9 @@ describe("Planning — Affectations périodiques (Bloc 3.1)", () => {
     await user.click(conserverCheckbox);
     expect(conserverCheckbox).not.toBeChecked();
     expect(applyButton).toBeDisabled();
+    expect(
+      within(panel).queryByLabelText("Résultat de la régénération"),
+    ).not.toBeInTheDocument();
 
     // Nouvel aperçu avec conserver_modifications: false puis application réelle
     await user.click(
@@ -1003,8 +1070,11 @@ describe("Planning — Affectations périodiques (Bloc 3.1)", () => {
 
     await user.click(applyButton);
 
+    const appliedResultCard = await within(panel).findByLabelText(
+      "Résultat de la régénération",
+    );
     expect(
-      await within(resultCard).findByText("Régénération appliquée"),
+      within(appliedResultCard).getByText("Régénération appliquée"),
     ).toBeInTheDocument();
 
     await waitFor(() => {
@@ -1018,7 +1088,7 @@ describe("Planning — Affectations périodiques (Bloc 3.1)", () => {
       });
       expect(applyCall).toBeTruthy();
       expect(JSON.parse(String(applyCall?.[1]?.body))).toEqual({
-        equipe_id: 100,
+        equipe_ids: [100, 200],
         date_debut: "2026-04-05",
         date_fin: null,
         conserver_modifications: false,
@@ -1027,18 +1097,11 @@ describe("Planning — Affectations périodiques (Bloc 3.1)", () => {
       });
     });
 
-    await waitFor(() => {
-      const assignmentsCall = fetchMock.mock.calls.find(([input, init]) => {
-        const url = typeof input === "string" ? input : input.toString();
-        return (
-          url.startsWith("/api/v1/planning/assignments?") &&
-          url.includes("equipe_id=100") &&
-          url.includes("date_debut=2026-04-05") &&
-          url.includes("date_fin=2026-04-30") &&
-          (init?.method ?? "GET") === "GET"
-        );
-      });
-      expect(assignmentsCall).toBeTruthy();
+    // Aucun appel GET /api/v1/planning/assignments émis
+    const assignmentsCall = fetchMock.mock.calls.find(([input]) => {
+      const url = typeof input === "string" ? input : input.toString();
+      return url.startsWith("/api/v1/planning/assignments");
     });
+    expect(assignmentsCall).toBeUndefined();
   });
 });
