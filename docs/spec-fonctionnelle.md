@@ -218,9 +218,13 @@ Table `affectations_plan_poste`. Un seul plan valable sur une période pour un p
 | type_horaire_id | FK | Type horaire (`utilisable_dans_roulement = true` obligatoire ; sinon `422 SHIFT_TYPE_NOT_ROTATION_ELIGIBLE`) |
 | heure_debut | time | Début (défaut 07:00) |
 | heure_fin | time | Fin (défaut 19:00) |
+| pause_debut | time \| null | Début de pause (optionnel ; à renseigner avec `pause_fin`) |
+| pause_fin | time \| null | Fin de pause (optionnel ; à renseigner avec `pause_debut`) |
 | service_id | FK | Service (code `service_code` exposé en sortie) |
 
-**Note sur les heures** : Les heures début/fin définissent la durée théorique du roulement journalier (pour calcul heures). L'affichage planning est toujours en demi-journées fixes 07-19 / 19-07. Un roulement journalier avec heures différentes (ex: 06:00-14:00) est affiché dans la demi-journée correspondante mais sa durée réelle est utilisée pour les calculs d'heures.
+**Pause et durée totale de travail** : un roulement journalier peut définir une plage de pause (`pause_debut` → `pause_fin`) qui doit être incluse dans ses horaires (y compris sur un roulement de nuit `19:00 → 07:00`). Le système calcule automatiquement la durée de pause (`duree_pause_minutes`) et la durée totale de travail effective (`duree_travail_minutes`), qui doit rester strictement positive.
+
+**Note sur les heures** : Les heures début/fin définissent la durée théorique du roulement journalier (pour calcul heures). L'affichage planning est toujours en demi-journées fixes **12h** (`07:00–19:00` et `19:00–07:00`). Un roulement journalier avec heures différentes (ex: 06:00-14:00) ou débordant sur la tranche suivante est découpé strictement selon ces bornes de 12h (voir §4.2) et sa durée réelle de travail est utilisée pour les calculs d'heures.
 
 **Interventions d'astreinte fractionnées** : Voir §5.3. Les interventions réelles (ex: 2h→4h + 12h→18h15) sont stockées dans une table séparée `InterventionAstreinte` liée à l'Assignment, pas dans le roulement journalier.
 
@@ -269,6 +273,7 @@ Le champ `type` (`journee` / `quart`) est supprimé : un plan de roulement est d
 ### 4.2 Modification manuelle et fractionnement multi-créneaux
 
 - Manager/Cadre modifie une demi-journée : remplace ou fractionne le type d'horaire généré et marque la ligne `is_manual = true`
+- **Découpage strict en demi-journées de 12h (`07:00–19:00` / `19:00–07:00`)** : tout créneau saisi ou modifié est strictement découpé selon les deux tranches fixes de 12h. En cas de débordement d'une tranche sur la suivante (ou sur plusieurs jours), le système crée automatiquement les sous-créneaux correspondants (ex. `07:00–21:00` → `07:00–19:00` en jour + `19:00–21:00` en nuit).
 - **Fractionnement multi-créneaux** : une même demi-journée (`07-19` ou `19-07`) peut contenir plusieurs créneaux horaires distincts (ex. `JTC 07-12` + `RC 12-19`). Lors d'un ajout ou d'une modification entraînant un chevauchement partiel, le système applique un **auto-rognage** des créneaux existants autour du nouveau créneau (ex. `JTC 07-19` + `RC 12-19` → `JTC 07-12` + `RC 12-19`).
 - **Vérification `REPOS_MIN`** : les blocs travaillés contigus d'une même demi-journée ou journée sont fusionnés avant l'évaluation du repos quotidien minimum (`REPOS_MIN`).
 - Ne casse pas le cycle : modification locale uniquement
@@ -367,6 +372,8 @@ Les 5 seuils globaux visuels évalués par le moteur de déviations (`GET /api/v
   - Indicateur rouge sur l'agent, la journée ou la semaine concernée ;
   - Détail de la règle violée accessible au survol et au clic (fermeture par touche `Escape`) ;
   - Export rapport non-conformité.
+
+> **Suspension temporaire** : les notifications, blocages et alertes visuelles de dépassement d'heures sont **temporairement suspendus** côté interface (`include_deviations=false` sur `/planning/departement` et `check_conflicts=false` lors des saisies/modifications). Le moteur backend de détection des déviations et des conflits est intégralement conservé afin de permettre sa réactivation ultérieure sans refonte.
 
 ## 6. Repos Compensateur (RC)
 
@@ -576,9 +583,11 @@ User A demande → User B accepte → Manager valide → Effectif
 - **Période & navigation** : planning du service/département (1 mois par défaut), topbar / barre de filtres réductible, affichage `1j` / `1 sem.` / `1 mois` / `3 mois` (`1j` / `1w` / `1m` / `3m`). Les périodes **`1m` (`J ± 15j`)** et **`3m` (`J ± 45j`)** sont **centrées sur le jour J** (`reference_date`).
 - **Jours fériés sur la frise** : les jours fériés du référentiel sont affichés sur la frise **indépendamment du plan de roulement** (même si aucun plan ne remplace le férié).
 - **Filtres & deep link URL** : filtres en cascade `Service` → `Département` → `Équipe`, ainsi que `Poste` et `Type horaire` (avec mise en valeur visuelle des créneaux correspondants) ; l'état des filtres et de la période est synchronisé dans les paramètres d'URL (deep link partageable).
-- **Grille Phase 4** : colonnes sticky à gauche **`Département`**, **`Équipe`**, **`Poste`**, **`Agent`** + colonnes de jours découpées en demi-journées fixes **`07-19`** et **`19-07`**. *(Les colonnes `N° chambre` et `Arrêt navette` via jointure périodique sont différées en Phase 6.)*
-- **Édition demi-journée avec override** : clic sur une demi-journée → modale créneau (lecture seule pour le rôle `agent`, éditable selon `can_edit` pour `admin` / `cadre` / `manager`), pré-vérification temps réel des conflits (`CONFLICT_MAX_DAILY_HOURS`, `CONFLICT_REST_MIN`), auto-rognage/fractionnement en cas de chevauchement partiel, possibilité d'override avec justification obligatoire (`is_manual = true`, `override_reason`, `override_by`).
-- **Indicateurs** : mise à jour immédiate des indicateurs rouges de déviation après toute création, modification ou suppression de créneau ; indicateur transport *(Phase 6)*.
+- **Grille Phase 4** : colonnes sticky à gauche **`Département`**, **`Équipe`**, **`Poste`**, **`Agent`** + colonnes de jours découpées en demi-journées fixes de 12h **`07-19`** et **`19-07`**. *(Les colonnes `N° chambre` et `Arrêt navette` via jointure périodique sont différées en Phase 6.)*
+- **Positionnement proportionnel & masquage du code** : à l'intérieur de chaque case de 12h, chaque barre de créneau est positionnée et dimensionnée **proportionnellement** à ses horaires réels. Lorsque la barre est trop étroite pour rester lisible, le code du type d'horaire est automatiquement masqué dans la case et reste consultable au survol.
+- **Infobulle nettoyée** : l'infobulle d'un créneau n'affiche plus le statut interne (ex. « planifié ») et met en évidence la **durée totale de travail** effective (ainsi que la pause éventuelle).
+- **Édition demi-journée avec override** : clic sur une demi-journée → modale créneau (lecture seule pour le rôle `agent`, éditable selon `can_edit` pour `admin` / `cadre` / `manager`), pré-vérification temps réel des conflits (`CONFLICT_MAX_DAILY_HOURS`, `CONFLICT_REST_MIN` — temporairement suspendue côté UI), découpage automatique par tranches de 12h, auto-rognage/fractionnement en cas de chevauchement partiel, possibilité d'override avec justification obligatoire (`is_manual = true`, `override_reason`, `override_by`).
+- **Indicateurs** : mise à jour immédiate des indicateurs rouges de déviation après toute création, modification ou suppression de créneau *(temporairement suspendus côté UI)* ; indicateur transport *(Phase 6)*.
 
 ### 11.2 Autres vues
 

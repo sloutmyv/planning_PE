@@ -25,14 +25,15 @@
 ```
 [Dashboard /planning]
   → Vue service/département compacte par défaut : toutes les équipes, 1 mois centré sur J (J ± 15j)
-  → Sélecteur de service admin (`‹` / `›` + dropdown) toujours visible
+  → En-tête (`<header>`) : sélecteur de service réservé à l'admin (`‹` / `›` + dropdown) affiché à côté de « Planning »
+  → Barre d'outils : indicateur de service en lecture seule à gauche du sélecteur de période (`1j` / `1 sem.` / `1 mois` / `3 mois`)
   → Filtres masqués par défaut, affichés sur UNE SEULE ligne avec en tête le sélecteur de vue (`Planning` / `Planning transport` / `Planning mise à blanc`)
   → Période : 1j / 1 sem. / 1 mois (J ± 15j) / 3 mois (J ± 45j)
-  → Navigation : Précédent / Suivant ; bouton `Ajouter un créneau` (remplace `Aujourd'hui`, ouvre la modale bulk par période avec option `Écraser les créneaux planifiés sur la période`)
+  → Navigation : Précédent / Suivant ; bouton `Ajouter un créneau` (remplace `Aujourd'hui`, ouvre `AddSlotModal` avec saisie d'intervalle continu ou répété par période et option `Écraser les créneaux planifiés sur la période`)
   → Filtres en cascade : Service → Département → Équipe, plus Poste et Type horaire
       • Le filtre Type horaire met visuellement en valeur les créneaux correspondants
   → Deep link URL : période et filtres synchronisés dans l'URL
-  → Click demi-journée → modale créneau (lecture seule pour agent, éditable selon droits)
+  → Click demi-journée → modale créneau (`AssignmentEditModal`, lecture seule pour agent, éditable selon droits)
   → Click `+` à côté d'un créneau dans une demi-journée → modale `Créer un créneau` (retrait du champ `Statut`)
 ```
 
@@ -54,6 +55,8 @@
 **Demi-journées**
 - 07:00→19:00 (jour) et 19:00→07:00 (nuit)
 - Couleur par type d'horaire
+- Positionnement et largeur proportionnels aux horaires réels dans chaque case de 12h ; masquage automatique du code si la barre est trop étroite (code lisible au survol)
+- Infobulle nettoyée (sans le statut interne type « planifié ») affichant la durée totale de travail (et la pause éventuelle)
 - Indicateur transport *(Phase 6)* : icône si transport planifié
 
 **Indicateurs déviation (`DeviationIndicator`)**
@@ -109,20 +112,20 @@
 
 ```
 [Vue planning] → Click demi-journée
-  → Modale créneau :
+  → Modale créneau (`AssignmentEditModal`) :
       • Mode lecture seule pour `agent` (ou ligne non éditable : consultation des détails uniquement)
-      • Mode édition (`admin` / `cadre` / `manager` sur son périmètre) : sélection type horaire et horaires (champ `Statut` retiré dans la modale `Créer un créneau`)
-  → Vérification temps réel (`POST /assignments/check` : amplitude max 12h, repos min 10h)
-  → Si OK : affectation créée (`201`) ou mise à jour (`200`), marquée `is_manual = true` (auto-rognage/fractionnement en cas de chevauchement partiel)
+      • Mode édition (`admin` / `cadre` / `manager` sur son périmètre) : sélection type horaire et saisie d'intervalle **`Date début + Heure début → Date fin + Heure fin`** (pouvant couvrir plusieurs jours, découpé automatiquement par tranches de 12h `07:00–19:00` et `19:00–07:00`) ; champ `Statut` retiré dans la modale `Créer un créneau`
+  → Vérification temps réel (`POST /assignments/check` : temporairement désactivée côté UI tant que les règles de dépassement d'heures sont suspendues)
+  → Si OK : affectation créée (`201`) ou mise à jour (`200`), marquée `is_manual = true` (découpage auto 12h + auto-rognage/fractionnement en cas de chevauchement partiel)
   → Si conflit (`409`) : message détaillé + possibilité d'override (avec justification obligatoire)
-  → Après enregistrement ou suppression : mise à jour immédiate des indicateurs de déviation
+  → Après enregistrement ou suppression : mise à jour immédiate de la grille (et des indicateurs de déviation lorsque réactivés)
 
 [Vue planning] → Click `+` à côté d'un créneau dans une demi-journée
   → Modale `Créer un créneau` (sans champ `Statut`)
-  → Ajout d'un second créneau ou fractionnement dans la même demi-journée
+  → Saisie d'intervalle `Date début + Heure début → Date fin + Heure fin` (ajout d'un second créneau ou fractionnement / débordement auto par tranches de 12h)
 
 [Vue planning] → Bouton `Ajouter un créneau` (barre de navigation, remplace `Aujourd'hui`)
-  → Modale d'ajout par période (`POST /assignments/bulk`) : agent, `date_debut` / `date_fin` (max 366j), demi-journées, type horaire, horaires
+  → Modale `AddSlotModal` (`POST /assignments/bulk`) : agent, type horaire, saisie d'intervalle **`Date début + Heure début → Date fin + Heure fin`** (mode `"continuous"` découpé automatiquement par tranches de 12h sur plusieurs jours, ou mode `"per_day"` répété par demi-journée sur la période, max 366j)
   → Option `Écraser les créneaux planifiés sur la période`
 ```
 
@@ -223,8 +226,8 @@ L'en-tête de l'interface d'administration affiche **`Planning - Admin`** (appli
 [Admin] → [Roulements journaliers] (/admin/plans-journalier)
   → Route technique conservée : /admin/plans-journalier (intitulé affiché : "Roulements journaliers")
   → Prérequis : ≥ 1 Service et ≥ 1 Type d'horaire
-  → Table : nom, description, type horaire, heure début, heure fin, service (colonne `Service` : code du service uniquement via `service_code`)
-  → CRUD : nom, description, type (dropdown restreint aux types `utilisable_dans_roulement = true`, sans case « Uniquement utilisables en roulement »), heures (défaut 07:00-19:00), service
+  → Table : nom, type horaire, heure début, heure fin, **`Travail / Pause`** (en heures, remplace la colonne `Description`), service (colonne `Service` : code du service uniquement via `service_code`)
+  → CRUD : nom, description, type (dropdown restreint aux types `utilisable_dans_roulement = true`, sans case « Uniquement utilisables en roulement »), heures (défaut 07:00-19:00), section **Pause** (`pause_debut` / `pause_fin`, les 2 bornes ou aucune, incluses dans les horaires y compris nuit `19:00 → 07:00`) avec affichage de la durée totale de travail, service
   → Validation backend : `422 SHIFT_TYPE_NOT_ROTATION_ELIGIBLE` si le type d'horaire n'est pas éligible roulement
 ```
 

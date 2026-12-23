@@ -170,6 +170,7 @@ Vue planning par service / département (page d'accueil `/planning`). Cloisonné
 | equipe_id | int | — | Filtre équipe |
 | poste_id | int | — | Filtre poste |
 | type_horaire_id | int | — | Filtre type horaire |
+| include_deviations | bool | `true` | Inclut le calcul de `deviations` dans la réponse (l'UI passe `false` tant que les alertes de dépassement d'heures sont temporairement suspendues) |
 
 **Bornes centrées sur `reference_date`** :
 - `1m` : `period_start = reference_date - 15j`, `period_end = reference_date + 15j`.
@@ -221,7 +222,9 @@ Vue planning par service / département (page d'accueil `/planning`). Cloisonné
           "is_manual": false,
           "override_reason": null,
           "poste_id": 10,
-          "equipe_id": 5
+          "equipe_id": 5,
+          "duree_travail_minutes": 720,
+          "duree_pause_minutes": 0
         }
       ]
     }
@@ -241,7 +244,7 @@ Vue planning par service / département (page d'accueil `/planning`). Cloisonné
 }
 ```
 
-**Note** : `can_edit` reflète les droits d'écriture de l'utilisateur courant sur la ligne. `n_chambre` et `arret_navette` restent présents dans le contrat mais valent `null` en Phase 4 (affectations périodiques chambre/navette différées en Phase 6).
+**Note** : `can_edit` reflète les droits d'écriture de l'utilisateur courant sur la ligne. `n_chambre` et `arret_navette` restent présents dans le contrat mais valent `null` en Phase 4 (affectations périodiques chambre/navette différées en Phase 6). `PlanningCellAssignmentOut` (ainsi que `AssignmentOut`) expose les champs calculés `duree_travail_minutes` et `duree_pause_minutes` (en minutes entières).
 
 ### GET /planning/deviations
 
@@ -297,7 +300,7 @@ Liste paginée des créneaux de planning (`Assignment`), filtrée selon les droi
 | page | int | `1` | Numéro de page (`>= 1`) |
 | page_size | int | `50` | Taille de page (`1..500`) |
 
-**Response 200** : `PaginatedResponse[AssignmentOut]` contenant pour chaque créneau : `id`, `user_id`, `user_matricule`, `user_nom`, `user_prenom`, `equipe_id`, `equipe_nom`, `poste_id`, `poste_nom`, `date`, `demi_journee` (`"07-19"` ou `"19-07"`), `type_horaire_id`, `type_horaire_code`, `type_horaire_nom`, `type_horaire_couleur`, `plan_journalier_id`, `heure_debut`, `heure_fin`, `statut`, `is_manual`, `override_reason`, `created_at`, `updated_at`.
+**Response 200** : `PaginatedResponse[AssignmentOut]` contenant pour chaque créneau : `id`, `user_id`, `user_matricule`, `user_nom`, `user_prenom`, `equipe_id`, `equipe_nom`, `poste_id`, `poste_nom`, `date`, `demi_journee` (`"07-19"` ou `"19-07"`), `type_horaire_id`, `type_horaire_code`, `type_horaire_nom`, `type_horaire_couleur`, `plan_journalier_id`, `heure_debut`, `heure_fin`, `duree_travail_minutes`, `duree_pause_minutes`, `statut`, `is_manual`, `override_reason`, `created_at`, `updated_at`.
 
 ### POST /planning/generate
 
@@ -510,18 +513,20 @@ Vérification temps réel des conflits d'un créneau avant enregistrement (ignor
 
 ### POST /assignments
 
-Crée ou met à jour manuellement une affectation sur `(user_id, date, demi_journee)`. Positionne systématiquement `is_manual = true`.
+Crée ou met à jour manuellement une affectation (simple ou multi-tranches). Positionne systématiquement `is_manual = true`.
 
+- **Découpage strict par demi-journée de 12h (`slice_interval_to_half_days`)** : tout intervalle horaire (`date` + `heure_debut` → `date_fin` + `heure_fin`) est automatiquement découpé selon les bornes fixes `07:00–19:00` (`"07-19"`) et `19:00–07:00` (`"19-07"`). Par exemple, `07:00–21:00` génère automatiquement `07:00–19:00` (jour) et `19:00–21:00` (nuit).
 - **Auto-rognage / fractionnement** : en cas de chevauchement partiel avec un ou plusieurs créneaux existants de la même demi-journée, les créneaux existants sont automatiquement rognés ou fractionnés autour du nouveau créneau (ex. `JTC 07-19` + `RC 12-19` → `JTC 07-12` + `RC 12-19`).
 - **Création** : retourne **`201 Created`**.
 - **Mise à jour (upsert)** : retourne **`200 OK`**.
-- **Réponse enrichie** : retourne `cell_assignments` contenant tous les créneaux résultants de la demi-journée (y compris les fractions conservées ou rognées).
+- **Réponse enrichie** : retourne `cell_assignments` (tous les créneaux résultants de la demi-journée principale) et `affected_assignments` (ensemble des créneaux impactés/créés lorsque l'intervalle s'étend sur plusieurs demi-journées).
 
 **Request (`AssignmentCreateRequest`)**
 ```json
 {
   "user_id": 1,
   "date": "2026-12-22",
+  "date_fin": "2026-12-22",
   "demi_journee": "07-19",
   "type_horaire_id": 3,
   "equipe_id": 5,
@@ -529,10 +534,13 @@ Crée ou met à jour manuellement une affectation sur `(user_id, date, demi_jour
   "heure_debut": "07:00:00",
   "heure_fin": "19:00:00",
   "statut": "planifie",
+  "check_conflicts": true,
   "override": false,
   "override_reason": null
 }
 ```
+- `date_fin` (`date | null`, optionnel) : si renseigné et postérieur à `date`, permet de saisir un intervalle continu sur plusieurs jours.
+- `check_conflicts` (`bool`, défaut `true`) : active la détection temps réel des conflits (`CONFLICT_MAX_DAILY_HOURS`, `CONFLICT_REST_MIN`). L'UI passe temporairement `false` tant que les règles de dépassement d'heures sont suspendues.
 
 **Response 201 / 200 (`AssignmentOut`)**
 ```json
@@ -555,6 +563,8 @@ Crée ou met à jour manuellement une affectation sur `(user_id, date, demi_jour
   "plan_journalier_id": null,
   "heure_debut": "07:00:00",
   "heure_fin": "19:00:00",
+  "duree_travail_minutes": 720,
+  "duree_pause_minutes": 0,
   "statut": "planifie",
   "is_manual": true,
   "override_reason": null,
@@ -571,13 +581,16 @@ Crée ou met à jour manuellement une affectation sur `(user_id, date, demi_jour
       "type_horaire_couleur": "#3B82F6",
       "heure_debut": "07:00:00",
       "heure_fin": "19:00:00",
+      "duree_travail_minutes": 720,
+      "duree_pause_minutes": 0,
       "statut": "planifie",
       "is_manual": true,
       "override_reason": null,
       "poste_id": 10,
       "equipe_id": 5
     }
-  ]
+  ],
+  "affected_assignments": []
 }
 ```
 
@@ -621,6 +634,7 @@ Crée ou met à jour en masse des créneaux manuels sur une période pour un age
 | type_horaire_id | int | requis | Type d'horaire à affecter |
 | heure_debut | time | — | Heure de début |
 | heure_fin | time | — | Heure de fin |
+| mode | `"per_day" \| "continuous"` | `"per_day"` | `"per_day"` répète les créneaux sur chaque jour de la plage ; `"continuous"` découpe un intervalle continu `date_debut + heure_debut → date_fin + heure_fin` par demi-journée de 12h via `slice_interval_to_half_days` |
 | ecraser_existants | bool | `false` | Écrase les créneaux planifiés existants sur la période |
 
 ```json
@@ -632,6 +646,7 @@ Crée ou met à jour en masse des créneaux manuels sur une période pour un age
   "type_horaire_id": 10,
   "heure_debut": "07:00:00",
   "heure_fin": "19:00:00",
+  "mode": "per_day",
   "ecraser_existants": true
 }
 ```
@@ -660,7 +675,13 @@ Crée ou met à jour en masse des créneaux manuels sur une période pour un age
 
 ### PUT /assignments/{id}
 
-Modifie partiellement un créneau existant (`type_horaire_id?`, `statut?`, `heure_debut?`, `heure_fin?`, `override`, `override_reason?`). Positionne `is_manual = true`, applique l'auto-rognage/fractionnement en cas de chevauchement partiel avec d'autres créneaux de la même demi-journée ainsi que les règles de détection de conflits et de justification d'override (`409` / `422 OVERRIDE_REASON_REQUIRED`). Retourne `200 OK` (`AssignmentOut`) incluant `cell_assignments` avec tous les créneaux résultants de la demi-journée.
+Modifie partiellement un créneau existant (`type_horaire_id?`, `statut?`, `date_debut?`, `date_fin?`, `heure_debut?`, `heure_fin?`, `check_conflicts?`, `override`, `override_reason?`).
+
+- Positionne `is_manual = true`.
+- Applique le découpage automatique strict par demi-journée de 12h (`07:00–19:00` et `19:00–07:00`) via `slice_interval_to_half_days` lorsque l'intervalle modifié déborde sur une autre demi-journée ou plusieurs jours.
+- Applique l'auto-rognage/fractionnement en cas de chevauchement partiel avec d'autres créneaux de la même demi-journée.
+- `check_conflicts` (`bool`, défaut `true`) permet de contrôler la détection de conflits et la justification d'override (`409` / `422 OVERRIDE_REASON_REQUIRED`) ; l'UI passe temporairement `false`.
+- Retourne `200 OK` (`AssignmentOut`) incluant `cell_assignments` (créneaux résultants de la demi-journée) et `affected_assignments` (ensemble des créneaux affectés sur l'intervalle).
 
 ### DELETE /assignments/{id}
 
@@ -776,9 +797,14 @@ Gestion types horaire.
 
 Gestion des **roulements journaliers** (route technique `/api/v1/admin/plans-journalier` et UI `/admin/plans-journalier` conservées, intitulé affiché : **Roulements journaliers**). **Prérequis** : ≥ 1 Service et ≥ 1 Type d'horaire.
 
-**Champs** : nom, description, type_horaire_id (doit avoir `utilisable_dans_roulement = true`, sinon `422 SHIFT_TYPE_NOT_ROTATION_ELIGIBLE`), heure_debut, heure_fin, service_id
+**Champs** : `nom`, `description`, `type_horaire_id` (doit avoir `utilisable_dans_roulement = true`, sinon `422 SHIFT_TYPE_NOT_ROTATION_ELIGIBLE`), `heure_debut`, `heure_fin`, `pause_debut` (`time | null`, optionnel), `pause_fin` (`time | null`, optionnel), `service_id`
 
-**Propriétés lecture seule en réponse (`PlanJournalierOut`)** : `service_code` (en plus des autres informations de service)
+**Validation de la pause** :
+- Les **2 bornes** (`pause_debut` et `pause_fin`) doivent être renseignées ensemble ou laissées toutes deux à `null` (`422` si une seule borne est fournie).
+- La plage de pause doit être strictement incluse dans l'intervalle `[heure_debut, heure_fin]` du roulement journalier, y compris pour un créneau de nuit traversant minuit (ex. `19:00 → 07:00`).
+- La durée de travail effective (`durée totale - durée pause`) doit être strictement supérieure à `0`.
+
+**Propriétés lecture seule en réponse (`PlanJournalierOut`)** : `service_code` (en plus des autres informations de service), `duree_pause_minutes` (`int`), `duree_travail_minutes` (`int`).
 
 ### CRUD /admin/plans-roulement
 
