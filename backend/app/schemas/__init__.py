@@ -12,6 +12,8 @@ from app.schemas.affectation import (
 )
 from app.schemas.agent import AgentBase, AgentCreate, AgentOut, AgentUpdate
 from app.schemas.assignment import (
+    AssignmentBulkCreateOut,
+    AssignmentBulkCreateRequest,
     AssignmentCheckOut,
     AssignmentCheckRequest,
     AssignmentConflictOut,
@@ -64,6 +66,8 @@ from app.schemas.planning import (
     PlanningGenerateRequest,
     PlanningGridOut,
     PlanningGridRowOut,
+    PlanningHolidayOut,
+    PlanningMetaAgentOut,
     PlanningMetaDepartementOut,
     PlanningMetaOut,
     PlanningMetaPosteOut,
@@ -131,6 +135,8 @@ __all__ = [
     "AgentPosteAssignRequest",
     "AgentPosteUpdateRequest",
     "AgentUpdate",
+    "AssignmentBulkCreateOut",
+    "AssignmentBulkCreateRequest",
     "AssignmentCheckOut",
     "AssignmentCheckRequest",
     "AssignmentConflictOut",
@@ -173,6 +179,8 @@ __all__ = [
     "PlanningGenerateRequest",
     "PlanningGridOut",
     "PlanningGridRowOut",
+    "PlanningHolidayOut",
+    "PlanningMetaAgentOut",
     "PlanningMetaDepartementOut",
     "PlanningMetaOut",
     "PlanningMetaPosteOut",

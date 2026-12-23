@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { CalendarClock, Loader2, LogOut, ShieldCheck } from "lucide-react";
+import AddSlotModal from "../components/planning/AddSlotModal";
 import AssignmentEditModal from "../components/planning/AssignmentEditModal";
 import CalendarGrid from "../components/planning/CalendarGrid";
 import PlanningToolbar from "../components/planning/PlanningToolbar";
@@ -18,6 +19,7 @@ import {
   type PlanningGridRow,
   type PlanningMeta,
   type PlanningPeriod,
+  type PlanningViewMode,
 } from "../lib/planningApi";
 
 const ROLE_LABELS: Record<UserRole, string> = {
@@ -115,6 +117,7 @@ interface SelectedCellState {
   date: string;
   demiJournee: DemiJournee;
   assignment: PlanningCellAssignment | null;
+  existingCellAssignments: PlanningCellAssignment[];
 }
 
 export default function PlanningPage() {
@@ -130,11 +133,14 @@ export default function PlanningPage() {
   const posteFilter = parsePositiveIntParam(searchParams.get("poste_id"));
   const typeHoraireFilter = parsePositiveIntParam(searchParams.get("type_horaire_id"));
 
+  const [viewMode, setViewMode] = useState<PlanningViewMode>("planning");
   const [meta, setMeta] = useState<PlanningMeta | null>(null);
   const [grid, setGrid] = useState<PlanningGrid | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedCell, setSelectedCell] = useState<SelectedCellState | null>(null);
+  const [isAddSlotOpen, setIsAddSlotOpen] = useState(false);
+  const [refreshTick, setRefreshTick] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -206,6 +212,7 @@ export default function PlanningPage() {
     equipeFilter,
     posteFilter,
     typeHoraireFilter,
+    refreshTick,
   ]);
 
   const updateParams = (updates: Record<string, string | null>) => {
@@ -228,10 +235,6 @@ export default function PlanningPage() {
     const baseDate = dateParam ?? grid?.reference_date ?? getTodayIsoLocal();
     const nextDate = shiftReferenceDate(baseDate, period, direction);
     updateParams({ period, date: nextDate });
-  };
-
-  const handleToday = () => {
-    updateParams({ period, date: null });
   };
 
   const handleServiceChange = (nextServiceId: number | null) => {
@@ -287,8 +290,9 @@ export default function PlanningPage() {
     date: string,
     demiJournee: DemiJournee,
     assignment: PlanningCellAssignment | null,
+    existingCellAssignments: PlanningCellAssignment[],
   ) => {
-    setSelectedCell({ row, date, demiJournee, assignment });
+    setSelectedCell({ row, date, demiJournee, assignment, existingCellAssignments });
   };
 
   const refreshAgentDeviations = async (
@@ -345,16 +349,26 @@ export default function PlanningPage() {
           if (row.equipe_id !== targetRow.equipe_id || row.user_id !== targetRow.user_id) {
             return row;
           }
-          const filtered = row.assignments.filter(
-            (item) =>
-              item.id !== savedCell.id &&
-              !(item.date === savedCell.date && item.demi_journee === savedCell.demi_journee),
-          );
-          const nextAssignments = [...filtered, savedCell].sort((a, b) => {
+
+          let nextAssignments: PlanningCellAssignment[];
+          if (Array.isArray(saved.cell_assignments)) {
+            const withoutCell = row.assignments.filter(
+              (item) => !(item.date === saved.date && item.demi_journee === saved.demi_journee),
+            );
+            nextAssignments = [...withoutCell, ...saved.cell_assignments];
+          } else {
+            const filtered = row.assignments.filter((item) => item.id !== savedCell.id);
+            nextAssignments = [...filtered, savedCell];
+          }
+
+          nextAssignments.sort((a, b) => {
             const byDate = a.date.localeCompare(b.date);
             if (byDate !== 0) return byDate;
-            return a.demi_journee.localeCompare(b.demi_journee);
+            const bySlot = a.demi_journee.localeCompare(b.demi_journee);
+            if (bySlot !== 0) return bySlot;
+            return (a.heure_debut ?? "").localeCompare(b.heure_debut ?? "");
           });
+
           return {
             ...row,
             assignments: nextAssignments,
@@ -370,8 +384,9 @@ export default function PlanningPage() {
 
   const handleCellDeleted = (
     targetRow: PlanningGridRow,
-    date: string,
-    demiJournee: DemiJournee,
+    _date: string,
+    _demiJournee: DemiJournee,
+    deletedId: number,
   ) => {
     setGrid((prev) => {
       if (!prev) return prev;
@@ -383,9 +398,7 @@ export default function PlanningPage() {
           }
           return {
             ...row,
-            assignments: row.assignments.filter(
-              (item) => !(item.date === date && item.demi_journee === demiJournee),
-            ),
+            assignments: row.assignments.filter((item) => item.id !== deletedId),
           };
         }),
       };
@@ -398,6 +411,8 @@ export default function PlanningPage() {
 
   const displayedService =
     grid?.service ?? (meta && meta.services.length === 1 ? meta.services[0] : null);
+
+  const canAddSlot = user ? user.role !== "agent" : false;
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
@@ -450,12 +465,14 @@ export default function PlanningPage() {
         </div>
       </header>
 
-      <main className="flex-1 w-full px-4 sm:px-6 py-6 space-y-4">
+      <main className="flex-1 w-full px-4 sm:px-6 py-4 space-y-3">
         <PlanningToolbar
           period={period}
           periodStart={grid?.period_start ?? null}
           periodEnd={grid?.period_end ?? null}
+          viewMode={viewMode}
           isAdmin={user?.role === "admin"}
+          canAddSlot={canAddSlot}
           meta={meta}
           fallbackServiceName={displayedService?.nom ?? null}
           serviceId={serviceFilter}
@@ -464,9 +481,10 @@ export default function PlanningPage() {
           posteId={posteFilter}
           typeHoraireId={typeHoraireFilter}
           onPeriodChange={handlePeriodChange}
+          onViewModeChange={setViewMode}
           onPrev={() => handleNavigatePeriod(-1)}
           onNext={() => handleNavigatePeriod(1)}
-          onToday={handleToday}
+          onAddSlot={() => setIsAddSlotOpen(true)}
           onServiceChange={handleServiceChange}
           onDepartementChange={handleDepartementChange}
           onEquipeChange={handleEquipeChange}
@@ -475,32 +493,43 @@ export default function PlanningPage() {
           onResetFilters={handleResetFilters}
         />
 
-        {isLoading && (
-          <div
-            className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white p-12 text-sm text-slate-600 shadow-sm"
-            role="status"
-            aria-label="Chargement du planning"
-          >
-            <Loader2 className="h-5 w-5 animate-spin text-slate-500" aria-hidden="true" />
-            <span>Chargement du planning…</span>
+        {viewMode !== "planning" ? (
+          <div className="rounded-xl border border-slate-200 bg-white p-12 text-center shadow-sm">
+            <p className="text-base font-semibold text-slate-900">
+              {viewMode === "transport" ? "Planning transport" : "Planning mise à blanc"}
+            </p>
+            <p className="mt-2 text-sm text-slate-500">Module en prévision (Phase 6)</p>
           </div>
-        )}
+        ) : (
+          <>
+            {isLoading && (
+              <div
+                className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white p-12 text-sm text-slate-600 shadow-sm"
+                role="status"
+                aria-label="Chargement du planning"
+              >
+                <Loader2 className="h-5 w-5 animate-spin text-slate-500" aria-hidden="true" />
+                <span>Chargement du planning…</span>
+              </div>
+            )}
 
-        {error && !isLoading && (
-          <div
-            role="alert"
-            className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
-          >
-            {error}
-          </div>
-        )}
+            {error && !isLoading && (
+              <div
+                role="alert"
+                className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+              >
+                {error}
+              </div>
+            )}
 
-        {!isLoading && !error && grid && (
-          <CalendarGrid
-            grid={grid}
-            onCellClick={handleCellClick}
-            highlightTypeHoraireId={typeHoraireFilter}
-          />
+            {!isLoading && !error && grid && (
+              <CalendarGrid
+                grid={grid}
+                onCellClick={handleCellClick}
+                highlightTypeHoraireId={typeHoraireFilter}
+              />
+            )}
+          </>
         )}
       </main>
 
@@ -510,10 +539,21 @@ export default function PlanningPage() {
         date={selectedCell?.date ?? null}
         demiJournee={selectedCell?.demiJournee ?? null}
         assignment={selectedCell?.assignment ?? null}
+        existingCellAssignments={selectedCell?.existingCellAssignments ?? []}
         shiftTypes={meta?.shift_types ?? []}
         onClose={() => setSelectedCell(null)}
         onSaved={handleCellSaved}
         onDeleted={handleCellDeleted}
+      />
+
+      <AddSlotModal
+        isOpen={isAddSlotOpen}
+        agents={meta?.agents ?? []}
+        shiftTypes={meta?.shift_types ?? []}
+        serviceId={serviceFilter}
+        defaultDate={grid?.reference_date ?? null}
+        onClose={() => setIsAddSlotOpen(false)}
+        onAdded={() => setRefreshTick((tick) => tick + 1)}
       />
     </div>
   );

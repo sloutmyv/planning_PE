@@ -20,7 +20,11 @@ from app.models import (
     User,
     UserRole,
 )
-from app.services.planning_rules import is_worked_shift, shift_interval
+from app.services.planning_rules import (
+    compute_deviations_for_users,
+    is_worked_shift,
+    shift_interval,
+)
 
 
 def _auth_headers(user: User) -> dict[str, str]:
@@ -759,3 +763,402 @@ async def test_assignments_rbac_full(
         headers=admin_headers,
     )
     assert r_admin_s2_del.status_code == 204
+
+
+@pytest.mark.asyncio
+async def test_multi_slot_splitting_and_trimming(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Vérifie rognage fin, rognage début, découpage interne, ajout non chevauchant et cell_assignments."""
+    env = await _seed_edit_env(db_session)
+    st_rc = ShiftType(
+        code="RC", nom="Repos compensateur", couleur="#10B981", utilisable_dans_roulement=False
+    )
+    db_session.add(st_rc)
+    await db_session.commit()
+
+    headers = _auth_headers(env["mgr_a"])
+
+    # 1. Rognage fin : JTC (None/None -> 07:00-19:00) + RC 12:00-19:00 -> JTC 07:00-12:00 + RC 12:00-19:00
+    r1 = await api_client.post(
+        "/api/v1/assignments",
+        headers=headers,
+        json={
+            "user_id": env["agent_a1"].id,
+            "date": "2026-06-10",
+            "demi_journee": "07-19",
+            "type_horaire_id": env["st_jt"].id,
+            "poste_id": env["p1"].id,
+        },
+    )
+    assert r1.status_code == 201
+    assert len(r1.json()["cell_assignments"]) == 1
+
+    r2 = await api_client.post(
+        "/api/v1/assignments",
+        headers=headers,
+        json={
+            "user_id": env["agent_a1"].id,
+            "date": "2026-06-10",
+            "demi_journee": "07-19",
+            "type_horaire_id": st_rc.id,
+            "heure_debut": "12:00:00",
+            "heure_fin": "19:00:00",
+            "replace_existing": False,
+        },
+    )
+    assert r2.status_code == 201
+    cell2 = r2.json()["cell_assignments"]
+    assert cell2 is not None and len(cell2) == 2
+    assert [
+        (c["type_horaire_code"], c["heure_debut"], c["heure_fin"], c["cell_assignments"])
+        for c in cell2
+    ] == [
+        ("JT", "07:00:00", "12:00:00", None),
+        ("RC", "12:00:00", "19:00:00", None),
+    ]
+
+    # 2. Rognage début : JT 07:00-19:00 + RC 07:00-12:00 -> RC 07:00-12:00 + JT 12:00-19:00
+    r_d1 = await api_client.post(
+        "/api/v1/assignments",
+        headers=headers,
+        json={
+            "user_id": env["agent_a1"].id,
+            "date": "2026-06-11",
+            "demi_journee": "07-19",
+            "type_horaire_id": env["st_jt"].id,
+            "poste_id": env["p1"].id,
+        },
+    )
+    assert r_d1.status_code == 201
+    r_d2 = await api_client.post(
+        "/api/v1/assignments",
+        headers=headers,
+        json={
+            "user_id": env["agent_a1"].id,
+            "date": "2026-06-11",
+            "demi_journee": "07-19",
+            "type_horaire_id": st_rc.id,
+            "heure_debut": "07:00:00",
+            "heure_fin": "12:00:00",
+            "replace_existing": False,
+        },
+    )
+    assert r_d2.status_code == 201
+    assert [
+        (c["type_horaire_code"], c["heure_debut"], c["heure_fin"])
+        for c in r_d2.json()["cell_assignments"]
+    ] == [
+        ("RC", "07:00:00", "12:00:00"),
+        ("JT", "12:00:00", "19:00:00"),
+    ]
+
+    # 3. Découpage interne : JT 07:00-19:00 + RC 10:00-14:00 -> 3 segments 07-10, 10-14, 14-19
+    r_i1 = await api_client.post(
+        "/api/v1/assignments",
+        headers=headers,
+        json={
+            "user_id": env["agent_a1"].id,
+            "date": "2026-06-12",
+            "demi_journee": "07-19",
+            "type_horaire_id": env["st_jt"].id,
+            "poste_id": env["p1"].id,
+        },
+    )
+    assert r_i1.status_code == 201
+    r_i2 = await api_client.post(
+        "/api/v1/assignments",
+        headers=headers,
+        json={
+            "user_id": env["agent_a1"].id,
+            "date": "2026-06-12",
+            "demi_journee": "07-19",
+            "type_horaire_id": st_rc.id,
+            "heure_debut": "10:00:00",
+            "heure_fin": "14:00:00",
+            "replace_existing": False,
+        },
+    )
+    assert r_i2.status_code == 201
+    assert [
+        (c["type_horaire_code"], c["heure_debut"], c["heure_fin"])
+        for c in r_i2.json()["cell_assignments"]
+    ] == [
+        ("JT", "07:00:00", "10:00:00"),
+        ("RC", "10:00:00", "14:00:00"),
+        ("JT", "14:00:00", "19:00:00"),
+    ]
+
+    # 4. Ajout non chevauchant : JT 07:00-12:00 déjà présent + RC 12:00-19:00
+    r_n1 = await api_client.post(
+        "/api/v1/assignments",
+        headers=headers,
+        json={
+            "user_id": env["agent_a1"].id,
+            "date": "2026-06-13",
+            "demi_journee": "07-19",
+            "type_horaire_id": env["st_jt"].id,
+            "heure_debut": "07:00:00",
+            "heure_fin": "12:00:00",
+        },
+    )
+    assert r_n1.status_code == 201
+    r_n2 = await api_client.post(
+        "/api/v1/assignments",
+        headers=headers,
+        json={
+            "user_id": env["agent_a1"].id,
+            "date": "2026-06-13",
+            "demi_journee": "07-19",
+            "type_horaire_id": st_rc.id,
+            "heure_debut": "12:00:00",
+            "heure_fin": "19:00:00",
+            "replace_existing": False,
+        },
+    )
+    assert r_n2.status_code == 201
+    assert [
+        (c["type_horaire_code"], c["heure_debut"], c["heure_fin"])
+        for c in r_n2.json()["cell_assignments"]
+    ] == [
+        ("JT", "07:00:00", "12:00:00"),
+        ("RC", "12:00:00", "19:00:00"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_contiguous_worked_split_no_false_rest_or_daily_conflict(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Split travaillé contigu (JT 07-12 + FORM_SITE 12-19) : aucun faux conflit/déviation."""
+    env = await _seed_edit_env(db_session)
+    st_form = ShiftType(
+        code="FORM_SITE",
+        nom="Formation sur site",
+        couleur="#8B5CF6",
+        utilisable_dans_roulement=False,
+    )
+    db_session.add(st_form)
+    await db_session.commit()
+
+    headers = _auth_headers(env["mgr_a"])
+
+    # 1. JT 07:00-19:00 existant le 2026-06-15 : /check FORM_SITE 12:00-19:00 (replace_mode=auto)
+    # Simule le rognage JT -> 07:00-12:00 (5h) + FORM_SITE 12:00-19:00 (7h) = 12h, 0 conflit !
+    r_full = await api_client.post(
+        "/api/v1/assignments",
+        headers=headers,
+        json={
+            "user_id": env["agent_a1"].id,
+            "date": "2026-06-15",
+            "demi_journee": "07-19",
+            "type_horaire_id": env["st_jt"].id,
+        },
+    )
+    assert r_full.status_code == 201
+
+    chk = await api_client.post(
+        "/api/v1/assignments/check",
+        headers=headers,
+        json={
+            "user_id": env["agent_a1"].id,
+            "date": "2026-06-15",
+            "demi_journee": "07-19",
+            "type_horaire_id": st_form.id,
+            "heure_debut": "12:00:00",
+            "heure_fin": "19:00:00",
+            "replace_mode": "auto",
+        },
+    )
+    assert chk.status_code == 200
+    assert chk.json() == {"has_conflicts": False, "conflicts": []}
+
+    # 2. Enregistrement effectif en split (replace_existing=False) -> 201 sans override
+    r_split = await api_client.post(
+        "/api/v1/assignments",
+        headers=headers,
+        json={
+            "user_id": env["agent_a1"].id,
+            "date": "2026-06-15",
+            "demi_journee": "07-19",
+            "type_horaire_id": st_form.id,
+            "heure_debut": "12:00:00",
+            "heure_fin": "19:00:00",
+            "replace_existing": False,
+        },
+    )
+    assert r_split.status_code == 201
+    assert [
+        (c["type_horaire_code"], c["heure_debut"], c["heure_fin"])
+        for c in r_split.json()["cell_assignments"]
+    ] == [
+        ("JT", "07:00:00", "12:00:00"),
+        ("FORM_SITE", "12:00:00", "19:00:00"),
+    ]
+
+    # 3. Aucune déviation REPOS_MIN ni DUREE_JOUR_MAX pour ce split 12h contigu
+    devs = await compute_deviations_for_users(
+        db_session,
+        [env["agent_a1"].id],
+        date(2026, 6, 15),
+        date(2026, 6, 15),
+    )
+    assert devs == []
+
+    # 4. Enchaîner 19-07 juste après déclenche bien CONFLICT_REST_MIN et CONFLICT_MAX_DAILY_HOURS
+    chk_night = await api_client.post(
+        "/api/v1/assignments/check",
+        headers=headers,
+        json={
+            "user_id": env["agent_a1"].id,
+            "date": "2026-06-15",
+            "demi_journee": "19-07",
+            "type_horaire_id": env["st_nt"].id,
+        },
+    )
+    assert chk_night.status_code == 200
+    assert chk_night.json()["has_conflicts"] is True
+    assert {c["code"] for c in chk_night.json()["conflicts"]} == {
+        "CONFLICT_MAX_DAILY_HOURS",
+        "CONFLICT_REST_MIN",
+    }
+
+
+@pytest.mark.asyncio
+async def test_bulk_create_assignments(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Vérifie POST /api/v1/assignments/bulk : skip, écrasement/rognage, 422 (> 366j) et RBAC 403."""
+    env = await _seed_edit_env(db_session)
+    mgr_headers = _auth_headers(env["mgr_a"])
+
+    # Pré-remplit le 2026-07-02 (07-19 JT 07:00-19:00)
+    await api_client.post(
+        "/api/v1/assignments",
+        headers=mgr_headers,
+        json={
+            "user_id": env["agent_a1"].id,
+            "date": "2026-07-02",
+            "demi_journee": "07-19",
+            "type_horaire_id": env["st_jt"].id,
+        },
+    )
+
+    # 1. ecraser_existants=False sur 01..03 juillet -> 2 créés, 1 skippé (02/07)
+    r_skip = await api_client.post(
+        "/api/v1/assignments/bulk",
+        headers=mgr_headers,
+        json={
+            "user_id": env["agent_a1"].id,
+            "date_debut": "2026-07-01",
+            "date_fin": "2026-07-03",
+            "demi_journees": ["07-19"],
+            "type_horaire_id": env["st_cp"].id,
+            "ecraser_existants": False,
+        },
+    )
+    assert r_skip.status_code == 200
+    body_skip = r_skip.json()
+    assert body_skip["created"] == 2
+    assert body_skip["updated"] == 0
+    assert body_skip["skipped"] == 1
+    assert [(a["date"], a["type_horaire_code"]) for a in body_skip["assignments"]] == [
+        ("2026-07-01", "CP"),
+        ("2026-07-03", "CP"),
+    ]
+    assert body_skip["assignments"][0]["equipe_id"] == env["t1_a"].id
+    assert body_skip["assignments"][0]["poste_id"] == env["p1"].id
+
+    # 2. ecraser_existants=True avec demi-journée partielle (12:00-19:00) sur 02..02 -> rogne JT 07-12 et insère CP 12-19
+    r_trim = await api_client.post(
+        "/api/v1/assignments/bulk",
+        headers=mgr_headers,
+        json={
+            "user_id": env["agent_a1"].id,
+            "date_debut": "2026-07-02",
+            "date_fin": "2026-07-02",
+            "demi_journees": ["07-19"],
+            "type_horaire_id": env["st_cp"].id,
+            "heure_debut": "12:00:00",
+            "heure_fin": "19:00:00",
+            "ecraser_existants": True,
+        },
+    )
+    assert r_trim.status_code == 200
+    assert r_trim.json()["created"] == 1
+    assert r_trim.json()["updated"] == 0
+    assert r_trim.json()["skipped"] == 0
+
+    jul2_rows = (
+        await db_session.execute(
+            select(Assignment)
+            .where(
+                Assignment.user_id == env["agent_a1"].id,
+                Assignment.date == date(2026, 7, 2),
+                Assignment.demi_journee == DemiJournee.jour,
+            )
+            .order_by(Assignment.heure_debut.asc())
+        )
+    ).scalars().all()
+    assert [(r.type_horaire_id, r.heure_debut, r.heure_fin) for r in jul2_rows] == [
+        (env["st_jt"].id, time(7, 0), time(12, 0)),
+        (env["st_cp"].id, time(12, 0), time(19, 0)),
+    ]
+
+    # 3. ecraser_existants=True pleine journée sur 01/07 (1 seul créneau CP -> updated=1)
+    r_overwrite = await api_client.post(
+        "/api/v1/assignments/bulk",
+        headers=mgr_headers,
+        json={
+            "user_id": env["agent_a1"].id,
+            "date_debut": "2026-07-01",
+            "date_fin": "2026-07-01",
+            "demi_journees": ["07-19"],
+            "type_horaire_id": env["st_repos"].id,
+            "ecraser_existants": True,
+        },
+    )
+    assert r_overwrite.status_code == 200
+    assert r_overwrite.json()["updated"] == 1
+    assert r_overwrite.json()["created"] == 0
+
+    # 4. Validations 422 : > 366 jours, date_fin < date_debut, demi_journees vide
+    r_too_long = await api_client.post(
+        "/api/v1/assignments/bulk",
+        headers=mgr_headers,
+        json={
+            "user_id": env["agent_a1"].id,
+            "date_debut": "2026-01-01",
+            "date_fin": "2027-01-05",
+            "demi_journees": ["07-19"],
+            "type_horaire_id": env["st_cp"].id,
+        },
+    )
+    assert r_too_long.status_code == 422
+
+    # 5. RBAC 403 : manager t1_a ne peut pas bulk sur agent_b1 (t1_b), ni agent sur lui-même
+    r_mgr_forbidden = await api_client.post(
+        "/api/v1/assignments/bulk",
+        headers=mgr_headers,
+        json={
+            "user_id": env["agent_b1"].id,
+            "date_debut": "2026-07-01",
+            "date_fin": "2026-07-02",
+            "demi_journees": ["07-19"],
+            "type_horaire_id": env["st_cp"].id,
+        },
+    )
+    assert r_mgr_forbidden.status_code == 403
+
+    r_agent_forbidden = await api_client.post(
+        "/api/v1/assignments/bulk",
+        headers=_auth_headers(env["agent_a1"]),
+        json={
+            "user_id": env["agent_a1"].id,
+            "date_debut": "2026-07-01",
+            "date_fin": "2026-07-02",
+            "demi_journees": ["07-19"],
+            "type_horaire_id": env["st_cp"].id,
+        },
+    )
+    assert r_agent_forbidden.status_code == 403

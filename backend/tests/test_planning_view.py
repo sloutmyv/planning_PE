@@ -13,10 +13,12 @@ from app.models import (
     DemiJournee,
     Departement,
     EquipePoste,
+    JourFerie,
     Poste,
     Service,
     ShiftType,
     Team,
+    TypeJourFerie,
     User,
     UserRole,
 )
@@ -47,32 +49,36 @@ def test_compute_period_bounds() -> None:
         date(2026, 1, 4),
     )
 
-    # 1m : mois normal, février non bissextile et bissextile
+    # 1m : J centré (J - 15j .. J + 15j = 31 jours)
     assert compute_period_bounds(date(2026, 4, 15), "1m") == (
-        date(2026, 4, 1),
+        date(2026, 3, 31),
         date(2026, 4, 30),
     )
     assert compute_period_bounds(date(2026, 2, 10), "1m") == (
-        date(2026, 2, 1),
-        date(2026, 2, 28),
+        date(2026, 1, 26),
+        date(2026, 2, 25),
     )
     assert compute_period_bounds(date(2024, 2, 10), "1m") == (
-        date(2024, 2, 1),
-        date(2024, 2, 29),
+        date(2024, 1, 26),
+        date(2024, 2, 25),
+    )
+    assert compute_period_bounds(date(2026, 1, 5), "1m") == (
+        date(2025, 12, 21),
+        date(2026, 1, 20),
     )
 
-    # 3m : nov -> jan (passage d'année), déc -> fév
+    # 3m : J centré (J - 45j .. J + 45j = 91 jours)
     assert compute_period_bounds(date(2026, 11, 15), "3m") == (
-        date(2026, 11, 1),
-        date(2027, 1, 31),
+        date(2026, 10, 1),
+        date(2026, 12, 30),
     )
     assert compute_period_bounds(date(2026, 12, 5), "3m") == (
-        date(2026, 12, 1),
-        date(2027, 2, 28),
+        date(2026, 10, 21),
+        date(2027, 1, 19),
     )
-    assert compute_period_bounds(date(2023, 12, 5), "3m") == (
-        date(2023, 12, 1),
-        date(2024, 2, 29),
+    assert compute_period_bounds(date(2024, 2, 10), "3m") == (
+        date(2023, 12, 27),
+        date(2024, 3, 26),
     )
 
     with pytest.raises(ValueError):
@@ -408,6 +414,11 @@ async def test_planning_meta_scoping_and_auth(
     assert [st["code"] for st in meta_admin["shift_types"]] == ["JT", "NT", "CP"]
     assert meta_admin["default_service_id"] == env["s1"].id
     assert meta_admin["default_departement_id"] is None
+    admin_agent_ids = {a["id"] for a in meta_admin["agents"]}
+    assert env["agent_a1"].id in admin_agent_ids
+    assert env["agent_s2"].id in admin_agent_ids
+    assert env["agent_departed"].id not in admin_agent_ids
+    assert all(a["can_edit"] is True for a in meta_admin["agents"])
 
     # 3. Cadre / Manager / Agent ne voient que leur service et les postes de ses équipes
     for role_key in ("cadre_s1", "mgr_a", "agent_a1"):
@@ -426,6 +437,18 @@ async def test_planning_meta_scoping_and_auth(
         assert [st["code"] for st in meta_user["shift_types"]] == ["JT", "NT", "CP"]
         assert meta_user["default_service_id"] == env["s1"].id
         assert meta_user["default_departement_id"] == env["d1_a"].id
+        assert all(a["service_id"] == env["s1"].id for a in meta_user["agents"])
+        by_id = {a["id"]: a for a in meta_user["agents"]}
+        assert env["agent_s2"].id not in by_id
+        assert env["agent_departed"].id not in by_id
+        if role_key == "cadre_s1":
+            assert by_id[env["agent_a1"].id]["can_edit"] is True
+            assert by_id[env["agent_fallback"].id]["can_edit"] is True
+        elif role_key == "mgr_a":
+            assert by_id[env["agent_a1"].id]["can_edit"] is True
+            assert by_id[env["agent_fallback"].id]["can_edit"] is False
+        else:
+            assert all(a["can_edit"] is False for a in meta_user["agents"])
 
     # 4. Utilisateur sans service_id -> listes vides sauf shift_types
     res_nosvc = await api_client.get(
@@ -437,6 +460,7 @@ async def test_planning_meta_scoping_and_auth(
     assert meta_nosvc["departements"] == []
     assert meta_nosvc["equipes"] == []
     assert meta_nosvc["postes"] == []
+    assert meta_nosvc["agents"] == []
     assert [st["code"] for st in meta_nosvc["shift_types"]] == ["JT", "NT", "CP"]
     assert meta_nosvc["default_service_id"] is None
     assert meta_nosvc["default_departement_id"] is None
@@ -451,15 +475,15 @@ async def test_planning_grid_ordering_inclusion_and_departure(
 
     res = await api_client.get(
         "/api/v1/planning/departement",
-        params={"date": "2026-04-10", "period": "1m", "service_id": env["s1"].id},
+        params={"date": "2026-04-16", "period": "1m", "service_id": env["s1"].id},
         headers=_auth_headers(env["admin"]),
     )
     assert res.status_code == 200
     grid = res.json()
     assert grid["period"] == "1m"
-    assert grid["reference_date"] == "2026-04-10"
+    assert grid["reference_date"] == "2026-04-16"
     assert grid["period_start"] == "2026-04-01"
-    assert grid["period_end"] == "2026-04-30"
+    assert grid["period_end"] == "2026-05-01"
     assert grid["service"] == {"id": env["s1"].id, "code": "S_A", "nom": "Centrale Alpha"}
     assert grid["departement"] is None
     assert [(d["user_id"], d["date"], d["regle"]) for d in grid["deviations"]] == [
@@ -552,7 +576,7 @@ async def test_planning_grid_filters(
     res_st = await api_client.get(
         "/api/v1/planning/departement",
         params={
-            "date": "2026-04-10",
+            "date": "2026-04-16",
             "period": "1m",
             "service_id": env["s1"].id,
             "type_horaire_id": env["st_cp"].id,
@@ -569,7 +593,7 @@ async def test_planning_grid_filters(
         "CP",
     ]
 
-    # Période 3m depuis mars : inclut l'assignment du 2026-03-31 ET ceux d'avril
+    # Période 3m centrée sur 2026-03-10 (2026-01-24 .. 2026-04-24) : inclut le 2026-03-31 ET ceux d'avril
     res_3m = await api_client.get(
         "/api/v1/planning/departement",
         params={
@@ -581,8 +605,8 @@ async def test_planning_grid_filters(
     )
     assert res_3m.status_code == 200
     grid_3m = res_3m.json()
-    assert grid_3m["period_start"] == "2026-03-01"
-    assert grid_3m["period_end"] == "2026-05-31"
+    assert grid_3m["period_start"] == "2026-01-24"
+    assert grid_3m["period_end"] == "2026-04-24"
     assert [a["date"] for a in grid_3m["rows"][0]["assignments"]] == [
         "2026-03-31",
         "2026-04-02",
@@ -661,3 +685,122 @@ async def test_planning_grid_can_edit_and_service_isolation(
     assert res_empty.status_code == 200
     assert res_empty.json()["rows"] == []
     assert res_empty.json()["deviations"] == []
+    assert res_empty.json()["holidays"] == []
+
+
+@pytest.mark.asyncio
+async def test_planning_grid_holidays_and_multi_slot_ordering(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Vérifie le développement des jours fériés (annuels, spécifiques, 29/02) et le tri multi-créneaux."""
+    env = await _seed_view_env(db_session)
+    headers = _auth_headers(env["admin"])
+
+    db_session.add_all(
+        [
+            JourFerie(
+                nom="Fête du Travail",
+                jour=1,
+                mois=5,
+                date=None,
+                type=TypeJourFerie.date_annuel,
+                service_id=None,
+            ),
+            JourFerie(
+                nom="Fête du Travail",
+                jour=1,
+                mois=5,
+                date=None,
+                type=TypeJourFerie.date_annuel,
+                service_id=env["s1"].id,
+            ),
+            JourFerie(
+                nom="Lundi de Pâques",
+                jour=None,
+                mois=None,
+                date=date(2026, 4, 6),
+                type=TypeJourFerie.chome_specifique,
+                service_id=env["s1"].id,
+            ),
+            JourFerie(
+                nom="Férié S2 uniquement",
+                jour=None,
+                mois=None,
+                date=date(2026, 4, 14),
+                type=TypeJourFerie.chome_specifique,
+                service_id=env["s2"].id,
+            ),
+            JourFerie(
+                nom="Jour bissextile",
+                jour=29,
+                mois=2,
+                date=None,
+                type=TypeJourFerie.date_annuel,
+                service_id=None,
+            ),
+            # Multi-créneaux le 2026-04-06 (après-midi puis matin ajoutés dans le désordre)
+            Assignment(
+                user_id=env["agent_a1"].id,
+                equipe_id=env["t1_a"].id,
+                poste_id=env["p_chef"].id,
+                date=date(2026, 4, 6),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=env["st_cp"].id,
+                heure_debut=time(12, 0),
+                heure_fin=time(19, 0),
+                is_manual=True,
+            ),
+            Assignment(
+                user_id=env["agent_a1"].id,
+                equipe_id=env["t1_a"].id,
+                poste_id=env["p_chef"].id,
+                date=date(2026, 4, 6),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=env["st_jt"].id,
+                heure_debut=time(7, 0),
+                heure_fin=time(12, 0),
+                is_manual=True,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    # 1. Avril 2026 (centré 16/04 -> 01/04..01/05) sur s1 : inclut 06/04 (s1) et 01/05 (dédupliqué), exclut 14/04 (s2)
+    res_s1 = await api_client.get(
+        "/api/v1/planning/departement",
+        params={"date": "2026-04-16", "period": "1m", "service_id": env["s1"].id},
+        headers=headers,
+    )
+    assert res_s1.status_code == 200
+    grid_s1 = res_s1.json()
+    assert grid_s1["holidays"] == [
+        {"date": "2026-04-06", "nom": "Lundi de Pâques"},
+        {"date": "2026-05-01", "nom": "Fête du Travail"},
+    ]
+
+    a1_apr6 = [
+        a for a in grid_s1["rows"][0]["assignments"] if a["date"] == "2026-04-06"
+    ]
+    assert [(a["heure_debut"], a["type_horaire_code"]) for a in a1_apr6] == [
+        ("07:00:00", "JT"),
+        ("12:00:00", "CP"),
+    ]
+
+    # 2. 29/02 : skip propre en 2026 (non bissextile) et présent en 2024 (bissextile)
+    res_2026 = await api_client.get(
+        "/api/v1/planning/departement",
+        params={"date": "2026-02-20", "period": "1m", "service_id": env["s1"].id},
+        headers=headers,
+    )
+    assert res_2026.status_code == 200
+    assert res_2026.json()["holidays"] == []
+
+    res_2024 = await api_client.get(
+        "/api/v1/planning/departement",
+        params={"date": "2024-02-20", "period": "1m", "service_id": env["s1"].id},
+        headers=headers,
+    )
+    assert res_2024.status_code == 200
+    assert res_2024.json()["holidays"] == [
+        {"date": "2024-02-29", "nom": "Jour bissextile"}
+    ]

@@ -549,15 +549,23 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Objectif** : Compacter la grille `/planning`, ajouter le fractionnement multi-créneaux dans une même demi-journée, l'ajout bulk par période, les périodes centrées sur le jour J et l'affichage des jours fériés sur la frise.
 
 **Livrables** :
-- [ ] `GET /planning/meta` : ajout de `agents: list[PlanningMetaAgentOut]` (agents actifs non partis, cloisonnés par service, avec `can_edit`)
-- [ ] `GET /planning/departement` : bornes centrées sur `reference_date` (`1m` = `J ± 15j`, `3m` = `J ± 45j`) et ajout de `holidays: list[PlanningHolidayOut]` (`date`, `nom`) développés indépendamment du plan de roulement
-- [ ] Migration `0010_assignments_multi_slot` : remplacement de `uq_assignments_user_date_demi` par l'index non unique `ix_assignments_user_date_demi`
-- [ ] `POST /assignments` et `PUT /assignments/{id}` : auto-rognage/fractionnement en cas de chevauchement partiel (ex. `JTC 07-19` + `RC 12-19` → `JTC 07-12` + `RC 12-19`), retour `cell_assignments` contenant tous les créneaux résultants de la demi-journée
-- [ ] Fusion des blocs travaillés contigus avant vérification `REPOS_MIN` et préservation des fractions manuelles lors de la régénération
-- [ ] Nouvel endpoint `POST /assignments/bulk` (`user_id`, `date_debut`, `date_fin` max 366j, `demi_journees`, `type_horaire_id`, `heure_debut`, `heure_fin`, `ecraser_existants`) → `{created, updated, skipped, assignments}`
-- [ ] Grille `/planning` compacte : département en texte vertical discret (`rowSpan`), colonnes sticky réduites (`362px`), hauteur de ligne minimaliste, format date `Sam 02/12/26`, jours fériés teintés dans la frise
-- [ ] Sélecteur de service admin (`‹` / `›` + dropdown) toujours visible ; filtres masqués par défaut, affichés sur une seule ligne avec en tête le sélecteur de vue (`Planning` / `Planning transport` / `Planning mise à blanc`)
-- [ ] Remplacement du bouton `Aujourd'hui` par `Ajouter un créneau` (modale bulk par période avec option `Écraser les créneaux planifiés sur la période`) et clic `+` dans une demi-journée → modale `Créer un créneau` (retrait du champ `Statut`)
+- [x] `GET /planning/meta` : ajout de `agents: list[PlanningMetaAgentOut]` (agents actifs non partis, cloisonnés par service, avec `can_edit`)
+- [x] `GET /planning/departement` : bornes centrées sur `reference_date` (`1m` = `J ± 15j`, `3m` = `J ± 45j`) et ajout de `holidays: list[PlanningHolidayOut]` (`date`, `nom`) développés indépendamment du plan de roulement
+- [x] Migration `0010_assignments_multi_slot` : remplacement de `uq_assignments_user_date_demi` par l'index non unique `ix_assignments_user_date_demi`
+- [x] `POST /assignments` et `PUT /assignments/{id}` : auto-rognage/fractionnement en cas de chevauchement partiel (ex. `JTC 07-19` + `RC 12-19` → `JTC 07-12` + `RC 12-19`), retour `cell_assignments` contenant tous les créneaux résultants de la demi-journée
+- [x] Fusion des blocs travaillés contigus avant vérification `REPOS_MIN` et préservation des fractions manuelles lors de la régénération
+- [x] Nouvel endpoint `POST /assignments/bulk` (`user_id`, `date_debut`, `date_fin` max 366j, `demi_journees`, `type_horaire_id`, `heure_debut`, `heure_fin`, `ecraser_existants`) → `{created, updated, skipped, assignments}`
+- [x] Grille `/planning` compacte : département en texte vertical discret (`rowSpan`), colonnes sticky réduites (`362px`), hauteur de ligne minimaliste, format date `Sam 02/12/26`, jours fériés teintés dans la frise
+- [x] Sélecteur de service admin (`‹` / `›` + dropdown) toujours visible ; filtres masqués par défaut, affichés sur une seule ligne avec en tête le sélecteur de vue (`Planning` / `Planning transport` / `Planning mise à blanc`)
+- [x] Remplacement du bouton `Aujourd'hui` par `Ajouter un créneau` (modale bulk par période avec option `Écraser les créneaux planifiés sur la période`) et clic `+` dans une demi-journée → modale `Créer un créneau` (retrait du champ `Statut`)
+
+**Validation (2026-12-23)** :
+- Revue de code Bloc 4.5 (`Gemini Helium Low`) : 1 bloquant critique détecté et corrigé (`replace_existing: false` dans `AssignmentEditModal.tsx` et `replace_mode: "auto"` dans `planningApi.ts`, couvert par test Vitest)
+- Build Docker `planning-pe:dev` : OK (`tsc && vite build` OK)
+- Vitest (`frontend-test`) : 10 fichiers / 47 tests passés (`4.61s`)
+- Alembic `0010_assignments_multi_slot` : roundtrip `0001→…→0010→0009→0010` OK sur `planning_pe_test`, appliquée sur `planning_pe` (`0010_assignments_multi_slot (head)`)
+- Pytest (`planning_pe_test`, Redis `/1`) : 116/116 passés en `53.68s` (5 warnings préexistants)
+- Contrôles live non destructifs (`:8080`, `planning_pe`) : health OK (`db: connected`, `redis: connected`), `GET /api/v1/planning/meta` 200 (2 services, 7 départements, 1 équipe, 22 postes, 28 shift types, 62 agents), `GET /api/v1/planning/departement?date=2026-12-23&period=1m` 200 (`2026-12-08` → `2027-01-07`, 4 lignes, `holidays`: Noël `2026-12-25` + Jour de l'An `2027-01-01`), toutes les données live intactes (dont les 176 `assignments`)
 
 **Critères d'acceptation** :
 - Une même demi-journée peut contenir plusieurs créneaux horaires distincts sans erreur d'unicité DB
@@ -752,7 +760,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 4 | 4.2 Modif demi-j | Validé | 2026-12-23 | 2026-12-23 | f33bdc1 |
 | 4 | 4.3 Filtres | Validé | 2026-12-23 | 2026-12-23 | 4e37e0f |
 | 4 | 4.4 Indicateurs | Validé | 2026-12-23 | 2026-12-23 | 64ca17b |
-| 4 | 4.5 Raffinements planning | En cours | 2026-12-23 | — | — |
+| 4 | 4.5 Raffinements planning | Validé | 2026-12-23 | 2026-12-23 | — |
 | 5 | 5.1 Compteurs | À faire | — | — | — |
 | 5 | 5.2 Export PDF | À faire | — | — | — |
 | 5 | 5.3 Export JSON | À faire | — | — | — |

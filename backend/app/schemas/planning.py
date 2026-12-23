@@ -162,6 +162,10 @@ class AssignmentOut(BaseModel):
     override_reason: str | None
     created_at: datetime.datetime
     updated_at: datetime.datetime
+    cell_assignments: list["AssignmentOut"] | None = None
+
+
+AssignmentOut.model_rebuild()
 
 
 PlanningPeriod = Literal["1j", "1w", "1m", "3m"]
@@ -203,12 +207,24 @@ class PlanningMetaShiftTypeOut(BaseModel):
     utilisable_dans_roulement: bool
 
 
+class PlanningMetaAgentOut(BaseModel):
+    id: int
+    matricule: str
+    nom: str
+    prenom: str
+    service_id: int | None
+    departement_id: int | None
+    equipe_id: int | None
+    can_edit: bool
+
+
 class PlanningMetaOut(BaseModel):
     services: list[PlanningMetaServiceOut]
     departements: list[PlanningMetaDepartementOut]
     equipes: list[PlanningMetaTeamOut]
     postes: list[PlanningMetaPosteOut]
     shift_types: list[PlanningMetaShiftTypeOut]
+    agents: list[PlanningMetaAgentOut] = []
     default_service_id: int | None
     default_departement_id: int | None
 
@@ -260,6 +276,11 @@ class PlanningDeviationOut(BaseModel):
     week_end: datetime.date | None = None
 
 
+class PlanningHolidayOut(BaseModel):
+    date: datetime.date
+    nom: str
+
+
 class PlanningGridOut(BaseModel):
     period: PlanningPeriod
     reference_date: datetime.date
@@ -269,3 +290,4 @@ class PlanningGridOut(BaseModel):
     departement: PlanningMetaDepartementOut | None
     rows: list[PlanningGridRowOut]
     deviations: list[PlanningDeviationOut]
+    holidays: list[PlanningHolidayOut] = []

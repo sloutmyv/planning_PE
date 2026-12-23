@@ -82,6 +82,18 @@ function makeMeta(): PlanningMeta {
         utilisable_dans_roulement: true,
       },
     ],
+    agents: [
+      {
+        id: 1,
+        matricule: "E1001",
+        nom: "Dupont",
+        prenom: "Jean",
+        service_id: 1,
+        departement_id: 10,
+        equipe_id: 100,
+        can_edit: true,
+      },
+    ],
     default_service_id: 1,
     default_departement_id: 10,
   };
@@ -222,6 +234,10 @@ describe("Planning PE — Filtres et navigation", () => {
     );
 
     const serviceSelect = await screen.findByLabelText("Service");
+    const filtersToggle = screen.getByRole("button", { name: /Filtres/i });
+    expect(filtersToggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(filtersToggle);
+
     await waitFor(() => {
       expect(serviceSelect).toHaveValue("1");
       expect(screen.getByLabelText("Département")).toHaveValue("10");
@@ -276,7 +292,7 @@ describe("Planning PE — Filtres et navigation", () => {
     });
   });
 
-  it("navigue avec Période précédente, Période suivante et Aujourd'hui en conservant les filtres", async () => {
+  it("navigue avec Période précédente et Période suivante en conservant les filtres", async () => {
     const { gridUrls } = mockPlanningApi(makeUser({ role: "admin" }));
 
     renderAt("/planning?period=1w&date=2026-12-21&service_id=1");
@@ -300,14 +316,7 @@ describe("Planning PE — Filtres et navigation", () => {
       expect(lastCall.searchParams.get("service_id")).toBe("1");
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Aujourd'hui" }));
-
-    await waitFor(() => {
-      const lastCall = gridUrls[gridUrls.length - 1];
-      expect(lastCall.searchParams.get("date")).toBeNull();
-      expect(lastCall.searchParams.get("period")).toBe("1w");
-      expect(lastCall.searchParams.get("service_id")).toBe("1");
-    });
+    expect(screen.queryByRole("button", { name: "Aujourd'hui" })).not.toBeInTheDocument();
   });
 
   it("applique la réinitialisation en cascade et le bouton Réinitialiser", async () => {
@@ -318,6 +327,8 @@ describe("Planning PE — Filtres et navigation", () => {
     );
 
     const serviceSelect = await screen.findByLabelText("Service");
+    fireEvent.click(screen.getByRole("button", { name: /Filtres/i }));
+
     await waitFor(() => {
       expect(serviceSelect).toHaveValue("1");
       expect(screen.getByLabelText("Département")).toHaveValue("10");
@@ -359,22 +370,129 @@ describe("Planning PE — Filtres et navigation", () => {
     expect(screen.queryByRole("button", { name: "Réinitialiser" })).not.toBeInTheDocument();
   });
 
-  it("permet de replier et déplier la barre Filtres via aria-expanded", async () => {
+  it("masque les filtres par défaut et permet de déplier la barre 1 ligne avec Type de planning", async () => {
     mockPlanningApi(makeUser({ role: "admin" }));
 
     renderAt("/planning?service_id=1");
 
     const toggleButton = await screen.findByRole("button", { name: /Filtres/i });
-    expect(toggleButton).toHaveAttribute("aria-expanded", "true");
+    expect(toggleButton).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByLabelText("Type de planning")).not.toBeInTheDocument();
     expect(screen.getByLabelText("Service")).toBeInTheDocument();
+
+    fireEvent.click(toggleButton);
+    expect(toggleButton).toHaveAttribute("aria-expanded", "true");
+    const viewModeSelect = screen.getByLabelText("Type de planning");
+    expect(viewModeSelect).toHaveValue("planning");
+
+    fireEvent.change(viewModeSelect, { target: { value: "transport" } });
+    expect(screen.getByText("Module en prévision (Phase 6)")).toBeInTheDocument();
+    expect(screen.getByText("Planning transport")).toBeInTheDocument();
+
+    fireEvent.change(viewModeSelect, { target: { value: "base_vie" } });
+    expect(screen.getByText("Planning mise à blanc")).toBeInTheDocument();
+
+    fireEvent.change(viewModeSelect, { target: { value: "planning" } });
+    expect(screen.queryByText("Module en prévision (Phase 6)")).not.toBeInTheDocument();
 
     fireEvent.click(toggleButton);
     expect(toggleButton).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByLabelText("Service")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Type de planning")).not.toBeInTheDocument();
+  });
 
-    fireEvent.click(toggleButton);
-    expect(toggleButton).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByLabelText("Service")).toBeInTheDocument();
+  it("permet à l'admin de faire défiler les services avec Service précédent / suivant", async () => {
+    const { gridUrls } = mockPlanningApi(makeUser({ role: "admin" }));
+
+    renderAt("/planning");
+
+    const serviceSelect = await screen.findByLabelText("Service");
+    expect(serviceSelect).toHaveValue("");
+
+    fireEvent.click(screen.getByRole("button", { name: "Service suivant" }));
+    await waitFor(() => {
+      expect(serviceSelect).toHaveValue("1");
+      expect(gridUrls[gridUrls.length - 1].searchParams.get("service_id")).toBe("1");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Service suivant" }));
+    await waitFor(() => {
+      expect(serviceSelect).toHaveValue("2");
+      expect(gridUrls[gridUrls.length - 1].searchParams.get("service_id")).toBe("2");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Service précédent" }));
+    await waitFor(() => {
+      expect(serviceSelect).toHaveValue("1");
+    });
+  });
+
+  it("ouvre AddSlotModal via Ajouter un créneau (POST /assignments/bulk) et masque le bouton pour agent", async () => {
+    const tokenPayload: TokenResponse = {
+      access_token: "token-admin",
+      token_type: "bearer",
+      expires_in: 900,
+      user: makeUser({ role: "admin" }),
+    };
+
+    let bulkBody: Record<string, unknown> | null = null;
+    let gridCalls = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const urlStr = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (urlStr.endsWith("/api/v1/auth/refresh")) {
+        return jsonResponse(tokenPayload, 200);
+      }
+      if (urlStr.endsWith("/api/v1/planning/meta")) {
+        return jsonResponse(makeMeta(), 200);
+      }
+      if (urlStr.includes("/api/v1/planning/departement")) {
+        gridCalls += 1;
+        return jsonResponse(makeGrid(), 200);
+      }
+      if (urlStr.endsWith("/api/v1/assignments/bulk") && method === "POST") {
+        bulkBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        return jsonResponse({ created: 1, updated: 0, skipped: 0, assignments: [] }, 201);
+      }
+      return jsonResponse({ detail: `Unexpected URL: ${method} ${urlStr}` }, 500);
+    });
+
+    const { unmount } = renderAt("/planning");
+
+    const addBtn = await screen.findByRole("button", { name: "Ajouter un créneau" });
+    fireEvent.click(addBtn);
+
+    expect(await screen.findByRole("dialog", { name: "Ajouter un créneau" })).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Agent"), { target: { value: "1" } });
+    fireEvent.change(screen.getByLabelText("Type d'horaire"), { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    expect(bulkBody).toMatchObject({
+      user_id: 1,
+      type_horaire_id: 1,
+      demi_journees: ["07-19"],
+      ecraser_existants: false,
+    });
+    expect(gridCalls).toBeGreaterThanOrEqual(2);
+
+    unmount();
+
+    mockPlanningApi(
+      makeUser({
+        id: 2,
+        matricule: "E2002",
+        role: "agent",
+        acces_planning: "lecture_seul",
+      }),
+    );
+    renderAt("/planning");
+    await screen.findByRole("button", { name: /Filtres/i });
+    expect(screen.queryByRole("button", { name: "Ajouter un créneau" })).not.toBeInTheDocument();
   });
 
   it("affiche Service en badge lecture seule pour un non-admin", async () => {
@@ -388,6 +506,9 @@ describe("Planning PE — Filtres et navigation", () => {
     );
 
     renderAt("/planning");
+
+    const filtersToggle = await screen.findByRole("button", { name: /Filtres/i });
+    fireEvent.click(filtersToggle);
 
     expect(await screen.findByLabelText("Département")).toBeInTheDocument();
     expect(screen.queryByLabelText("Service")).not.toBeInTheDocument();

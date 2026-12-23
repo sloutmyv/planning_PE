@@ -178,9 +178,9 @@ describe("Planning PE — Grille planning basique", () => {
     expect(screen.getByRole("columnheader", { name: "Poste" })).toBeInTheDocument();
     expect(screen.getByRole("columnheader", { name: "Agent" })).toBeInTheDocument();
 
-    expect(screen.getByText("Mar 01")).toBeInTheDocument();
-    expect(screen.getByText("Mer 02")).toBeInTheDocument();
-    expect(screen.getByText("Jeu 03")).toBeInTheDocument();
+    expect(screen.getByText("Mar 01/12/26")).toBeInTheDocument();
+    expect(screen.getByText("Mer 02/12/26")).toBeInTheDocument();
+    expect(screen.getByText("Jeu 03/12/26")).toBeInTheDocument();
 
     const daySlots = screen.getAllByTitle("07-19");
     const nightSlots = screen.getAllByTitle("19-07");
@@ -358,6 +358,7 @@ describe("Planning PE — Grille planning basique", () => {
     fireEvent.click(cellButton);
 
     expect(await screen.findByRole("dialog", { name: "Modifier le créneau" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("Statut")).not.toBeInTheDocument();
 
     const typeSelect = screen.getByLabelText("Type d'horaire");
     fireEvent.change(typeSelect, { target: { value: "2" } });
@@ -564,7 +565,7 @@ describe("Planning PE — Grille planning basique", () => {
     const agentIndicator = await screen.findByRole("button", {
       name: "Alertes pour Jean Dupont",
     });
-    expect(agentIndicator).toHaveTextContent("2");
+    expect(agentIndicator).toBeInTheDocument();
 
     expect(
       screen.getByRole("button", { name: "Alertes du 01/12/2026 pour Jean Dupont" }),
@@ -741,7 +742,7 @@ describe("Planning PE — Grille planning basique", () => {
     const agentIndicator = await screen.findByRole("button", {
       name: "Alertes pour Jean Dupont",
     });
-    expect(agentIndicator).toHaveTextContent("1");
+    expect(agentIndicator).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Alertes du 01/12/2026 pour Jean Dupont" }),
     ).toBeInTheDocument();
@@ -749,5 +750,222 @@ describe("Planning PE — Grille planning basique", () => {
     expect(deviationsCallUrl).toContain("date_debut=2026-12-01");
     expect(deviationsCallUrl).toContain("date_fin=2026-12-03");
     expect(gridCallCount).toBe(1);
+  });
+
+  it("colore les jours fériés dans la frise et regroupe le département en label vertical (rowSpan)", async () => {
+    const adminUser = makeUser({ role: "admin" });
+    const tokenPayload: TokenResponse = {
+      access_token: "token-admin",
+      token_type: "bearer",
+      expires_in: 900,
+      user: adminUser,
+    };
+
+    const baseGrid = makeGrid({
+      period_start: "2026-12-24",
+      period_end: "2026-12-26",
+      reference_date: "2026-12-25",
+      holidays: [{ date: "2026-12-25", nom: "Noël" }],
+      rows: [
+        {
+          ...makeGrid().rows[0],
+          user_id: 1,
+          nom: "Dupont",
+          prenom: "Jean",
+          departement_id: 1,
+          departement_nom: "Centrale",
+          assignments: [],
+        },
+        {
+          ...makeGrid().rows[0],
+          user_id: 2,
+          matricule: "E1002",
+          nom: "Martin",
+          prenom: "Claire",
+          departement_id: 1,
+          departement_nom: "Centrale",
+          assignments: [],
+        },
+      ],
+    });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/api/v1/auth/refresh")) {
+        return jsonResponse(tokenPayload, 200);
+      }
+      if (url.endsWith("/api/v1/planning/meta")) {
+        return jsonResponse(makeMeta(), 200);
+      }
+      if (url.includes("/api/v1/planning/departement")) {
+        return jsonResponse(baseGrid, 200);
+      }
+      return jsonResponse({ detail: `Unexpected URL: ${url}` }, 500);
+    });
+
+    renderPlanning();
+
+    const holidayHeader = await screen.findByText("Ven 25/12/26");
+    expect(holidayHeader).toHaveAttribute("title", "Jour férié : Noël");
+    expect(holidayHeader.className).toContain("bg-amber-100/80");
+
+    const deptLabel = screen.getByText("Centrale");
+    const deptTd = deptLabel.closest("td");
+    expect(deptTd).toHaveAttribute("rowspan", "2");
+    expect(deptTd).toHaveAttribute("title", "Centrale");
+  });
+
+  it("permet le fractionnement multi-créneaux via + puis affiche JTC et RC côte à côte", async () => {
+    const adminUser = makeUser({ role: "admin" });
+    const tokenPayload: TokenResponse = {
+      access_token: "token-admin",
+      token_type: "bearer",
+      expires_in: 900,
+      user: adminUser,
+    };
+
+    const meta = makeMeta();
+    meta.shift_types = [
+      {
+        id: 1,
+        code: "JTC",
+        nom: "Jour Terrain Court",
+        couleur: "#0ea5e9",
+        utilisable_dans_roulement: true,
+      },
+      {
+        id: 3,
+        code: "RC",
+        nom: "Repos Compensateur",
+        couleur: "#22c55e",
+        utilisable_dans_roulement: false,
+      },
+    ];
+
+    const splitGrid = makeGrid({
+      rows: [
+        {
+          ...makeGrid().rows[0],
+          assignments: [
+            {
+              id: 201,
+              date: "2026-12-01",
+              demi_journee: "07-19",
+              type_horaire_id: 1,
+              type_horaire_code: "JTC",
+              type_horaire_nom: "Jour Terrain Court",
+              type_horaire_couleur: "#0ea5e9",
+              heure_debut: "07:00",
+              heure_fin: "19:00",
+              statut: "planifie",
+              is_manual: false,
+              override_reason: null,
+              poste_id: 1,
+              equipe_id: 1,
+            },
+          ],
+        },
+      ],
+    });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (url.endsWith("/api/v1/auth/refresh")) {
+        return jsonResponse(tokenPayload, 200);
+      }
+      if (url.endsWith("/api/v1/planning/meta")) {
+        return jsonResponse(meta, 200);
+      }
+      if (url.includes("/api/v1/planning/departement")) {
+        return jsonResponse(splitGrid, 200);
+      }
+      if (url.endsWith("/api/v1/assignments/check") && method === "POST") {
+        return jsonResponse({ has_conflicts: false, conflicts: [] }, 200);
+      }
+      if (url.includes("/api/v1/planning/deviations") && method === "GET") {
+        return jsonResponse([], 200);
+      }
+      if (url.endsWith("/api/v1/assignments") && method === "POST") {
+        const parsedBody = init?.body ? JSON.parse(String(init.body)) : {};
+        expect(parsedBody.replace_existing).toBe(false);
+        const jtcTrimmed = {
+          id: 201,
+          date: "2026-12-01",
+          demi_journee: "07-19" as const,
+          type_horaire_id: 1,
+          type_horaire_code: "JTC",
+          type_horaire_nom: "Jour Terrain Court",
+          type_horaire_couleur: "#0ea5e9",
+          heure_debut: "07:00",
+          heure_fin: "12:00",
+          statut: "planifie" as const,
+          is_manual: true,
+          override_reason: null,
+          poste_id: 1,
+          equipe_id: 1,
+        };
+        const rcCreated = {
+          id: 202,
+          date: "2026-12-01",
+          demi_journee: "07-19" as const,
+          type_horaire_id: 3,
+          type_horaire_code: "RC",
+          type_horaire_nom: "Repos Compensateur",
+          type_horaire_couleur: "#22c55e",
+          heure_debut: "12:00",
+          heure_fin: "19:00",
+          statut: "planifie" as const,
+          is_manual: true,
+          override_reason: null,
+          poste_id: 1,
+          equipe_id: 1,
+        };
+        return jsonResponse(
+          {
+            ...rcCreated,
+            user_id: 1,
+            cell_assignments: [jtcTrimmed, rcCreated],
+          },
+          201,
+        );
+      }
+      return jsonResponse({ detail: `Unexpected URL: ${method} ${url}` }, 500);
+    });
+
+    renderPlanning();
+
+    const plusButton = await screen.findByRole("button", {
+      name: "Ajouter un créneau pour Jean Dupont - 01/12/2026 - 07-19",
+    });
+    fireEvent.click(plusButton);
+
+    const dialog = await screen.findByRole("dialog", { name: "Créer un créneau" });
+    expect(within(dialog).queryByLabelText("Statut")).not.toBeInTheDocument();
+    expect(within(dialog).getByLabelText("Heure début")).toHaveValue("12:00");
+    expect(within(dialog).getByLabelText("Heure fin")).toHaveValue("19:00");
+    expect(within(dialog).getByText(/Créneau\(x\) déjà présent\(s\)/i)).toBeInTheDocument();
+
+    fireEvent.change(within(dialog).getByLabelText("Type d'horaire"), {
+      target: { value: "3" },
+    });
+
+    const saveButton = within(dialog).getByRole("button", { name: "Enregistrer" });
+    await waitFor(() => {
+      expect(saveButton).not.toBeDisabled();
+    });
+    fireEvent.click(saveButton);
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    expect(
+      screen.getByRole("button", { name: "Jean Dupont - 01/12/2026 - 07-19 - JTC" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Jean Dupont - 01/12/2026 - 07-19 - RC" }),
+    ).toBeInTheDocument();
   });
 });

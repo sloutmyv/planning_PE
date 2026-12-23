@@ -2,7 +2,7 @@
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -47,8 +47,13 @@ def shift_interval(
     start_t = heure_debut if heure_debut is not None else default_start
     end_t = heure_fin if heure_fin is not None else default_end
 
-    start_dt = datetime.combine(day, start_t)
-    end_day = day + timedelta(days=1) if end_t <= start_t else day
+    start_day = (
+        day + timedelta(days=1)
+        if demi_journee == DemiJournee.nuit and start_t < time(7, 0)
+        else day
+    )
+    start_dt = datetime.combine(start_day, start_t)
+    end_day = start_day + timedelta(days=1) if end_t <= start_t else start_day
     end_dt = datetime.combine(end_day, end_t)
     return start_dt, end_dt
 
@@ -59,6 +64,25 @@ def is_worked_shift(type_horaire_code: str, statut: AssignmentStatut) -> bool:
         type_horaire_code not in NON_WORKED_SHIFT_CODES
         and statut not in NON_WORKED_STATUTS
     )
+
+
+def _trim_interval(
+    ex_start: datetime,
+    ex_end: datetime,
+    cand_start: datetime,
+    cand_end: datetime,
+) -> list[tuple[datetime, datetime]]:
+    """Retourne les sous-intervalles restants de [ex_start, ex_end) après retrait de [cand_start, cand_end)."""
+    if ex_end <= cand_start or cand_end <= ex_start:
+        return [(ex_start, ex_end)]
+    if cand_start <= ex_start and ex_end <= cand_end:
+        return []
+    remaining: list[tuple[datetime, datetime]] = []
+    if ex_start < cand_start:
+        remaining.append((ex_start, cand_start))
+    if cand_end < ex_end:
+        remaining.append((cand_end, ex_end))
+    return remaining
 
 
 async def check_assignment_conflicts(
@@ -72,6 +96,7 @@ async def check_assignment_conflicts(
     heure_debut: time | None,
     heure_fin: time | None,
     exclude_assignment_id: int | None = None,
+    replace_mode: Literal["auto", "add", "replace"] = "auto",
 ) -> list[dict[str, Any]]:
     """Vérifie les conflits d'amplitude journalière et de repos quotidien pour un créneau."""
     if not is_worked_shift(type_horaire_code, statut):
@@ -81,11 +106,14 @@ async def check_assignment_conflicts(
         Assignment.user_id == user_id,
         Assignment.date >= target_date - timedelta(days=1),
         Assignment.date <= target_date + timedelta(days=1),
-        or_(
-            Assignment.date != target_date,
-            Assignment.demi_journee != demi_journee,
-        ),
     ]
+    if replace_mode == "replace":
+        filters.append(
+            or_(
+                Assignment.date != target_date,
+                Assignment.demi_journee != demi_journee,
+            )
+        )
     if exclude_assignment_id is not None:
         filters.append(Assignment.id != exclude_assignment_id)
 
@@ -97,6 +125,7 @@ async def check_assignment_conflicts(
             .order_by(
                 Assignment.date.asc(),
                 Assignment.demi_journee.asc(),
+                Assignment.heure_debut.asc().nulls_first(),
                 Assignment.id.asc(),
             )
         )
@@ -113,15 +142,28 @@ async def check_assignment_conflicts(
 
     conflicts: list[dict[str, Any]] = []
 
-    same_day_minutes = cand_minutes
-    other_intervals: list[tuple[Assignment, datetime, datetime]] = []
+    simulated_segments: list[tuple[Assignment, datetime, datetime]] = []
     for other, _st in worked_others:
         other_start, other_end = shift_interval(
             other.date, other.demi_journee, other.heure_debut, other.heure_fin
         )
-        other_intervals.append((other, other_start, other_end))
-        if other.date == target_date:
-            same_day_minutes += int((other_end - other_start).total_seconds() // 60)
+        if (
+            replace_mode in ("auto", "add")
+            and other.date == target_date
+            and other.demi_journee == demi_journee
+        ):
+            for seg_start, seg_end in _trim_interval(
+                other_start, other_end, cand_start, cand_end
+            ):
+                simulated_segments.append((other, seg_start, seg_end))
+        else:
+            simulated_segments.append((other, other_start, other_end))
+
+    same_day_minutes = cand_minutes + sum(
+        int((seg_end - seg_start).total_seconds() // 60)
+        for seg_other, seg_start, seg_end in simulated_segments
+        if seg_other.date == target_date
+    )
 
     if same_day_minutes > MAX_DAILY_MINUTES:
         conflicts.append(
@@ -138,29 +180,71 @@ async def check_assignment_conflicts(
             }
         )
 
-    for other, other_start, other_end in other_intervals:
-        if other_start < cand_end and cand_start < other_end:
+    # Regroupe et fusionne les intervalles adjacents/chevauchants par (date, demi_journee)
+    grouped: dict[
+        tuple[date, DemiJournee], list[tuple[Assignment | None, datetime, datetime]]
+    ] = defaultdict(list)
+    for seg_other, seg_start, seg_end in simulated_segments:
+        grouped[(seg_other.date, seg_other.demi_journee)].append(
+            (seg_other, seg_start, seg_end)
+        )
+    grouped[(target_date, demi_journee)].append((None, cand_start, cand_end))
+
+    cand_block_start = cand_start
+    cand_block_end = cand_end
+    other_blocks: list[tuple[Assignment | None, date, DemiJournee, datetime, datetime]] = []
+
+    for (blk_date, blk_dj), items in grouped.items():
+        items.sort(key=lambda item: (item[1], item[2]))
+        merged: list[tuple[Assignment | None, datetime, datetime, bool]] = []
+        for item_other, item_start, item_end in items:
+            is_cand = item_other is None
+            if not merged or item_start > merged[-1][2]:
+                merged.append((item_other, item_start, item_end, is_cand))
+            else:
+                prev_other, prev_start, prev_end, prev_is_cand = merged[-1]
+                merged[-1] = (
+                    prev_other if prev_other is not None else item_other,
+                    prev_start,
+                    max(prev_end, item_end),
+                    prev_is_cand or is_cand,
+                )
+        for blk_other, blk_start, blk_end, contains_cand in merged:
+            if contains_cand:
+                cand_block_start = blk_start
+                cand_block_end = blk_end
+            else:
+                other_blocks.append((blk_other, blk_date, blk_dj, blk_start, blk_end))
+
+    for blk_other, blk_date, blk_dj, blk_start, blk_end in other_blocks:
+        if blk_start < cand_block_end and cand_block_start < blk_end:
             rest_minutes = 0
-        elif other_end <= cand_start:
-            rest_minutes = int((cand_start - other_end).total_seconds() // 60)
+        elif blk_end <= cand_block_start:
+            rest_minutes = int((cand_block_start - blk_end).total_seconds() // 60)
         else:
-            rest_minutes = int((other_start - cand_end).total_seconds() // 60)
+            rest_minutes = int((blk_start - cand_block_end).total_seconds() // 60)
 
         if rest_minutes < MIN_DAILY_REST_MINUTES:
+            conflict_date = blk_other.date if blk_other is not None else blk_date
+            conflict_dj = (
+                blk_other.demi_journee.value
+                if blk_other is not None
+                else blk_dj.value
+            )
             conflicts.append(
                 {
                     "code": "CONFLICT_REST_MIN",
                     "detail": (
                         f"Repos quotidien insuffisant ({rest_minutes // 60}h"
                         f"{rest_minutes % 60:02d} < {MIN_DAILY_REST_MINUTES // 60}h00 requis) "
-                        f"par rapport au créneau du {other.date.isoformat()} "
-                        f"({other.demi_journee.value})"
+                        f"par rapport au créneau du {conflict_date.isoformat()} "
+                        f"({conflict_dj})"
                     ),
                     "context": {
                         "rest_minutes": rest_minutes,
                         "min_rest_minutes": MIN_DAILY_REST_MINUTES,
-                        "conflict_date": other.date.isoformat(),
-                        "conflict_demi_journee": other.demi_journee.value,
+                        "conflict_date": conflict_date.isoformat(),
+                        "conflict_demi_journee": conflict_dj,
                     },
                 }
             )
@@ -171,6 +255,7 @@ async def check_assignment_conflicts(
 @dataclass(frozen=True, slots=True)
 class _WorkedShift:
     shift_date: date
+    demi_journee: DemiJournee
     start_dt: datetime
     end_dt: datetime
     duration_min: int
@@ -239,18 +324,36 @@ def _evaluate_user_deviations(
                 )
             )
 
-    # 2. REPOS_MIN (< 10h / 600 min entre deux créneaux consécutifs)
-    sorted_shifts = sorted(shifts, key=lambda s: (s.start_dt, s.end_dt))
-    for prev_s, curr_s in zip(sorted_shifts, sorted_shifts[1:]):
-        rest_min = max(0, int((curr_s.start_dt - prev_s.end_dt).total_seconds() // 60))
+    # 2. REPOS_MIN (< 10h / 600 min entre deux blocs travaillés consécutifs, après fusion intra-demi-journée)
+    grouped_shifts: dict[tuple[date, DemiJournee], list[_WorkedShift]] = defaultdict(list)
+    for s in shifts:
+        grouped_shifts[(s.shift_date, s.demi_journee)].append(s)
+
+    merged_blocks: list[tuple[date, datetime, datetime]] = []
+    for (s_date, _s_dj), group in grouped_shifts.items():
+        group.sort(key=lambda s: (s.start_dt, s.end_dt))
+        cur_start = group[0].start_dt
+        cur_end = group[0].end_dt
+        for s in group[1:]:
+            if s.start_dt <= cur_end:
+                cur_end = max(cur_end, s.end_dt)
+            else:
+                merged_blocks.append((s_date, cur_start, cur_end))
+                cur_start = s.start_dt
+                cur_end = s.end_dt
+        merged_blocks.append((s_date, cur_start, cur_end))
+
+    merged_blocks.sort(key=lambda b: (b[1], b[2]))
+    for prev_b, curr_b in zip(merged_blocks, merged_blocks[1:]):
+        rest_min = max(0, int((curr_b[1] - prev_b[2]).total_seconds() // 60))
         if (
             rest_min < MIN_DAILY_REST_MINUTES
-            and period_start <= curr_s.shift_date <= period_end
+            and period_start <= curr_b[0] <= period_end
         ):
             deviations.append(
                 _build_deviation(
                     user_id=user_id,
-                    dev_date=curr_s.shift_date,
+                    dev_date=curr_b[0],
                     regle="REPOS_MIN",
                     libelle="Repos journalier min (10h)",
                     detail=f"Repos journalier de {_format_minutes(rest_min)} (< 10h00)",
@@ -404,6 +507,7 @@ async def compute_deviations_for_users(
         shifts_by_user[assign.user_id].append(
             _WorkedShift(
                 shift_date=assign.date,
+                demi_journee=assign.demi_journee,
                 start_dt=start_dt,
                 end_dt=end_dt,
                 duration_min=duration_min,

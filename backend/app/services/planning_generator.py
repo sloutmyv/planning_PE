@@ -551,7 +551,7 @@ class _TeamRegenPass1:
     equipe_id: int
     equipe_nom: str
     date_fin: date
-    existing_by_key: dict[tuple[int, date, DemiJournee], Assignment]
+    existing_by_key: dict[tuple[int, date, DemiJournee], list[Assignment]]
     targets: dict[tuple[int, date, DemiJournee], TargetAssignment]
     conflicts: list[dict[str, Any]]
     to_update: int
@@ -620,19 +620,26 @@ async def regenerate_planning_multi(
         existing_rows = list(
             (
                 await db.execute(
-                    select(Assignment).where(
+                    select(Assignment)
+                    .where(
                         Assignment.equipe_id == eq_id,
                         Assignment.date >= date_debut,
                         Assignment.date <= team_date_fin,
+                    )
+                    .order_by(
+                        Assignment.date.asc(),
+                        Assignment.demi_journee.asc(),
+                        Assignment.heure_debut.asc().nulls_first(),
+                        Assignment.id.asc(),
                     )
                 )
             )
             .scalars()
             .all()
         )
-        existing_by_key: dict[tuple[int, date, DemiJournee], Assignment] = {
-            (a.user_id, a.date, a.demi_journee): a for a in existing_rows
-        }
+        existing_by_key: dict[tuple[int, date, DemiJournee], list[Assignment]] = {}
+        for a in existing_rows:
+            existing_by_key.setdefault((a.user_id, a.date, a.demi_journee), []).append(a)
 
         targets, _raw_holidays_applied, raw_conflicts = await compute_target_assignments(
             db,
@@ -649,10 +656,16 @@ async def regenerate_planning_multi(
         team_holidays_applied = 0
         team_regenerated = 0
 
-        for key, existing in existing_by_key.items():
-            if existing.is_manual and conserver_modifications:
-                team_preserved += 1
+        for key, rows in existing_by_key.items():
+            manual_rows = [r for r in rows if r.is_manual]
+            auto_rows = [r for r in rows if not r.is_manual]
+            if conserver_modifications and manual_rows:
+                team_preserved += len(manual_rows)
                 batch_kept_keys.add(key)
+                if auto_rows:
+                    team_to_delete += len(auto_rows)
+                    if not dry_run:
+                        all_delete_objs.extend(auto_rows)
                 continue
 
             target = targets.get(key)
@@ -663,12 +676,16 @@ async def regenerate_planning_multi(
                     team_holidays_applied += 1
                 batch_kept_keys.add(key)
                 if not dry_run:
-                    all_updates.append((existing, target))
+                    all_updates.append((rows[0], target))
+                if len(rows) > 1:
+                    team_to_delete += len(rows) - 1
+                    if not dry_run:
+                        all_delete_objs.extend(rows[1:])
             else:
-                team_to_delete += 1
+                team_to_delete += len(rows)
                 batch_deleted_keys.add(key)
                 if not dry_run:
-                    all_delete_objs.append(existing)
+                    all_delete_objs.extend(rows)
 
         pass1_states.append(
             _TeamRegenPass1(

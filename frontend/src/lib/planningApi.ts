@@ -1,6 +1,7 @@
 import { apiFetch } from "./api";
 
 export type PlanningPeriod = "1j" | "1w" | "1m" | "3m";
+export type PlanningViewMode = "planning" | "transport" | "base_vie";
 export type DemiJournee = "07-19" | "19-07";
 export type AssignmentStatut = "planifie" | "confirme" | "realise" | "annule" | "absent";
 
@@ -40,12 +41,29 @@ export interface PlanningMetaShiftType {
   utilisable_dans_roulement: boolean;
 }
 
+export interface PlanningMetaAgent {
+  id: number;
+  matricule: string;
+  nom: string;
+  prenom: string;
+  service_id: number | null;
+  departement_id: number | null;
+  equipe_id: number | null;
+  can_edit: boolean;
+}
+
+export interface PlanningHoliday {
+  date: string;
+  nom: string;
+}
+
 export interface PlanningMeta {
   services: PlanningMetaService[];
   departements: PlanningMetaDepartement[];
   equipes: PlanningMetaTeam[];
   postes: PlanningMetaPoste[];
   shift_types: PlanningMetaShiftType[];
+  agents?: PlanningMetaAgent[];
   default_service_id: number | null;
   default_departement_id: number | null;
 }
@@ -106,6 +124,7 @@ export interface PlanningGrid {
   departement: PlanningMetaDepartement | null;
   rows: PlanningGridRow[];
   deviations: PlanningDeviation[];
+  holidays?: PlanningHoliday[];
 }
 
 export interface GetPlanningGridParams {
@@ -142,6 +161,7 @@ export interface AssignmentCheckPayload {
   heure_debut?: string | null;
   heure_fin?: string | null;
   assignment_id?: number | null;
+  replace_mode?: "auto" | "add" | "replace";
 }
 
 export interface CreateAssignmentPayload {
@@ -154,6 +174,7 @@ export interface CreateAssignmentPayload {
   heure_debut?: string | null;
   heure_fin?: string | null;
   statut?: AssignmentStatut;
+  replace_existing?: boolean;
   override?: boolean;
   override_reason?: string | null;
 }
@@ -169,6 +190,25 @@ export interface UpdateAssignmentPayload {
 
 export interface AssignmentOut extends PlanningCellAssignment {
   user_id: number;
+  cell_assignments?: PlanningCellAssignment[] | null;
+}
+
+export interface BulkCreateAssignmentPayload {
+  user_id: number;
+  date_debut: string;
+  date_fin: string;
+  demi_journees: DemiJournee[];
+  type_horaire_id: number;
+  heure_debut?: string | null;
+  heure_fin?: string | null;
+  ecraser_existants: boolean;
+}
+
+export interface BulkCreateAssignmentResult {
+  created: number;
+  updated: number;
+  skipped: number;
+  assignments: AssignmentOut[];
 }
 
 export async function getPlanningGrid(
@@ -237,5 +277,14 @@ export async function updateAssignment(
 export async function deleteAssignment(id: number): Promise<void> {
   await apiFetch<void>(`/assignments/${id}`, {
     method: "DELETE",
+  });
+}
+
+export async function bulkCreateAssignments(
+  payload: BulkCreateAssignmentPayload,
+): Promise<BulkCreateAssignmentResult> {
+  return apiFetch<BulkCreateAssignmentResult>("/assignments/bulk", {
+    method: "POST",
+    body: JSON.stringify(payload),
   });
 }

@@ -1,6 +1,5 @@
 """Service de consultation du planning (métadonnées et grille par période)."""
-import calendar
-from datetime import date, timedelta
+from datetime import date, time, timedelta
 from typing import Any
 
 from sqlalchemy import or_, select
@@ -12,6 +11,7 @@ from app.models.affectation_agent_poste import AffectationAgentPoste
 from app.models.assignment import Assignment
 from app.models.departement import Departement
 from app.models.equipe_poste import EquipePoste
+from app.models.jour_ferie import JourFerie, TypeJourFerie
 from app.models.poste import Poste
 from app.models.service import Service
 from app.models.shift_type import ShiftType
@@ -30,17 +30,33 @@ def compute_period_bounds(reference_date: date, period: str) -> tuple[date, date
         start = reference_date - timedelta(days=reference_date.weekday())
         return start, start + timedelta(days=6)
     if period == "1m":
-        start = reference_date.replace(day=1)
-        last_day = calendar.monthrange(reference_date.year, reference_date.month)[1]
-        return start, reference_date.replace(day=last_day)
+        return reference_date - timedelta(days=15), reference_date + timedelta(days=15)
     if period == "3m":
-        start = reference_date.replace(day=1)
-        total_months = (reference_date.year * 12 + (reference_date.month - 1)) + 2
-        end_year, end_month_zero = divmod(total_months, 12)
-        end_month = end_month_zero + 1
-        last_day = calendar.monthrange(end_year, end_month)[1]
-        return start, date(end_year, end_month, last_day)
+        return reference_date - timedelta(days=45), reference_date + timedelta(days=45)
     raise ValueError(f"Période invalide : {period}")
+
+
+def _can_user_edit_agent(
+    current_user: User,
+    agent: User,
+    teams_by_id: dict[int, Team],
+) -> bool:
+    """Détermine si l'utilisateur courant peut éditer le planning de l'agent."""
+    if current_user.role == UserRole.admin:
+        return True
+    if current_user.role == UserRole.cadre:
+        return (
+            current_user.service_id is not None
+            and agent.service_id == current_user.service_id
+        )
+    if current_user.role == UserRole.manager:
+        if agent.equipe_id is None:
+            return False
+        if current_user.equipe_id == agent.equipe_id:
+            return True
+        team = teams_by_id.get(agent.equipe_id)
+        return team is not None and team.manager_id == current_user.id
+    return False
 
 
 def can_user_edit_team(current_user: User, team: Team, dept_service_id: int) -> bool:
@@ -101,6 +117,7 @@ async def get_planning_meta(db: AsyncSession, current_user: User) -> dict[str, A
             "equipes": [],
             "postes": [],
             "shift_types": shift_types,
+            "agents": [],
             "default_service_id": None,
             "default_departement_id": None,
         }
@@ -166,6 +183,32 @@ async def get_planning_meta(db: AsyncSession, current_user: User) -> dict[str, A
 
     postes = [{"id": p.id, "nom": p.nom} for p in postes_rows]
 
+    today = date.today()
+    agents_stmt = select(User).where(
+        User.is_active.is_(True),
+        or_(User.date_depart.is_(None), User.date_depart >= today),
+    )
+    if not is_admin:
+        agents_stmt = agents_stmt.where(User.service_id == current_user.service_id)
+    agents_stmt = agents_stmt.order_by(
+        User.nom.asc(), User.prenom.asc(), User.id.asc()
+    )
+    agents_rows = (await db.execute(agents_stmt)).scalars().all()
+    teams_by_id = {team.id: team for team, _svc_id in teams_rows}
+    agents = [
+        {
+            "id": u.id,
+            "matricule": u.matricule,
+            "nom": u.nom,
+            "prenom": u.prenom,
+            "service_id": u.service_id,
+            "departement_id": u.departement_id,
+            "equipe_id": u.equipe_id,
+            "can_edit": _can_user_edit_agent(current_user, u, teams_by_id),
+        }
+        for u in agents_rows
+    ]
+
     service_ids = {s["id"] for s in services}
     if current_user.service_id is not None and current_user.service_id in service_ids:
         default_service_id: int | None = current_user.service_id
@@ -188,6 +231,7 @@ async def get_planning_meta(db: AsyncSession, current_user: User) -> dict[str, A
         "equipes": equipes,
         "postes": postes,
         "shift_types": shift_types,
+        "agents": agents,
         "default_service_id": default_service_id,
         "default_departement_id": default_departement_id,
     }
@@ -299,6 +343,7 @@ async def get_planning_grid(
             "departement": dept_meta,
             "rows": [],
             "deviations": [],
+            "holidays": [],
         }
 
     teams_stmt = (
@@ -332,6 +377,7 @@ async def get_planning_grid(
             "departement": dept_meta,
             "rows": [],
             "deviations": [],
+            "holidays": [],
         }
 
     team_info: dict[int, tuple[Team, Departement, Service]] = {
@@ -383,6 +429,7 @@ async def get_planning_grid(
             .order_by(
                 Assignment.date.asc(),
                 Assignment.demi_journee.asc(),
+                Assignment.heure_debut.asc().nulls_first(),
                 Assignment.id.asc(),
             )
         )
@@ -528,12 +575,55 @@ async def get_planning_grid(
 
     sortable_rows.sort(key=lambda item: item[0])
     rows = [row for _, row in sortable_rows]
+    for row in rows:
+        row["assignments"].sort(
+            key=lambda a: (
+                a["date"],
+                a["demi_journee"].value,
+                a["heure_debut"] is not None,
+                a["heure_debut"] or time.min,
+                a["id"],
+            )
+        )
+
     deviations = await compute_deviations_for_users(
         db,
         [r["user_id"] for r in rows],
         period_start,
         period_end,
     )
+
+    target_service_ids = sorted({svc.id for _team, _dept, svc in target_teams})
+    jf_rows = (
+        await db.execute(
+            select(JourFerie).where(
+                or_(
+                    JourFerie.service_id.is_(None),
+                    JourFerie.service_id.in_(target_service_ids),
+                )
+            )
+        )
+    ).scalars().all()
+    holiday_set: set[tuple[date, str]] = set()
+    for jf in jf_rows:
+        if jf.type == TypeJourFerie.date_annuel:
+            if jf.mois is None or jf.jour is None:
+                continue
+            for year in range(period_start.year, period_end.year + 1):
+                try:
+                    occ = date(year, jf.mois, jf.jour)
+                except ValueError:
+                    continue
+                if period_start <= occ <= period_end:
+                    holiday_set.add((occ, jf.nom))
+        elif jf.type == TypeJourFerie.chome_specifique:
+            if jf.date is not None and period_start <= jf.date <= period_end:
+                holiday_set.add((jf.date, jf.nom))
+
+    holidays = [
+        {"date": d, "nom": nom}
+        for d, nom in sorted(holiday_set, key=lambda item: (item[0], item[1]))
+    ]
 
     return {
         "period": period,
@@ -544,4 +634,5 @@ async def get_planning_grid(
         "departement": dept_meta,
         "rows": rows,
         "deviations": deviations,
+        "holidays": holidays,
     }

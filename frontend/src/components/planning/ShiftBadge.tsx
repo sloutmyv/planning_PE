@@ -49,9 +49,14 @@ function getStatutClasses(statut: AssignmentStatut): string {
 export interface ShiftBadgeProps {
   assignment: PlanningCellAssignment;
   dimmed?: boolean;
+  compact?: boolean;
 }
 
-export default function ShiftBadge({ assignment, dimmed = false }: ShiftBadgeProps) {
+export default function ShiftBadge({
+  assignment,
+  dimmed = false,
+  compact = false,
+}: ShiftBadgeProps) {
   const bgColor = normalizeHexColor(assignment.type_horaire_couleur);
   const textColor = getContrastTextColor(bgColor);
 
@@ -77,7 +82,8 @@ export default function ShiftBadge({ assignment, dimmed = false }: ShiftBadgePro
       title={tooltip}
       style={style}
       className={[
-        "relative inline-flex w-full min-w-[34px] items-center justify-center rounded px-1 py-0.5 text-[10px] font-semibold leading-tight tracking-tight select-none transition-opacity",
+        "relative inline-flex items-center justify-center rounded py-0 text-[10px] font-semibold leading-[18px] tracking-tight select-none transition-opacity",
+        compact ? "min-w-[24px] px-0.5 flex-1" : "w-full min-w-[26px] px-1",
         getStatutClasses(assignment.statut),
         dimmed ? "opacity-25" : "",
       ]

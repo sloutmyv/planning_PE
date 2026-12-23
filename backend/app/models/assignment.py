@@ -12,7 +12,6 @@ from sqlalchemy import (
     Index,
     Text,
     Time,
-    UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -42,12 +41,7 @@ class AssignmentStatut(str, Enum):
 class Assignment(TimestampMixin, Base):
     __tablename__ = "assignments"
     __table_args__ = (
-        UniqueConstraint(
-            "user_id",
-            "date",
-            "demi_journee",
-            name="uq_assignments_user_date_demi",
-        ),
+        Index("ix_assignments_user_date_demi", "user_id", "date", "demi_journee"),
         CheckConstraint(
             "demi_journee IN ('07-19', '19-07')",
             name="demi_journee_valid",

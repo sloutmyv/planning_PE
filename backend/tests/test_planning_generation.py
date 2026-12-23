@@ -2145,3 +2145,128 @@ async def test_multi_team_atomic_rbac_403(
         (await db_session.execute(select(func.count(Assignment.id)))).scalar_one()
     )
     assert db_count == 0
+
+
+async def test_regenerate_preserves_and_replaces_manual_multi_slot_split(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+    db_session: AsyncSession,
+) -> None:
+    """regenerate_planning préserve un fractionnement manuel si conserver=True et le remplace par 1 ligne sinon."""
+    env = await _seed_planning_env(db_session)
+    st_rc = ShiftType(
+        code="RC", nom="Repos compensateur", couleur="#10B981", utilisable_dans_roulement=False
+    )
+    db_session.add(st_rc)
+    await db_session.flush()
+
+    db_session.add_all(
+        [
+            AffectationAgentPoste(
+                user_id=env["agent1"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date_debut=date(2026, 3, 1),
+                date_fin=None,
+            ),
+            AffectationPlanPoste(
+                plan_roulement_id=env["plan_2w"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date_debut=date(2026, 3, 2),
+                date_fin=None,
+            ),
+            Assignment(
+                user_id=env["agent1"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date=date(2026, 3, 2),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=env["st_jt"].id,
+                heure_debut=time(7, 0),
+                heure_fin=time(12, 0),
+                statut=AssignmentStatut.planifie,
+                is_manual=True,
+            ),
+            Assignment(
+                user_id=env["agent1"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date=date(2026, 3, 2),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=st_rc.id,
+                heure_debut=time(12, 0),
+                heure_fin=time(19, 0),
+                statut=AssignmentStatut.planifie,
+                is_manual=True,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    # 1. conserver_modifications=True -> préserve les 2 segments manuels
+    keep_resp = await api_client.post(
+        "/api/v1/planning/regenerate",
+        headers=admin_auth_headers,
+        json={
+            "equipe_id": env["t1"].id,
+            "date_debut": "2026-03-02",
+            "date_fin": "2026-03-02",
+            "conserver_modifications": True,
+        },
+    )
+    assert keep_resp.status_code == 200
+    keep_body = keep_resp.json()
+    assert keep_body["preserved"] == 2
+    assert keep_body["to_update"] == 0
+    assert keep_body["to_delete"] == 0
+    assert keep_body["to_create"] == 0
+
+    kept_rows = (
+        await db_session.execute(
+            select(Assignment)
+            .where(
+                Assignment.user_id == env["agent1"].id,
+                Assignment.date == date(2026, 3, 2),
+            )
+            .order_by(Assignment.heure_debut.asc())
+        )
+    ).scalars().all()
+    assert [
+        (r.type_horaire_id, r.heure_debut, r.heure_fin, r.is_manual) for r in kept_rows
+    ] == [
+        (env["st_jt"].id, time(7, 0), time(12, 0), True),
+        (st_rc.id, time(12, 0), time(19, 0), True),
+    ]
+
+    # 2. conserver_modifications=False -> remplace les 2 segments par 1 ligne auto
+    replace_resp = await api_client.post(
+        "/api/v1/planning/regenerate",
+        headers=admin_auth_headers,
+        json={
+            "equipe_id": env["t1"].id,
+            "date_debut": "2026-03-02",
+            "date_fin": "2026-03-02",
+            "conserver_modifications": False,
+        },
+    )
+    assert replace_resp.status_code == 200
+    replace_body = replace_resp.json()
+    assert replace_body["preserved"] == 0
+    assert replace_body["to_update"] == 1
+    assert replace_body["to_delete"] == 1
+    assert replace_body["regenerated"] == 1
+
+    replaced_rows = (
+        await db_session.execute(
+            select(Assignment).where(
+                Assignment.user_id == env["agent1"].id,
+                Assignment.date == date(2026, 3, 2),
+            )
+        )
+    ).scalars().all()
+    assert len(replaced_rows) == 1
+    assert replaced_rows[0].type_horaire_id == env["st_jt"].id
+    assert replaced_rows[0].heure_debut == time(7, 0)
+    assert replaced_rows[0].heure_fin == time(19, 0)
+    assert replaced_rows[0].is_manual is False

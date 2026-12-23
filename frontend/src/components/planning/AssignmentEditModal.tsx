@@ -22,19 +22,17 @@ export interface AssignmentEditModalProps {
   date: string | null;
   demiJournee: DemiJournee | null;
   assignment: PlanningCellAssignment | null;
+  existingCellAssignments?: PlanningCellAssignment[];
   shiftTypes: PlanningMetaShiftType[];
   onClose: () => void;
   onSaved: (row: PlanningGridRow, saved: AssignmentOut) => void;
-  onDeleted: (row: PlanningGridRow, date: string, demiJournee: DemiJournee) => void;
+  onDeleted: (
+    row: PlanningGridRow,
+    date: string,
+    demiJournee: DemiJournee,
+    deletedId: number,
+  ) => void;
 }
-
-const STATUT_OPTIONS: { value: AssignmentStatut; label: string }[] = [
-  { value: "planifie", label: "Planifié" },
-  { value: "confirme", label: "Confirmé" },
-  { value: "realise", label: "Réalisé" },
-  { value: "annule", label: "Annulé" },
-  { value: "absent", label: "Absent" },
-];
 
 const STATUT_LABELS: Record<AssignmentStatut, string> = {
   planifie: "Planifié",
@@ -49,6 +47,34 @@ function defaultTimesForSlot(demiJournee: DemiJournee): { start: string; end: st
     return { start: "19:00", end: "07:00" };
   }
   return { start: "07:00", end: "19:00" };
+}
+
+function smartTimesForOccupiedSlot(
+  demiJournee: DemiJournee,
+  existing: PlanningCellAssignment[],
+): { start: string; end: string } {
+  const defaults = defaultTimesForSlot(demiJournee);
+  if (existing.length === 0) return defaults;
+
+  if (demiJournee === "07-19") {
+    const endsBefore = existing
+      .map((a) => (a.heure_fin ? a.heure_fin.slice(0, 5) : "19:00"))
+      .filter((t) => t > "07:00" && t < "19:00");
+    if (endsBefore.length > 0) {
+      endsBefore.sort();
+      return { start: endsBefore[endsBefore.length - 1], end: "19:00" };
+    }
+    return { start: "12:00", end: "19:00" };
+  }
+
+  // 19-07
+  const endsBefore = existing
+    .map((a) => (a.heure_fin ? a.heure_fin.slice(0, 5) : "07:00"))
+    .filter((t) => t !== "07:00" && t !== "19:00");
+  if (endsBefore.length > 0) {
+    return { start: endsBefore[endsBefore.length - 1], end: "07:00" };
+  }
+  return { start: "01:00", end: "07:00" };
 }
 
 function formatIsoDateFrLong(iso: string): string {
@@ -106,20 +132,19 @@ export default function AssignmentEditModal({
   date,
   demiJournee,
   assignment,
+  existingCellAssignments = [],
   shiftTypes,
   onClose,
   onSaved,
   onDeleted,
 }: AssignmentEditModalProps) {
   const typeHoraireFieldId = useId();
-  const statutFieldId = useId();
   const heureDebutFieldId = useId();
   const heureFinFieldId = useId();
   const overrideCheckboxId = useId();
   const overrideReasonFieldId = useId();
 
   const [typeHoraireId, setTypeHoraireId] = useState<string>("");
-  const [statut, setStatut] = useState<AssignmentStatut>("planifie");
   const [heureDebut, setHeureDebut] = useState<string>("07:00");
   const [heureFin, setHeureFin] = useState<string>("19:00");
   const [conflicts, setConflicts] = useState<AssignmentConflict[]>([]);
@@ -134,15 +159,18 @@ export default function AssignmentEditModal({
   const rowEquipeId = row?.equipe_id ?? null;
   const rowCanEdit = row?.can_edit ?? false;
   const assignmentId = assignment?.id ?? null;
+  const effectiveStatut: AssignmentStatut = assignment?.statut ?? "planifie";
 
   useEffect(() => {
     if (!isOpen || !row || !date || !demiJournee) {
       return;
     }
 
-    const defaults = defaultTimesForSlot(demiJournee);
+    const defaults =
+      !assignment && existingCellAssignments.length > 0
+        ? smartTimesForOccupiedSlot(demiJournee, existingCellAssignments)
+        : defaultTimesForSlot(demiJournee);
     setTypeHoraireId(assignment ? String(assignment.type_horaire_id) : "");
-    setStatut(assignment?.statut ?? "planifie");
     setHeureDebut(assignment?.heure_debut ?? defaults.start);
     setHeureFin(assignment?.heure_fin ?? defaults.end);
     setConflicts([]);
@@ -176,10 +204,11 @@ export default function AssignmentEditModal({
       date,
       demi_journee: demiJournee,
       type_horaire_id: parsedTypeId,
-      statut,
+      statut: effectiveStatut,
       heure_debut: heureDebut || null,
       heure_fin: heureFin || null,
       assignment_id: assignmentId,
+      replace_mode: "auto",
     })
       .then((result) => {
         if (!active) return;
@@ -205,7 +234,7 @@ export default function AssignmentEditModal({
     demiJournee,
     assignmentId,
     typeHoraireId,
-    statut,
+    effectiveStatut,
     heureDebut,
     heureFin,
   ]);
@@ -228,7 +257,7 @@ export default function AssignmentEditModal({
   const modalTitle = row.can_edit
     ? assignment
       ? "Modifier le créneau"
-      : "Ajouter un créneau"
+      : "Créer un créneau"
     : "Détail du créneau";
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -251,7 +280,7 @@ export default function AssignmentEditModal({
       if (assignment) {
         saved = await updateAssignment(assignment.id, {
           type_horaire_id: parsedTypeId,
-          statut,
+          statut: assignment.statut,
           heure_debut: heureDebut || null,
           heure_fin: heureFin || null,
           override: hasConflicts ? override : undefined,
@@ -267,7 +296,8 @@ export default function AssignmentEditModal({
           poste_id: row.poste_id,
           heure_debut: heureDebut || null,
           heure_fin: heureFin || null,
-          statut,
+          statut: "planifie",
+          replace_existing: false,
           override: hasConflicts ? override : undefined,
           override_reason: hasConflicts && override ? trimmedReason : undefined,
         });
@@ -299,7 +329,7 @@ export default function AssignmentEditModal({
 
     try {
       await deleteAssignment(assignment.id);
-      onDeleted(row, date, demiJournee);
+      onDeleted(row, date, demiJournee, assignment.id);
       onClose();
     } catch (err) {
       if (err instanceof ApiError) {
@@ -411,6 +441,22 @@ export default function AssignmentEditModal({
             </p>
           </div>
 
+          {!assignment && existingCellAssignments.length > 0 && (
+            <div className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-900">
+              Créneau(x) déjà présent(s) :{" "}
+              {existingCellAssignments
+                .map((item) => {
+                  const range =
+                    item.heure_debut && item.heure_fin
+                      ? ` ${item.heure_debut.slice(0, 5)}–${item.heure_fin.slice(0, 5)}`
+                      : "";
+                  return `${item.type_horaire_code}${range}`;
+                })
+                .join(", ")}
+              . Le créneau existant sera automatiquement ajusté si nécessaire.
+            </div>
+          )}
+
           <div className="space-y-1.5">
             <label
               htmlFor={typeHoraireFieldId}
@@ -441,24 +487,6 @@ export default function AssignmentEditModal({
                 ))}
               </select>
             </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <label htmlFor={statutFieldId} className="block text-sm font-medium text-slate-700">
-              Statut
-            </label>
-            <select
-              id={statutFieldId}
-              value={statut}
-              onChange={(event) => setStatut(event.target.value as AssignmentStatut)}
-              className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-            >
-              {STATUT_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
