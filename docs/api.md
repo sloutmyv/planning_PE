@@ -1073,7 +1073,7 @@ Exporte le planning, le listing transport, le listing base vie ou le suivi d'heu
 - `base-vie` : A4 portrait, colonnes date, chambre (`"Non renseignée (Phase 6)"`), agent, équipe, statut (`"Mise à blanc prévue"` / `"Présence"`).
 - `suivi` : A4 paysage, récapitulatif heures travaillées / repos / HS par agent et ligne **Totaux**.
 
-**Response** : `200 OK`, `Content-Type: application/pdf`, `Content-Disposition: attachment; filename="..."`. Erreurs `422 VALIDATION_ERROR` si `end_date < start_date` ou période dépassée.
+**Response** : `200 OK`, `Content-Type: application/pdf`, `Content-Disposition: attachment; filename="..."`, `X-Content-Type-Options: nosniff`. Erreurs `422 VALIDATION_ERROR` si `end_date < start_date` ou période dépassée.
 
 ### GET /export/excel
 
@@ -1089,17 +1089,25 @@ Exporte le planning, le listing transport, le listing base vie ou le suivi d'heu
 
 ### GET /export/json
 
-Dump complet base de données.
+Dump complet de la base de données au format JSON strict `v1.0` (`format_version: "1.0"`, `exported_at`, `exported_by`, `config` non sensible, `data` contenant les 14 tables en ordre topologique : `services`, `departements`, `postes`, `shift_types`, `jours_feries`, `teams`, `users`, `plans_roulement_journalier`, `plans_roulement`, `equipe_postes`, `equipe_poste_jours_feries`, `affectations_agent_poste`, `affectations_plan_poste`, `assignments`).
 
-**Sécurité** : Admin uniquement. Exclusion secrets LDAP chiffrés.
+**Sécurité** : Admin uniquement (`require_admin`, `401`/`403`). Whitelist stricte (`extra="forbid"`), **zéro secret** (`password_hash`, `ldap_bind_password`, `LDAP_BIND_PASSWORD`, `SECRET_KEY`, `DATABASE_URL`, `REDIS_URL` exclus). Log d'audit structuré `EXPORT_JSON` (`planning_pe.audit`).
 
-**Response** : JSON avec toutes les entités
+**Response** : `200 OK`, `Content-Type: application/json; charset=utf-8`, `Content-Disposition: attachment; filename="planning_pe_export_YYYY-MM-DD.json"`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`.
 
 ### POST /export/json/import
 
-Restaurer depuis dump JSON.
+Restaure ou fusionne un dump JSON `v1.0` dans la base de données de façon atomique (`begin_nested()`).
 
-**Sécurité** : Admin uniquement. Validation format. Log audit.
+**Sécurité** : Admin uniquement (`require_admin`, `401`/`403`). Validation stricte du schéma (`extra="forbid"`) et des références internes (doublons d'IDs, FKs, IDs dans `plans_roulement.sequence` → `422 INVALID_IMPORT_REFERENCES`). Log d'audit structuré `IMPORT_JSON` (`planning_pe.audit`).
+
+**Query params** :
+- `mode` : `"merge"` (défaut — upsert idempotent par clé naturelle avec remapping d'IDs et préservation des `password_hash`) | `"replace"` (exige ≥ 1 admin actif non-vacant sinon `422 IMPORT_NO_ADMIN`, préserve les `password_hash` par `matricule`, supprime en ordre inverse des FK, réinsère en 2 passes en conservant les IDs, puis réinitialise les séquences PostgreSQL via `setval`)
+- `dry_run` : `bool` (défaut `false` — simule et annule systématiquement la transaction via rollback)
+
+**Body** : dump JSON `v1.0` complet (`JsonExportDump`).
+
+**Response 200 (`JsonImportOut`)** : `mode`, `dry_run`, `total_created`, `total_updated`, `total_skipped`, `tables` (`dict[table_name, {created, updated, skipped}]`). Erreurs `409 IMPORT_CONFLICT` (unicité/GiST) ou `422` (`INVALID_IMPORT_REFERENCES`, `IMPORT_NO_ADMIN`, `IMPORT_INTEGRITY_ERROR`).
 
 ---
 

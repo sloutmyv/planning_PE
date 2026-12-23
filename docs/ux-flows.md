@@ -373,7 +373,20 @@ La page d'administration `/admin/affectations` regroupe **3 onglets** :
   → Chambres : CRUD (nom, service)
 ```
 
-### 3.13 Journal des actions
+### 3.13 Exports & Sauvegarde (`/admin/sauvegarde`)
+
+```
+[Admin] → [Exports & Sauvegarde] (/admin/sauvegarde)
+  → Carte « Export JSON » : téléchargement du dump complet (14 tables, sans secrets LDAP / password_hash / clés techniques)
+  → Carte « Import JSON » :
+      • Sélection d'un fichier .json + aperçu (format_version, exported_at, nombre de tables)
+      • Mode : « Fusionner (recommandé) » (`merge`) ou « Remplacer toute la base » (`replace`, bannière d'avertissement)
+      • Workflow strict en 2 étapes :
+          1. « Valider l'import (dry-run) » (`dry_run=true`) → affiche les compteurs créés / mis à jour / ignorés par table
+          2. « Appliquer l'import » (`dry_run=false`, actif uniquement pour le couple fichier + mode validé)
+```
+
+### 3.14 Journal des actions
 
 ```
 [Admin] → [Journal]
@@ -441,6 +454,7 @@ La page d'administration `/admin/affectations` regroupe **3 onglets** :
 | Postes | Admin | /admin/postes |
 | Affectations | Admin | /admin/affectations |
 | Jours fériés | Admin | /admin/jours-feries |
+| Exports & Sauvegarde | Admin | /admin/sauvegarde |
 | Arrêts navette | Admin | /admin/arrets-navette |
 | Trajets | Admin | /admin/trajets |
 | Chambres | Admin | /admin/chambres |

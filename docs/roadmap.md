@@ -692,9 +692,15 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Objectif** : Dump et restauration DB.
 
 **Livrables** :
-- [ ] Endpoint GET /export/json (dump complet)
-- [ ] Endpoint POST /export/json/import
-- [ ] Validation format
+- [x] Endpoint `GET /api/v1/export/json` (`backend/app/services/json_export.py`, `backend/app/schemas/json_export.py` : format v1.0 strict `extra="forbid"`, 14 tables en ordre topologique, whitelist sans secret, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, audit `EXPORT_JSON`)
+- [x] Endpoint `POST /api/v1/export/json/import` (`mode=merge|replace`, `dry_run=true|false`, validation FKs/`plans_roulement.sequence` `422 INVALID_IMPORT_REFERENCES`, savepoint atomique, `replace` exige ≥1 admin actif `422 IMPORT_NO_ADMIN`, préservation `password_hash`, `POSTE_VACANT`, reset séquences PostgreSQL, audit `IMPORT_JSON`)
+- [x] Validation format et interface d'administration `/admin/sauvegarde` (`SauvegardePage.tsx`, workflow strict en 2 étapes `dry-run` → `Appliquer`, tableau des compteurs par table)
+
+**Validation (2026-12-23)** :
+- Revue de code et sécurité Bloc 5.3 (`Gemini Helium Low`) : OK, 0 bloquant (2 remarques mineures de tests non bloquantes)
+- Build Docker `planning-pe:dev` (`tsc && vite build`) : OK
+- Vitest (`frontend-test`) : 12 fichiers / 60 tests passés (`5.26s`, incluant 4 nouveaux tests `Sauvegarde.test.tsx`)
+- Pytest (`planning_pe_test`, Redis `/1`) : 150/150 passés en `72.37s` (5 warnings préexistants ; 6 nouveaux tests `test_export_json.py`)
 
 **Critères d'acceptation** :
 - Export contient toutes entités (admin uniquement)
@@ -842,7 +848,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 4 | 4.7 Heures repos, mode journalier, HS & Poste Vacant | Validé | 2026-12-23 | 2026-12-23 | 5656a02 |
 | 5 | 5.1 Compteurs | Validé | 2026-12-23 | 2026-12-23 | a67bc81 |
 | 5 | 5.2 Export PDF | Validé | 2026-12-23 | 2026-12-23 | 9851592 |
-| 5 | 5.3 Export JSON | À faire | — | — | — |
+| 5 | 5.3 Export JSON | Validé | 2026-12-23 | 2026-12-23 | 58e6030 |
 | 6 | 6.1 Transport ref | À faire | — | — | — |
 | 6 | 6.2 Transport gen | À faire | — | — | — |
 | 6 | 6.3 Base Vie | À faire | — | — | — |
