@@ -698,7 +698,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 3 | 3.1 Affectations | Validé | 2026-12-22 | 2026-12-22 | da30e8f |
 | 3 | 3.2 Génération | Validé | 2026-12-22 | 2026-12-22 | 73c7b65 |
 | 3 | 3.3 Régénération | Validé | 2026-12-22 | 2026-12-22 | 8b3fb15 |
-| 3 | 3.4 Raffinements affect. | Validé | 2026-12-23 | 2026-12-23 | — |
+| 3 | 3.4 Raffinements affect. | Validé | 2026-12-23 | 2026-12-23 | ce2b9c9 |
 | 4 | 4.1 Grille | À faire | — | — | — |
 | 4 | 4.2 Modif demi-j | À faire | — | — | — |
 | 4 | 4.3 Filtres | À faire | — | — | — |
