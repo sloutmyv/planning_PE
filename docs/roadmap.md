@@ -648,9 +648,15 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 **Objectif** : Calcul heures par type horaire.
 
 **Livrables** :
-- [ ] Service calcul compteurs
-- [ ] Endpoint GET /suivi/heures
-- [ ] Page suivi avec filtres
+- [x] Service calcul compteurs (`backend/app/services/suivi_heures.py`, seuil hebdo `SEUIL_HEBDO_HS_HEURES = 39.0`, exclusion `POSTE_VACANT` / `annule` / `absent`, séparation `est_heure_repos`, HS par semaine ISO sans double-comptage)
+- [x] Endpoint `GET /api/v1/suivi/heures` (`backend/app/routers/suivi.py`, RBAC strict `admin` / `cadre` / `manager` / `agent`)
+- [x] Page suivi avec filtres (`/suivi`, `SuiviHeuresPage.tsx`, 4 KPI, 3 onglets `Par agent` dépliable / `Par équipe` / `Par type horaire`)
+
+**Validation (2026-12-23)** :
+- Revue de code Bloc 5.1 (`Gemini Helium Low`) : 0 bloquant (3 remarques mineures non bloquantes)
+- Build Docker `planning-pe:dev` (`tsc && vite build`) : OK (`7.3s`)
+- Vitest (`frontend-test`) : 11 fichiers / 54 tests passés (`5.03s`)
+- Pytest (`planning_pe_test`, Redis `/1`) : 136/136 passés en `64.28s` (5 warnings préexistants ; 6 nouveaux tests `test_suivi_heures.py`)
 
 **Critères d'acceptation** :
 - Heures par user, équipe, type horaire
@@ -828,7 +834,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 | 4 | 4.5 Raffinements planning | Validé | 2026-12-23 | 2026-12-23 | da9c41e |
 | 4 | 4.6 Découpage 12h, pauses & UX | Validé | 2026-12-23 | 2026-12-23 | 6aac1c1 |
 | 4 | 4.7 Heures repos, mode journalier, HS & Poste Vacant | Validé | 2026-12-23 | 2026-12-23 | 5656a02 |
-| 5 | 5.1 Compteurs | À faire | — | — | — |
+| 5 | 5.1 Compteurs | Validé | 2026-12-23 | 2026-12-23 | a67bc81 |
 | 5 | 5.2 Export PDF | À faire | — | — | — |
 | 5 | 5.3 Export JSON | À faire | — | — | — |
 | 6 | 6.1 Transport ref | À faire | — | — | — |

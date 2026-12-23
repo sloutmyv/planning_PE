@@ -1092,22 +1092,42 @@ Restaurer depuis dump JSON.
 
 ### GET /suivi/heures
 
-Compteurs heures.
+Compteurs d'heures travaillées, de repos/absences et d'heures supplémentaires (par semaine ISO sans double-comptage, seuil par défaut `39.0 h` configurable via `SEUIL_HEBDO_HS_HEURES`).
 
-**Query params** : `user_id`, `equipe_id`, `type_horaire_id`, `start_date`, `end_date`
+**Query params** : `start_date` (défaut : 1er du mois courant), `end_date` (défaut : dernier jour du mois courant, max 366j), `service_id`, `departement_id`, `equipe_id`, `user_id`, `type_horaire_id`, `seuil_hebdo_heures` (`0 < seuil <= 80`, défaut `39.0`).
 
-**Response 200**
+**RBAC** : `admin` (global), `cadre` (son service), `manager` (ses équipes), `agent` (soi-même uniquement). Exclut `POSTE_VACANT` et les statuts `annule` / `absent`.
+
+**Response 200 (`SuiviHeuresOut`)**
 ```json
 {
-  "user_id": 1,
   "periode": {"start": "2026-12-01", "end": "2026-12-31"},
-  "compteurs": [
-    {"type_horaire": "JT", "heures": 168, "jours": 14},
-    {"type_horaire": "CP", "heures": 24, "jours": 2},
-    {"type_horaire": "RC", "heures": 8, "jours": 1}
+  "seuil_hebdo_heures": 39.0,
+  "agents": [
+    {
+      "user_id": 1,
+      "matricule": "E1001",
+      "nom": "Dupont",
+      "prenom": "Jean",
+      "service_id": 1,
+      "service_nom": "Centrale",
+      "departement_id": 1,
+      "departement_nom": "Conduite",
+      "equipe_id": 1,
+      "equipe_nom": "Quart A",
+      "heures_travaillees": 156.0,
+      "heures_repos": 12.0,
+      "total_heures": 168.0,
+      "jours_travailles": 15,
+      "hs": {"saisies": 2.0, "depassement_hebdo": 1.0, "total": 3.0},
+      "compteurs": [
+        {"type_horaire_id": 1, "type_horaire_code": "JT", "type_horaire_nom": "Jour travaillé", "type_horaire_couleur": "#3B82F6", "est_heure_repos": false, "heures": 156.0, "minutes": 9360, "jours": 15, "creneaux": 15}
+      ]
+    }
   ],
-  "total_heures": 200,
-  "hs": {"normal": 8}
+  "par_equipe": [],
+  "par_type_horaire": [],
+  "totaux": {"nb_agents": 1, "heures_travaillees": 156.0, "heures_repos": 12.0, "total_heures": 168.0, "hs_saisies": 2.0, "hs_depassement_hebdo": 1.0, "hs_total": 3.0}
 }
 ```
 

@@ -425,6 +425,7 @@ La page d'administration `/admin/affectations` regroupe **3 onglets** :
 | Item | Rôle | URL |
 |------|------|-----|
 | Planning | Tous | /planning |
+| Suivi heures | Tous (périmètre selon rôle) | /suivi |
 | Transport | Tous (optionnel) | /transport |
 | Base Vie | Tous (optionnel) | /base-vie |
 | Mon équipe | Manager+ | /team |
