@@ -1033,3 +1033,189 @@ async def test_delete_arret_service_agent_conflict_in_use_with_transport(
         grp["type"] == "transports"
         for grp in r_agent.json()["context"]["links"]
     )
+
+
+@pytest.mark.asyncio
+async def test_generate_transports_exact_match_and_child_chain(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Teste la correspondance exacte (A4) et le chaînage parent → fille en génération auto."""
+    from app.models.trajet import TrajetArret, TrajetHoraire
+
+    svc = Service(code="EX_S1", nom="Service Exact")
+    db_session.add(svc)
+    await db_session.flush()
+
+    dept = Departement(code="EX_D1", nom="Exploit", service_id=svc.id, ordre=1)
+    db_session.add(dept)
+    await db_session.flush()
+
+    team = Team(nom="Quart X", departement_id=dept.id, ordre=1, couleur="#2563EB")
+    db_session.add(team)
+    await db_session.flush()
+
+    admin = User(matricule="EX_ADM", nom="Adm", prenom="X", role=UserRole.admin)
+    u_match_parent = User(
+        matricule="EX_U1",
+        nom="Parent",
+        prenom="Alice",
+        role=UserRole.agent,
+        service_id=svc.id,
+        departement_id=dept.id,
+        equipe_id=team.id,
+    )
+    u_match_child = User(
+        matricule="EX_U2",
+        nom="Fille",
+        prenom="Bob",
+        role=UserRole.agent,
+        service_id=svc.id,
+        departement_id=dept.id,
+        equipe_id=team.id,
+    )
+    u_no_match = User(
+        matricule="EX_U3",
+        nom="Decale",
+        prenom="Cara",
+        role=UserRole.agent,
+        service_id=svc.id,
+        departement_id=dept.id,
+        equipe_id=team.id,
+    )
+    st_jt = ShiftType(
+        code="JT_EX",
+        nom="Jour",
+        couleur="#2563EB",
+        utilisable_dans_roulement=True,
+        est_heure_repos=False,
+    )
+    a_p1 = ArretNavette(nom="Parent1", service_id=svc.id, actif=True)
+    a_f1 = ArretNavette(nom="Fille1", service_id=svc.id, actif=True)
+    db_session.add_all([admin, u_match_parent, u_match_child, u_no_match, st_jt, a_p1, a_f1])
+    await db_session.flush()
+
+    # Aller : Fille1 -> (20m relais) -> Parent1 -> (30m service) ; Site 07:00 => Parent1 06:30, Fille1 06:10
+    p_aller = Trajet(
+        nom="P Aller",
+        direction=DirectionTrajet.vers_centrale,
+        arrets_ordonnes=[a_p1.id],
+        temps_vers_service_minutes=30,
+        service_id=svc.id,
+        actif=True,
+    )
+    # Retour : Service -> (25m) -> Parent1 -> (15m relais) -> Fille1 ; Site 19:00 => Parent1 19:25, Fille1 19:40
+    p_retour = Trajet(
+        nom="P Retour",
+        direction=DirectionTrajet.vers_domicile,
+        arrets_ordonnes=[a_p1.id],
+        temps_vers_service_minutes=25,
+        service_id=svc.id,
+        actif=True,
+    )
+    db_session.add_all([p_aller, p_retour])
+    await db_session.flush()
+
+    f_aller = Trajet(
+        nom="F Aller",
+        direction=DirectionTrajet.vers_centrale,
+        parent_trajet_id=p_aller.id,
+        arrets_ordonnes=[a_f1.id],
+        temps_vers_service_minutes=20,
+        service_id=svc.id,
+        actif=True,
+    )
+    f_retour = Trajet(
+        nom="F Retour",
+        direction=DirectionTrajet.vers_domicile,
+        parent_trajet_id=p_retour.id,
+        arrets_ordonnes=[a_f1.id],
+        temps_vers_service_minutes=15,
+        service_id=svc.id,
+        actif=True,
+    )
+    db_session.add_all([f_aller, f_retour])
+    await db_session.flush()
+
+    db_session.add_all(
+        [
+            TrajetArret(trajet_id=p_aller.id, arret_navette_id=a_p1.id, ordre=1, temps_precedent_minutes=0),
+            TrajetHoraire(trajet_id=p_aller.id, heure_sur_site=time(7, 0)),
+            TrajetArret(trajet_id=p_retour.id, arret_navette_id=a_p1.id, ordre=1, temps_precedent_minutes=0),
+            TrajetHoraire(trajet_id=p_retour.id, heure_sur_site=time(19, 0)),
+            TrajetArret(trajet_id=f_aller.id, arret_navette_id=a_f1.id, ordre=1, temps_precedent_minutes=0),
+            TrajetArret(trajet_id=f_retour.id, arret_navette_id=a_f1.id, ordre=1, temps_precedent_minutes=0),
+            AffectationAgentArret(user_id=u_match_parent.id, arret_navette_id=a_p1.id, date_debut=date(2026, 1, 1)),
+            AffectationAgentArret(user_id=u_match_child.id, arret_navette_id=a_f1.id, date_debut=date(2026, 1, 1)),
+            AffectationAgentArret(user_id=u_no_match.id, arret_navette_id=a_p1.id, date_debut=date(2026, 1, 1)),
+            # u_match_parent : 07:00-19:00 -> correspondance exacte parent
+            Assignment(
+                user_id=u_match_parent.id,
+                equipe_id=team.id,
+                date=date(2026, 12, 1),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=st_jt.id,
+                heure_debut=time(7, 0),
+                heure_fin=time(19, 0),
+            ),
+            # u_match_child : 07:00-19:00 -> correspondance exacte fille (héritée)
+            Assignment(
+                user_id=u_match_child.id,
+                equipe_id=team.id,
+                date=date(2026, 12, 1),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=st_jt.id,
+                heure_debut=time(7, 0),
+                heure_fin=time(19, 0),
+            ),
+            # u_no_match : 08:00-16:00 -> AUCUNE correspondance exacte (pas de fallback)
+            Assignment(
+                user_id=u_no_match.id,
+                equipe_id=team.id,
+                date=date(2026, 12, 1),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=st_jt.id,
+                heure_debut=time(8, 0),
+                heure_fin=time(16, 0),
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    p_aller_id, p_retour_id = p_aller.id, p_retour.id
+    f_aller_id, f_retour_id = f_aller.id, f_retour.id
+    u1_id, u2_id, u3_id = u_match_parent.id, u_match_child.id, u_no_match.id
+
+    gen = await api_client.post(
+        "/api/v1/transport/generate",
+        headers=_auth_headers(admin),
+        json={
+            "service_id": svc.id,
+            "date_debut": "2026-12-01",
+            "date_fin": "2026-12-01",
+            "dry_run": False,
+        },
+    )
+    assert gen.status_code == 200, gen.text
+    assert gen.json()["to_create"] == 6
+
+    rows = (
+        await db_session.execute(
+            select(Transport).where(Transport.service_id == svc.id)
+        )
+    ).scalars().all()
+    by_user_type = {(r.user_id, r.type): r for r in rows}
+
+    assert by_user_type[(u1_id, TypeTransport.aller)].trajet_id == p_aller_id
+    assert by_user_type[(u1_id, TypeTransport.aller)].heure_estimee == time(6, 30)
+    assert by_user_type[(u1_id, TypeTransport.retour)].trajet_id == p_retour_id
+    assert by_user_type[(u1_id, TypeTransport.retour)].heure_estimee == time(19, 25)
+
+    assert by_user_type[(u2_id, TypeTransport.aller)].trajet_id == f_aller_id
+    assert by_user_type[(u2_id, TypeTransport.aller)].heure_estimee == time(6, 10)
+    assert by_user_type[(u2_id, TypeTransport.retour)].trajet_id == f_retour_id
+    assert by_user_type[(u2_id, TypeTransport.retour)].heure_estimee == time(19, 40)
+
+    assert by_user_type[(u3_id, TypeTransport.aller)].trajet_id is None
+    assert by_user_type[(u3_id, TypeTransport.aller)].heure_estimee == time(8, 0)
+    assert by_user_type[(u3_id, TypeTransport.retour)].trajet_id is None
+    assert by_user_type[(u3_id, TypeTransport.retour)].heure_estimee == time(16, 0)

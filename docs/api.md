@@ -990,9 +990,18 @@ Gestion des arrêts navette (table `arrets_navette`, unicité `(service_id, nom)
 
 ### CRUD /admin/trajets
 
-Gestion des trajets navette (table `trajets`, unicité `(service_id, nom)`, `admin` uniquement). Chaque ID de `arrets_ordonnes` doit exister (`404`), être unique (`422`) et appartenir au même `service_id` (`422 ARRET_SERVICE_MISMATCH`).
+Gestion des trajets navette (tables `trajets`, `trajet_arrets`, `trajet_horaires`, unicité `(service_id, nom)`, `admin` uniquement). Les chargements de référentiels côté UI respectent la limite backend `page_size <= 200` via pagination complète (`fetchAllPages`).
 
-**Champs** : `nom`, `direction` (`vers_centrale` / `vers_domicile`), `arrets_ordonnes` (`list[int]`), `heure_depart` (`time | null`), `service_id`, `actif` (réponse inclut `arrets_details`: `{id, nom, actif}[]`).
+**Champs création / mise à jour** :
+- `nom`, `direction` (`vers_centrale` — affiché « Vers service » / `vers_domicile` — affiché « Vers domicile »), `service_id`, `actif`.
+- `parent_trajet_id` (`int | null`) : trajet parent optionnel (1 niveau max ; erreurs `404 NOT_FOUND`, `422 TRAJET_PARENT_CYCLE`, `422 TRAJET_PARENT_DEPTH_EXCEEDED`, `422 TRAJET_PARENT_HAS_CHILDREN`, `422 TRAJET_PARENT_SERVICE_MISMATCH`, `422 TRAJET_PARENT_DIRECTION_MISMATCH`, `422 TRAJET_PARENT_MODIFICATION_BLOCKED`).
+- `temps_vers_service_minutes` (`int`, `0..1440`) : temps de liaison vers/depuis le service ou le point de relais parent.
+- `arrets` (`{arret_navette_id, ordre?, temps_precedent_minutes}[]`) : prioritaire sur `arrets_ordonnes` (legacy) ; sans doublon (`422`), même service (`422 ARRET_SERVICE_MISMATCH`), 1er arrêt normalisé à `0 min`.
+- `horaires` (`{heure_sur_site, heure_depart_theorique?}[]`) : sans doublon d'`heure_sur_site` à la minute près (`422`) ; `heure_depart` (legacy) conservé synchronisé.
+
+**Réponse (`TrajetOut`)** : inclut en plus de `arrets_ordonnes`/`arrets_details` (`{id, nom, actif, ordre, temps_precedent_minutes}[]`) les champs `parent_trajet_id`, `parent_trajet_nom`, `enfants`, `temps_vers_service_minutes`, `duree_totale_minutes`, `horaires` (horaires propres) et `horaires_effectifs` (propres ou hérités du parent avec `heure_depart_calculee`, `heure_depart_effective`, `is_manual_override`, `inherited_from_parent`, `heure_correspondance`, `passages_arrets[]`).
+
+**Suppression (`DELETE /admin/trajets/{id}`)** : verrouillée en `409 CONFLICT_IN_USE` (groupe `trajets_filles`) si des trajets fille sont rattachés au trajet parent.
 
 ### GET /admin/transport/config & PUT /admin/transport/config/{service_id}
 
@@ -1008,7 +1017,7 @@ Liste des transports planifiés triée par `(date ASC, type ASC, user_nom ASC, u
 
 ### POST /transport/generate
 
-Génère (ou simule avec `dry_run=true`) les navettes `aller` (si `J-1` non travaillé) et `retour` (si `J+1` non travaillé) à partir des créneaux travaillés (hors `annule`/`absent`, `est_heure_repos = false`, hors `POSTE_VACANT`) et des affectations `affectations_agent_arret`.
+Génère (ou simule avec `dry_run=true`) les navettes `aller` (si `J-1` non travaillé) et `retour` (si `J+1` non travaillé) à partir des créneaux travaillés (hors `annule`/`absent`, `est_heure_repos = false`, hors `POSTE_VACANT`) et des affectations `affectations_agent_arret`. Les trajets ayant des `horaires_effectifs` sont associés par **correspondance exacte uniquement** sur `heure_sur_site` (= début du créneau en aller, fin du créneau en retour) avec l'`heure_estimee` calculée à l'arrêt de l'agent (y compris chaînage parent → fille). Les trajets legacy sans `horaires` restent en repli.
 
 **RBAC** : `admin` / `cadre` (son service) / `manager` (ses équipes) ; `agent` → `403`.
 

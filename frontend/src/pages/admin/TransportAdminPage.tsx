@@ -15,6 +15,7 @@ import Modal from "../../components/admin/Modal";
 import Pagination from "../../components/admin/Pagination";
 import {
   extractDeletionBlockContext,
+  fetchAllPages,
   listAgents,
   listServices,
   type Agent,
@@ -22,6 +23,7 @@ import {
   type Service,
 } from "../../lib/adminApi";
 import { ApiError } from "../../lib/api";
+import { computeTrajetPreview, formatHHMM } from "../../lib/trajetSchedule";
 import {
   createAffectationAgentArret,
   createArretNavette,
@@ -62,7 +64,7 @@ const TRANSPORT_TABS: TabDefinition[] = [
 ];
 
 const DIRECTION_LABELS: Record<DirectionTrajet, string> = {
-  vers_centrale: "Vers centrale",
+  vers_centrale: "Vers service",
   vers_domicile: "Vers domicile",
 };
 
@@ -127,13 +129,26 @@ interface ArretFormState {
   actif: boolean;
 }
 
+interface TrajetArretFormItem {
+  arret_navette_id: number;
+  temps_precedent_minutes: number;
+}
+
+interface TrajetHoraireFormItem {
+  heure_sur_site: string;
+  heure_depart_theorique: string;
+}
+
 interface TrajetFormState {
   service_id: string;
   nom: string;
   direction: DirectionTrajet;
+  parent_trajet_id: string;
+  temps_vers_service_minutes: number;
   heure_depart: string;
   actif: boolean;
-  arrets_ordonnes: number[];
+  arrets: TrajetArretFormItem[];
+  horaires: TrajetHoraireFormItem[];
 }
 
 interface AffectationFormState {
@@ -156,7 +171,9 @@ export default function TransportAdminPage() {
   // Référentiels communs
   const [services, setServices] = useState<Service[]>([]);
   const [allArrets, setAllArrets] = useState<ArretNavette[]>([]);
+  const [allTrajets, setAllTrajets] = useState<Trajet[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
+  const [refError, setRefError] = useState<string | null>(null);
 
   const serviceNameById = useMemo(() => {
     const map = new Map<number, string>();
@@ -179,32 +196,80 @@ export default function TransportAdminPage() {
     [agents],
   );
 
-  const loadReferenceServicesAndAgents = useCallback(async () => {
-    try {
-      const [svcRes, agRes] = await Promise.all([
-        listServices({ page: 1, page_size: 200 }),
-        listAgents({ page: 1, page_size: 500, include_departed: false }),
-      ]);
-      setServices(svcRes.items);
-      setAgents(agRes.items);
-    } catch {
-      // Erreurs affichées au niveau de chaque onglet si nécessaire
+  const loadReferenceData = useCallback(async () => {
+    const [svcRes, agRes, arRes, trRes] = await Promise.allSettled([
+      fetchAllPages((page, pageSize) => listServices({ page, page_size: pageSize }), 200),
+      fetchAllPages(
+        (page, pageSize) =>
+          listAgents({ page, page_size: pageSize, include_departed: false }),
+        200,
+      ),
+      fetchAllPages(
+        (page, pageSize) => listArretsNavette({ page, page_size: pageSize }),
+        200,
+      ),
+      fetchAllPages((page, pageSize) => listTrajets({ page, page_size: pageSize }), 200),
+    ]);
+
+    const errors: string[] = [];
+    if (svcRes.status === "fulfilled") {
+      setServices(svcRes.value);
+    } else {
+      errors.push(
+        `Services : ${getErrorMessage(svcRes.reason, "chargement impossible")}`,
+      );
     }
+    if (agRes.status === "fulfilled") {
+      setAgents(agRes.value);
+    } else {
+      errors.push(
+        `Agents : ${getErrorMessage(agRes.reason, "chargement impossible")}`,
+      );
+    }
+    if (arRes.status === "fulfilled") {
+      setAllArrets(arRes.value);
+    } else {
+      errors.push(
+        `Arrêts : ${getErrorMessage(arRes.reason, "chargement impossible")}`,
+      );
+    }
+    if (trRes.status === "fulfilled") {
+      setAllTrajets(trRes.value);
+    } else {
+      errors.push(
+        `Trajets : ${getErrorMessage(trRes.reason, "chargement impossible")}`,
+      );
+    }
+    setRefError(errors.length > 0 ? errors.join(" • ") : null);
   }, []);
 
   const loadAllArrets = useCallback(async () => {
     try {
-      const res = await listArretsNavette({ page: 1, page_size: 500 });
-      setAllArrets(res.items);
-    } catch {
-      // Silencieux : utilisé pour les sélecteurs des onglets Trajets / Affectations
+      const items = await fetchAllPages(
+        (page, pageSize) => listArretsNavette({ page, page_size: pageSize }),
+        200,
+      );
+      setAllArrets(items);
+    } catch (err) {
+      setRefError(`Arrêts : ${getErrorMessage(err, "chargement impossible")}`);
+    }
+  }, []);
+
+  const loadAllTrajets = useCallback(async () => {
+    try {
+      const items = await fetchAllPages(
+        (page, pageSize) => listTrajets({ page, page_size: pageSize }),
+        200,
+      );
+      setAllTrajets(items);
+    } catch (err) {
+      setRefError(`Trajets : ${getErrorMessage(err, "chargement impossible")}`);
     }
   }, []);
 
   useEffect(() => {
-    void loadReferenceServicesAndAgents();
-    void loadAllArrets();
-  }, [loadReferenceServicesAndAgents, loadAllArrets]);
+    void loadReferenceData();
+  }, [loadReferenceData]);
 
   // -------------------------------------------------------------------------
   // Onglet 1 : Arrêts navette
@@ -393,16 +458,23 @@ export default function TransportAdminPage() {
     service_id: "",
     nom: "",
     direction: "vers_centrale",
+    parent_trajet_id: "",
+    temps_vers_service_minutes: 0,
     heure_depart: "",
     actif: true,
-    arrets_ordonnes: [],
+    arrets: [],
+    horaires: [],
   });
   const [selectedArretToAdd, setSelectedArretToAdd] = useState("");
+  const [newHoraireSite, setNewHoraireSite] = useState("");
+  const [newHoraireDepart, setNewHoraireDepart] = useState("");
   const [trajetFormError, setTrajetFormError] = useState<string | null>(null);
   const [trajetSubmitting, setTrajetSubmitting] = useState(false);
 
   const [deletingTrajet, setDeletingTrajet] = useState<Trajet | null>(null);
   const [deleteTrajetError, setDeleteTrajetError] = useState<string | null>(null);
+  const [deleteTrajetBlocked, setDeleteTrajetBlocked] =
+    useState<DeletionBlockContext | null>(null);
   const [deleteTrajetLoading, setDeleteTrajetLoading] = useState(false);
 
   const fetchTrajets = useCallback(async () => {
@@ -443,10 +515,80 @@ export default function TransportAdminPage() {
   const availableArretsToAdd = useMemo(
     () =>
       trajetServiceArrets.filter(
-        (a) => !trajetForm.arrets_ordonnes.includes(a.id),
+        (a) => !trajetForm.arrets.some((item) => item.arret_navette_id === a.id),
       ),
-    [trajetServiceArrets, trajetForm.arrets_ordonnes],
+    [trajetServiceArrets, trajetForm.arrets],
   );
+
+  const editingTrajetHasEnfants = Boolean(
+    editingTrajet && editingTrajet.enfants && editingTrajet.enfants.length > 0,
+  );
+
+  const availableParentTrajets = useMemo(() => {
+    if (!trajetForm.service_id) {
+      return [];
+    }
+    const svcId = Number(trajetForm.service_id);
+    return allTrajets.filter(
+      (t) =>
+        t.service_id === svcId &&
+        t.direction === trajetForm.direction &&
+        t.parent_trajet_id === null &&
+        t.id !== editingTrajet?.id,
+    );
+  }, [allTrajets, trajetForm.service_id, trajetForm.direction, editingTrajet]);
+
+  const selectedParentTrajet = useMemo(() => {
+    if (!trajetForm.parent_trajet_id) {
+      return null;
+    }
+    const parentId = Number(trajetForm.parent_trajet_id);
+    return allTrajets.find((t) => t.id === parentId) ?? null;
+  }, [allTrajets, trajetForm.parent_trajet_id]);
+
+  const trajetPreview = useMemo(() => {
+    const stopsForPreview = trajetForm.arrets.map((item, idx) => ({
+      arret_navette_id: item.arret_navette_id,
+      nom: arretById.get(item.arret_navette_id)?.nom ?? `Arrêt #${item.arret_navette_id}`,
+      temps_precedent_minutes: idx === 0 ? 0 : item.temps_precedent_minutes,
+    }));
+
+    const parentInput = selectedParentTrajet
+      ? {
+          direction: selectedParentTrajet.direction,
+          arrets:
+            selectedParentTrajet.arrets_details &&
+            selectedParentTrajet.arrets_details.length > 0
+              ? selectedParentTrajet.arrets_details.map((d, idx) => ({
+                  arret_navette_id: d.id,
+                  nom: d.nom,
+                  temps_precedent_minutes: idx === 0 ? 0 : (d.temps_precedent_minutes ?? 0),
+                }))
+              : selectedParentTrajet.arrets_ordonnes.map((id) => ({
+                  arret_navette_id: id,
+                  nom: arretById.get(id)?.nom ?? `Arrêt #${id}`,
+                  temps_precedent_minutes: 0,
+                })),
+          temps_vers_service_minutes: selectedParentTrajet.temps_vers_service_minutes ?? 0,
+          horaires: (selectedParentTrajet.horaires ?? []).map((h) => ({
+            heure_sur_site: formatHHMM(h.heure_sur_site),
+            heure_depart_theorique: formatHHMM(h.heure_depart_theorique) || null,
+          })),
+          horaires_effectifs: selectedParentTrajet.horaires_effectifs,
+        }
+      : null;
+
+    return computeTrajetPreview({
+      direction: trajetForm.direction,
+      arrets: stopsForPreview,
+      temps_vers_service_minutes: trajetForm.temps_vers_service_minutes,
+      horaires: trajetForm.horaires.map((h) => ({
+        heure_sur_site: formatHHMM(h.heure_sur_site),
+        heure_depart_theorique: formatHHMM(h.heure_depart_theorique) || null,
+      })),
+      parent: parentInput,
+    });
+  }, [trajetForm, arretById, selectedParentTrajet]);
 
   const openCreateTrajetModal = () => {
     setEditingTrajet(null);
@@ -454,26 +596,53 @@ export default function TransportAdminPage() {
       service_id: trajetsServiceFilter || (services[0] ? String(services[0].id) : ""),
       nom: "",
       direction: "vers_centrale",
+      parent_trajet_id: "",
+      temps_vers_service_minutes: 0,
       heure_depart: "",
       actif: true,
-      arrets_ordonnes: [],
+      arrets: [],
+      horaires: [],
     });
     setSelectedArretToAdd("");
+    setNewHoraireSite("");
+    setNewHoraireDepart("");
     setTrajetFormError(null);
     setTrajetModalOpen(true);
   };
 
   const openEditTrajetModal = (item: Trajet) => {
     setEditingTrajet(item);
+    const initialArrets: TrajetArretFormItem[] =
+      item.arrets_details && item.arrets_details.length > 0
+        ? item.arrets_details.map((d, idx) => ({
+            arret_navette_id: d.id,
+            temps_precedent_minutes: idx === 0 ? 0 : (d.temps_precedent_minutes ?? 0),
+          }))
+        : item.arrets_ordonnes.map((id) => ({
+            arret_navette_id: id,
+            temps_precedent_minutes: 0,
+          }));
+    const initialHoraires: TrajetHoraireFormItem[] = (item.horaires ?? []).map((h) => ({
+      heure_sur_site: formatHHMM(h.heure_sur_site),
+      heure_depart_theorique: formatHHMM(h.heure_depart_theorique),
+    }));
     setTrajetForm({
       service_id: String(item.service_id),
       nom: item.nom,
       direction: item.direction,
+      parent_trajet_id:
+        item.parent_trajet_id !== null && item.parent_trajet_id !== undefined
+          ? String(item.parent_trajet_id)
+          : "",
+      temps_vers_service_minutes: item.temps_vers_service_minutes ?? 0,
       heure_depart: item.heure_depart ? item.heure_depart.slice(0, 5) : "",
       actif: item.actif,
-      arrets_ordonnes: [...item.arrets_ordonnes],
+      arrets: initialArrets,
+      horaires: initialHoraires,
     });
     setSelectedArretToAdd("");
+    setNewHoraireSite("");
+    setNewHoraireDepart("");
     setTrajetFormError(null);
     setTrajetModalOpen(true);
   };
@@ -489,15 +658,50 @@ export default function TransportAdminPage() {
 
   const handleTrajetServiceChange = (newServiceId: string) => {
     const parsedSvc = Number(newServiceId);
-    setTrajetForm((prev) => ({
-      ...prev,
-      service_id: newServiceId,
-      arrets_ordonnes: prev.arrets_ordonnes.filter((arretId) => {
-        const found = arretById.get(arretId);
+    setTrajetForm((prev) => {
+      const parentStillValid =
+        prev.parent_trajet_id &&
+        allTrajets.some(
+          (t) =>
+            String(t.id) === prev.parent_trajet_id &&
+            t.service_id === parsedSvc &&
+            t.direction === prev.direction &&
+            t.parent_trajet_id === null,
+        );
+      const filtered = prev.arrets.filter((item) => {
+        const found = arretById.get(item.arret_navette_id);
         return found ? found.service_id === parsedSvc : false;
-      }),
-    }));
+      });
+      return {
+        ...prev,
+        service_id: newServiceId,
+        parent_trajet_id: parentStillValid ? prev.parent_trajet_id : "",
+        arrets: filtered.map((item, idx) =>
+          idx === 0 ? { ...item, temps_precedent_minutes: 0 } : item,
+        ),
+      };
+    });
     setSelectedArretToAdd("");
+  };
+
+  const handleTrajetDirectionChange = (newDirection: DirectionTrajet) => {
+    setTrajetForm((prev) => {
+      const parsedSvc = Number(prev.service_id);
+      const parentStillValid =
+        prev.parent_trajet_id &&
+        allTrajets.some(
+          (t) =>
+            String(t.id) === prev.parent_trajet_id &&
+            t.service_id === parsedSvc &&
+            t.direction === newDirection &&
+            t.parent_trajet_id === null,
+        );
+      return {
+        ...prev,
+        direction: newDirection,
+        parent_trajet_id: parentStillValid ? prev.parent_trajet_id : "",
+      };
+    });
   };
 
   const handleAddArretToTrajet = () => {
@@ -505,26 +709,37 @@ export default function TransportAdminPage() {
     if (!selectedArretToAdd || Number.isNaN(arretId)) {
       return;
     }
-    if (trajetForm.arrets_ordonnes.includes(arretId)) {
+    if (trajetForm.arrets.some((item) => item.arret_navette_id === arretId)) {
       return;
     }
     setTrajetForm((prev) => ({
       ...prev,
-      arrets_ordonnes: [...prev.arrets_ordonnes, arretId],
+      arrets: [
+        ...prev.arrets,
+        {
+          arret_navette_id: arretId,
+          temps_precedent_minutes: 0,
+        },
+      ],
     }));
     setSelectedArretToAdd("");
   };
 
   const handleRemoveArretFromTrajet = (arretId: number) => {
-    setTrajetForm((prev) => ({
-      ...prev,
-      arrets_ordonnes: prev.arrets_ordonnes.filter((id) => id !== arretId),
-    }));
+    setTrajetForm((prev) => {
+      const next = prev.arrets.filter((item) => item.arret_navette_id !== arretId);
+      return {
+        ...prev,
+        arrets: next.map((item, idx) =>
+          idx === 0 ? { ...item, temps_precedent_minutes: 0 } : item,
+        ),
+      };
+    });
   };
 
   const handleMoveArret = (index: number, delta: -1 | 1) => {
     setTrajetForm((prev) => {
-      const next = [...prev.arrets_ordonnes];
+      const next = [...prev.arrets];
       const targetIndex = index + delta;
       if (targetIndex < 0 || targetIndex >= next.length) {
         return prev;
@@ -532,8 +747,90 @@ export default function TransportAdminPage() {
       const temp = next[index];
       next[index] = next[targetIndex];
       next[targetIndex] = temp;
-      return { ...prev, arrets_ordonnes: next };
+      return {
+        ...prev,
+        arrets: next.map((item, idx) =>
+          idx === 0 ? { ...item, temps_precedent_minutes: 0 } : item,
+        ),
+      };
     });
+  };
+
+  const handleArretMinutesChange = (index: number, rawValue: string) => {
+    const parsed = rawValue === "" ? 0 : Math.min(1440, Math.max(0, Number(rawValue) || 0));
+    setTrajetForm((prev) => ({
+      ...prev,
+      arrets: prev.arrets.map((item, idx) =>
+        idx === index
+          ? { ...item, temps_precedent_minutes: idx === 0 ? 0 : parsed }
+          : item,
+      ),
+    }));
+  };
+
+  const handleAddHoraire = () => {
+    setTrajetFormError(null);
+    const site = formatHHMM(newHoraireSite);
+    if (!site) {
+      setTrajetFormError("Veuillez renseigner une heure sur site valide.");
+      return;
+    }
+    if (trajetForm.horaires.some((h) => formatHHMM(h.heure_sur_site) === site)) {
+      setTrajetFormError(`L'horaire sur site ${site} est déjà présent.`);
+      return;
+    }
+    setTrajetForm((prev) => ({
+      ...prev,
+      horaires: [
+        ...prev.horaires,
+        {
+          heure_sur_site: site,
+          heure_depart_theorique: formatHHMM(newHoraireDepart),
+        },
+      ],
+    }));
+    setNewHoraireSite("");
+    setNewHoraireDepart("");
+  };
+
+  const handleUpdateHoraireOverride = (index: number, value: string) => {
+    setTrajetForm((prev) => ({
+      ...prev,
+      horaires: prev.horaires.map((h, idx) =>
+        idx === index ? { ...h, heure_depart_theorique: value } : h,
+      ),
+    }));
+  };
+
+  const handleRemoveHoraire = (index: number) => {
+    setTrajetForm((prev) => ({
+      ...prev,
+      horaires: prev.horaires.filter((_, idx) => idx !== index),
+    }));
+  };
+
+  const handleCopyParentHoraires = () => {
+    if (!selectedParentTrajet) {
+      return;
+    }
+    const source =
+      selectedParentTrajet.horaires_effectifs &&
+      selectedParentTrajet.horaires_effectifs.length > 0
+        ? selectedParentTrajet.horaires_effectifs
+        : selectedParentTrajet.horaires ?? [];
+    const seen = new Set<string>();
+    const copied: TrajetHoraireFormItem[] = [];
+    for (const h of source) {
+      const site = formatHHMM(h.heure_sur_site);
+      if (!site || seen.has(site)) continue;
+      seen.add(site);
+      copied.push({
+        heure_sur_site: site,
+        heure_depart_theorique: "",
+      });
+    }
+    setTrajetForm((prev) => ({ ...prev, horaires: copied }));
+    setTrajetFormError(null);
   };
 
   const handleTrajetSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -551,14 +848,32 @@ export default function TransportAdminPage() {
       return;
     }
 
+    const arretsPayload = trajetForm.arrets.map((item, idx) => ({
+      arret_navette_id: item.arret_navette_id,
+      ordre: idx + 1,
+      temps_precedent_minutes: idx === 0 ? 0 : Math.max(0, item.temps_precedent_minutes || 0),
+    }));
+    const horairesPayload = trajetForm.horaires.map((h) => ({
+      heure_sur_site: formatHHMM(h.heure_sur_site),
+      heure_depart_theorique: formatHHMM(h.heure_depart_theorique) || null,
+    }));
+
     const payload = {
       service_id: serviceId,
       nom: trimmedNom,
       direction: trajetForm.direction,
-      heure_depart:
-        trajetForm.heure_depart.trim() === "" ? null : trajetForm.heure_depart.trim(),
+      parent_trajet_id: trajetForm.parent_trajet_id
+        ? Number(trajetForm.parent_trajet_id)
+        : null,
+      temps_vers_service_minutes: Math.max(0, trajetForm.temps_vers_service_minutes || 0),
       actif: trajetForm.actif,
-      arrets_ordonnes: trajetForm.arrets_ordonnes,
+      arrets: arretsPayload,
+      arrets_ordonnes: arretsPayload.map((a) => a.arret_navette_id),
+      horaires: horairesPayload,
+      heure_depart:
+        horairesPayload.length === 0 && editingTrajet?.heure_depart
+          ? editingTrajet.heure_depart
+          : null,
     };
 
     setTrajetSubmitting(true);
@@ -570,7 +885,7 @@ export default function TransportAdminPage() {
       }
       setTrajetModalOpen(false);
       setEditingTrajet(null);
-      await fetchTrajets();
+      await Promise.all([fetchTrajets(), loadAllTrajets()]);
     } catch (err) {
       setTrajetFormError(
         getErrorMessage(err, "Une erreur est survenue lors de l'enregistrement du trajet."),
@@ -586,15 +901,21 @@ export default function TransportAdminPage() {
     }
     setDeleteTrajetLoading(true);
     setDeleteTrajetError(null);
+    setDeleteTrajetBlocked(null);
     try {
       await deleteTrajet(deletingTrajet.id);
       setDeletingTrajet(null);
       if (trajets.length === 1 && trajetsPage > 1) {
         setTrajetsPage(trajetsPage - 1);
+        await loadAllTrajets();
       } else {
-        await fetchTrajets();
+        await Promise.all([fetchTrajets(), loadAllTrajets()]);
       }
     } catch (err) {
+      const ctx = extractDeletionBlockContext(err);
+      if (ctx) {
+        setDeleteTrajetBlocked(ctx);
+      }
       setDeleteTrajetError(getErrorMessage(err, "Impossible de supprimer ce trajet."));
     } finally {
       setDeleteTrajetLoading(false);
@@ -988,6 +1309,16 @@ export default function TransportAdminPage() {
         )}
       </div>
 
+      {refError && (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800"
+        >
+          <AlertCircle className="h-4 w-4 mt-0.5 shrink-0 text-amber-600" aria-hidden="true" />
+          <span>Certains référentiels n&apos;ont pas pu être chargés — {refError}</span>
+        </div>
+      )}
+
       {/* Onglets */}
       <div className="border-b border-slate-200">
         <div
@@ -1237,7 +1568,7 @@ export default function TransportAdminPage() {
                 className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
               >
                 <option value="">Toutes les directions</option>
-                <option value="vers_centrale">Vers centrale</option>
+                <option value="vers_centrale">Vers service</option>
                 <option value="vers_domicile">Vers domicile</option>
               </select>
             </div>
@@ -1265,10 +1596,10 @@ export default function TransportAdminPage() {
                       Direction
                     </th>
                     <th scope="col" className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap">
-                      Heure départ
+                      Heures sur site / Départ
                     </th>
                     <th scope="col" className="px-4 py-3 text-left font-semibold text-slate-700">
-                      Arrêts ordonnés
+                      Arrêts &amp; durée
                     </th>
                     <th scope="col" className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap">
                       Service
@@ -1299,17 +1630,65 @@ export default function TransportAdminPage() {
                     </tr>
                   ) : (
                     trajets.map((item) => {
-                      const orderedLabels =
+                      const isChild = item.parent_trajet_id !== null && item.parent_trajet_id !== undefined;
+                      const endpointLabel = isChild ? "Relais" : "Service";
+                      const details =
                         item.arrets_details && item.arrets_details.length > 0
-                          ? item.arrets_details.map((d) => d.nom)
-                          : item.arrets_ordonnes.map(
-                              (id) => arretById.get(id)?.nom ?? `Arrêt #${id}`,
-                            );
+                          ? item.arrets_details
+                          : item.arrets_ordonnes.map((id, idx) => ({
+                              id,
+                              nom: arretById.get(id)?.nom ?? `Arrêt #${id}`,
+                              actif: true,
+                              ordre: idx + 1,
+                              temps_precedent_minutes: 0,
+                            }));
+                      const tailMin = item.temps_vers_service_minutes ?? 0;
+
+                      const routeText = (() => {
+                        if (details.length === 0) {
+                          return null;
+                        }
+                        if (item.direction === "vers_centrale") {
+                          const parts = details.map((d, idx) =>
+                            idx === 0
+                              ? d.nom
+                              : `${d.nom} (+${d.temps_precedent_minutes ?? 0}m)`,
+                          );
+                          parts.push(`${endpointLabel} (+${tailMin}m)`);
+                          return parts.join(" → ");
+                        }
+                        const parts = [endpointLabel];
+                        details.forEach((d, idx) => {
+                          const delta =
+                            idx === 0 ? tailMin : (d.temps_precedent_minutes ?? 0);
+                          parts.push(`${d.nom} (+${delta}m)`);
+                        });
+                        return parts.join(" → ");
+                      })();
+
+                      const effectiveSchedules = item.horaires_effectifs ?? [];
 
                       return (
                         <tr key={item.id} className="hover:bg-slate-50/80 transition-colors">
-                          <td className="px-4 py-3 font-medium text-slate-900 whitespace-nowrap">
-                            {item.nom}
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            <div className="font-medium text-slate-900">{item.nom}</div>
+                            {item.enfants && item.enfants.length > 0 && (
+                              <div className="mt-1">
+                                <span className="inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700">
+                                  Parent · {item.enfants.length} fille
+                                  {item.enfants.length > 1 ? "s" : ""}
+                                </span>
+                              </div>
+                            )}
+                            {isChild && (
+                              <div className="mt-1">
+                                <span className="inline-flex items-center rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700">
+                                  ↳ Fille de{" "}
+                                  {item.parent_trajet_nom ??
+                                    `Trajet #${item.parent_trajet_id}`}
+                                </span>
+                              </div>
+                            )}
                           </td>
                           <td className="px-4 py-3 whitespace-nowrap">
                             <span
@@ -1322,12 +1701,47 @@ export default function TransportAdminPage() {
                               {DIRECTION_LABELS[item.direction]}
                             </span>
                           </td>
-                          <td className="px-4 py-3 font-mono text-xs text-slate-700 whitespace-nowrap">
-                            {formatTimeShort(item.heure_depart)}
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            {effectiveSchedules.length > 0 ? (
+                              <div className="space-y-1">
+                                {effectiveSchedules.map((h, idx) => (
+                                  <div
+                                    key={`${h.heure_sur_site}-${idx}`}
+                                    className="flex items-center gap-1.5 font-mono text-xs text-slate-700"
+                                  >
+                                    <span>
+                                      Site {formatHHMM(h.heure_sur_site)} → Dép.{" "}
+                                      {formatHHMM(h.heure_depart_effective)}
+                                    </span>
+                                    {h.is_manual_override && (
+                                      <span className="rounded bg-amber-100 px-1.5 py-0.5 font-sans text-[10px] font-medium text-amber-800">
+                                        Manuel
+                                      </span>
+                                    )}
+                                    {h.inherited_from_parent && (
+                                      <span className="rounded bg-sky-100 px-1.5 py-0.5 font-sans text-[10px] font-medium text-sky-800">
+                                        Hérité
+                                      </span>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            ) : (
+                              <span className="font-mono text-xs text-slate-700">
+                                {formatTimeShort(item.heure_depart)}
+                              </span>
+                            )}
                           </td>
                           <td className="px-4 py-3 text-slate-600 max-w-md">
-                            {orderedLabels.length > 0 ? (
-                              <span>{orderedLabels.join(" → ")}</span>
+                            {routeText ? (
+                              <div className="space-y-1">
+                                <div className="text-xs leading-relaxed">{routeText}</div>
+                                {item.duree_totale_minutes > 0 && (
+                                  <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                                    Total {item.duree_totale_minutes} min
+                                  </span>
+                                )}
+                              </div>
                             ) : (
                               <span className="text-slate-400">Aucun arrêt</span>
                             )}
@@ -1355,6 +1769,7 @@ export default function TransportAdminPage() {
                                 onClick={() => {
                                   setDeletingTrajet(item);
                                   setDeleteTrajetError(null);
+                                  setDeleteTrajetBlocked(null);
                                 }}
                               />
                             </div>
@@ -1850,9 +2265,9 @@ export default function TransportAdminPage() {
         isOpen={trajetModalOpen}
         onClose={closeTrajetModal}
         title={editingTrajet ? "Modifier le trajet" : "Nouveau trajet"}
-        size="lg"
+        size="xl"
       >
-        <form onSubmit={handleTrajetSubmit} className="space-y-4">
+        <form onSubmit={handleTrajetSubmit} className="space-y-5">
           {trajetFormError && (
             <div
               role="alert"
@@ -1863,7 +2278,7 @@ export default function TransportAdminPage() {
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="space-y-1.5">
               <label htmlFor="trajet-service" className="block text-sm font-medium text-slate-700">
                 Service <span className="text-red-600">*</span>
@@ -1873,7 +2288,7 @@ export default function TransportAdminPage() {
                 required
                 value={trajetForm.service_id}
                 onChange={(event) => handleTrajetServiceChange(event.target.value)}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
               >
                 <option value="">Sélectionner un service</option>
                 {services.map((service) => (
@@ -1898,7 +2313,7 @@ export default function TransportAdminPage() {
                   setTrajetForm((prev) => ({ ...prev, nom: event.target.value }))
                 }
                 placeholder="Ex. Navette Matin Nord"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                className="h-10 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
               />
             </div>
 
@@ -1914,37 +2329,50 @@ export default function TransportAdminPage() {
                 required
                 value={trajetForm.direction}
                 onChange={(event) =>
-                  setTrajetForm((prev) => ({
-                    ...prev,
-                    direction:
-                      event.target.value === "vers_domicile"
-                        ? "vers_domicile"
-                        : "vers_centrale",
-                  }))
+                  handleTrajetDirectionChange(
+                    event.target.value === "vers_domicile"
+                      ? "vers_domicile"
+                      : "vers_centrale",
+                  )
                 }
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
               >
-                <option value="vers_centrale">Vers centrale</option>
+                <option value="vers_centrale">Vers service</option>
                 <option value="vers_domicile">Vers domicile</option>
               </select>
             </div>
 
             <div className="space-y-1.5">
               <label
-                htmlFor="trajet-heure-depart"
+                htmlFor="trajet-parent"
                 className="block text-sm font-medium text-slate-700"
               >
-                Heure départ
+                Trajet parent
               </label>
-              <input
-                id="trajet-heure-depart"
-                type="time"
-                value={trajetForm.heure_depart}
+              <select
+                id="trajet-parent"
+                value={trajetForm.parent_trajet_id}
+                disabled={editingTrajetHasEnfants || !trajetForm.service_id}
                 onChange={(event) =>
-                  setTrajetForm((prev) => ({ ...prev, heure_depart: event.target.value }))
+                  setTrajetForm((prev) => ({
+                    ...prev,
+                    parent_trajet_id: event.target.value,
+                  }))
                 }
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-              />
+                className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20 disabled:bg-slate-100 disabled:text-slate-500"
+              >
+                <option value="">Aucun (trajet parent / principal)</option>
+                {availableParentTrajets.map((t) => (
+                  <option key={t.id} value={String(t.id)}>
+                    {t.nom}
+                  </option>
+                ))}
+              </select>
+              {editingTrajetHasEnfants && (
+                <p className="text-xs text-slate-500">
+                  Ce trajet possède déjà des trajets fille et ne peut pas devenir fille.
+                </p>
+              )}
             </div>
           </div>
 
@@ -1960,9 +2388,16 @@ export default function TransportAdminPage() {
             <span>Actif</span>
           </label>
 
-          {/* Sélecteur d'arrêts ordonnés */}
-          <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-4">
-            <p className="text-sm font-medium text-slate-800">Arrêts ordonnés</p>
+          {/* Section 1 : Arrêts ordonnés & temps de route */}
+          <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/70 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm font-semibold text-slate-800">
+                Arrêts ordonnés &amp; temps de route
+              </p>
+              <span className="inline-flex items-center rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-xs font-medium text-slate-700">
+                Durée totale du tronçon : {trajetPreview.dureeTotaleMinutes} min
+              </span>
+            </div>
 
             <div className="flex flex-col sm:flex-row gap-2">
               <select
@@ -1970,7 +2405,7 @@ export default function TransportAdminPage() {
                 onChange={(event) => setSelectedArretToAdd(event.target.value)}
                 aria-label="Sélectionner un arrêt à ajouter"
                 disabled={!trajetForm.service_id || availableArretsToAdd.length === 0}
-                className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20 disabled:bg-slate-100 disabled:text-slate-500"
+                className="h-10 flex-1 rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20 disabled:bg-slate-100 disabled:text-slate-500"
               >
                 <option value="">
                   {!trajetForm.service_id
@@ -1989,26 +2424,58 @@ export default function TransportAdminPage() {
                 type="button"
                 onClick={handleAddArretToTrajet}
                 disabled={!selectedArretToAdd}
-                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
+                className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
               >
                 <Plus className="h-4 w-4" aria-hidden="true" />
                 <span>Ajouter l&apos;arrêt</span>
               </button>
             </div>
 
-            {trajetForm.arrets_ordonnes.length === 0 ? (
+            {/* Temps vers service (au-dessus pour vers_domicile) */}
+            {trajetForm.direction === "vers_domicile" && (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2">
+                <label
+                  htmlFor="trajet-temps-vers-service"
+                  className="text-sm font-medium text-amber-900"
+                >
+                  {trajetForm.parent_trajet_id
+                    ? "Temps Relais parent → 1er arrêt (min)"
+                    : "Temps Service → 1er arrêt (min)"}
+                </label>
+                <input
+                  id="trajet-temps-vers-service"
+                  type="number"
+                  min={0}
+                  max={1440}
+                  value={trajetForm.temps_vers_service_minutes}
+                  onChange={(event) => {
+                    const val =
+                      event.target.value === ""
+                        ? 0
+                        : Math.min(1440, Math.max(0, Number(event.target.value) || 0));
+                    setTrajetForm((prev) => ({
+                      ...prev,
+                      temps_vers_service_minutes: val,
+                    }));
+                  }}
+                  className="h-9 w-24 rounded-lg border border-amber-300 bg-white px-2.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                />
+              </div>
+            )}
+
+            {trajetForm.arrets.length === 0 ? (
               <p className="text-xs text-slate-500 pt-1">
                 Aucun arrêt ajouté pour l&apos;instant.
               </p>
             ) : (
               <ol className="space-y-1.5 pt-1">
-                {trajetForm.arrets_ordonnes.map((arretId, index) => {
-                  const arret = arretById.get(arretId);
-                  const label = arret?.nom ?? `Arrêt #${arretId}`;
+                {trajetForm.arrets.map((item, index) => {
+                  const arret = arretById.get(item.arret_navette_id);
+                  const label = arret?.nom ?? `Arrêt #${item.arret_navette_id}`;
                   return (
                     <li
-                      key={arretId}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
+                      key={item.arret_navette_id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
                     >
                       <span className="flex items-center gap-2 min-w-0">
                         <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-slate-100 text-xs font-semibold text-slate-700">
@@ -2016,41 +2483,276 @@ export default function TransportAdminPage() {
                         </span>
                         <span className="truncate font-medium text-slate-900">{label}</span>
                       </span>
-                      <span className="inline-flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => handleMoveArret(index, -1)}
-                          disabled={index === 0}
-                          aria-label={`Monter ${label}`}
-                          title="Monter"
-                          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:cursor-not-allowed disabled:opacity-30"
-                        >
-                          <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleMoveArret(index, 1)}
-                          disabled={index === trajetForm.arrets_ordonnes.length - 1}
-                          aria-label={`Descendre ${label}`}
-                          title="Descendre"
-                          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:cursor-not-allowed disabled:opacity-30"
-                        >
-                          <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveArretFromTrajet(arretId)}
-                          aria-label={`Retirer ${label}`}
-                          title="Retirer"
-                          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-red-50 hover:text-red-600 focus:outline-none focus:ring-2 focus:ring-red-600"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
-                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {index === 0 ? (
+                          <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
+                            Départ (0 min)
+                          </span>
+                        ) : (
+                          <label className="inline-flex items-center gap-1.5 text-xs text-slate-600">
+                            <span>+min</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={1440}
+                              aria-label="Temps depuis arrêt préc. (min)"
+                              title="Temps depuis arrêt préc. (min)"
+                              value={item.temps_precedent_minutes}
+                              onChange={(event) =>
+                                handleArretMinutesChange(index, event.target.value)
+                              }
+                              className="h-8 w-20 rounded-md border border-slate-300 bg-white px-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                            />
+                          </label>
+                        )}
+                        <span className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleMoveArret(index, -1)}
+                            disabled={index === 0}
+                            aria-label={`Monter ${label}`}
+                            title="Monter"
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:cursor-not-allowed disabled:opacity-30"
+                          >
+                            <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleMoveArret(index, 1)}
+                            disabled={index === trajetForm.arrets.length - 1}
+                            aria-label={`Descendre ${label}`}
+                            title="Descendre"
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:cursor-not-allowed disabled:opacity-30"
+                          >
+                            <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveArretFromTrajet(item.arret_navette_id)}
+                            aria-label={`Retirer ${label}`}
+                            title="Retirer"
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-red-50 hover:text-red-600 focus:outline-none focus:ring-2 focus:ring-red-600"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        </span>
+                      </div>
                     </li>
                   );
                 })}
               </ol>
+            )}
+
+            {/* Temps vers service (en dessous pour vers_centrale) */}
+            {trajetForm.direction === "vers_centrale" && (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-2">
+                <label
+                  htmlFor="trajet-temps-vers-service"
+                  className="text-sm font-medium text-blue-900"
+                >
+                  {trajetForm.parent_trajet_id
+                    ? "Temps dernier arrêt → Relais parent (min)"
+                    : "Temps dernier arrêt → Service (min)"}
+                </label>
+                <input
+                  id="trajet-temps-vers-service"
+                  type="number"
+                  min={0}
+                  max={1440}
+                  value={trajetForm.temps_vers_service_minutes}
+                  onChange={(event) => {
+                    const val =
+                      event.target.value === ""
+                        ? 0
+                        : Math.min(1440, Math.max(0, Number(event.target.value) || 0));
+                    setTrajetForm((prev) => ({
+                      ...prev,
+                      temps_vers_service_minutes: val,
+                    }));
+                  }}
+                  className="h-9 w-24 rounded-lg border border-blue-300 bg-white px-2.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Section 2 : Heures sur site & départ théorique */}
+          <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/70 p-4">
+            <p className="text-sm font-semibold text-slate-800">
+              Heures sur site &amp; départ théorique
+            </p>
+
+            {selectedParentTrajet && (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2.5 text-xs text-sky-900">
+                <span>
+                  Si la liste ci-dessous reste vide, les heures sur site du trajet parent «{" "}
+                  <strong>{selectedParentTrajet.nom}</strong> » sont héritées automatiquement.
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCopyParentHoraires}
+                  className="shrink-0 rounded-md border border-sky-300 bg-white px-2.5 py-1.5 text-xs font-medium text-sky-800 hover:bg-sky-100 focus:outline-none focus:ring-2 focus:ring-sky-600"
+                >
+                  Copier les horaires du parent
+                </button>
+              </div>
+            )}
+
+            <div className="flex flex-col sm:flex-row sm:items-end gap-2">
+              <div className="space-y-1">
+                <label
+                  htmlFor="trajet-new-horaire-site"
+                  className="block text-xs font-medium text-slate-700"
+                >
+                  Heure sur site
+                </label>
+                <input
+                  id="trajet-new-horaire-site"
+                  type="time"
+                  value={newHoraireSite}
+                  onChange={(event) => setNewHoraireSite(event.target.value)}
+                  className="h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label
+                  htmlFor="trajet-new-horaire-depart"
+                  className="block text-xs font-medium text-slate-700"
+                >
+                  Départ théorique (opt.)
+                </label>
+                <input
+                  id="trajet-new-horaire-depart"
+                  type="time"
+                  value={newHoraireDepart}
+                  onChange={(event) => setNewHoraireDepart(event.target.value)}
+                  className="h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={handleAddHoraire}
+                className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-600 whitespace-nowrap"
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                <span>Ajouter l&apos;horaire</span>
+              </button>
+            </div>
+
+            {/* Liste des horaires configurés */}
+            {trajetForm.horaires.length > 0 && (
+              <div className="space-y-2 pt-1">
+                {trajetForm.horaires.map((h, idx) => (
+                  <div
+                    key={`${h.heure_sur_site}-${idx}`}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
+                  >
+                    <span className="font-mono font-semibold text-slate-900">
+                      Site {formatHHMM(h.heure_sur_site)}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="inline-flex items-center gap-1.5 text-xs text-slate-600">
+                        <span>Surcharge départ</span>
+                        <input
+                          type="time"
+                          aria-label={`Départ théorique pour ${formatHHMM(h.heure_sur_site)}`}
+                          value={h.heure_depart_theorique}
+                          onChange={(event) =>
+                            handleUpdateHoraireOverride(idx, event.target.value)
+                          }
+                          className="h-8 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                        />
+                      </label>
+                      {h.heure_depart_theorique && (
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateHoraireOverride(idx, "")}
+                          className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-600 hover:bg-slate-100"
+                        >
+                          Auto
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveHoraire(idx)}
+                        aria-label={`Supprimer l'horaire ${formatHHMM(h.heure_sur_site)}`}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-red-50 hover:text-red-600"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Aperçu temps réel des horaires effectifs */}
+            {trajetPreview.horairesEffectifs.length > 0 && (
+              <div className="space-y-2 pt-2 border-t border-slate-200">
+                <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  Aperçu calculé en temps réel
+                </p>
+                <div className="space-y-2">
+                  {trajetPreview.horairesEffectifs.map((h, idx) => {
+                    const endpointLabel = trajetForm.parent_trajet_id ? "Relais" : "Service";
+                    const timelineParts: string[] = [];
+                    if (trajetForm.direction === "vers_centrale") {
+                      for (const p of h.passages_arrets) {
+                        timelineParts.push(`${p.arret_nom} (${formatHHMM(p.heure_passage)})`);
+                      }
+                      timelineParts.push(
+                        `${endpointLabel} (${formatHHMM(h.heure_correspondance ?? h.heure_sur_site)})`,
+                      );
+                    } else {
+                      timelineParts.push(
+                        `${endpointLabel} (${formatHHMM(h.heure_correspondance ?? h.heure_depart_effective)})`,
+                      );
+                      for (const p of h.passages_arrets) {
+                        timelineParts.push(`${p.arret_nom} (${formatHHMM(p.heure_passage)})`);
+                      }
+                    }
+
+                    return (
+                      <div
+                        key={`preview-${h.heure_sur_site}-${idx}`}
+                        className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs space-y-1"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono font-semibold text-slate-900">
+                            Site {formatHHMM(h.heure_sur_site)}
+                          </span>
+                          <span className="text-slate-400">·</span>
+                          <span className="font-mono text-slate-800">
+                            Dép. {formatHHMM(h.heure_depart_effective)}
+                          </span>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                              h.is_manual_override
+                                ? "bg-amber-100 text-amber-800"
+                                : "bg-emerald-100 text-emerald-800"
+                            }`}
+                          >
+                            {h.is_manual_override ? "Manuel" : "Auto"}
+                          </span>
+                          {h.inherited_from_parent && (
+                            <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-medium text-sky-800">
+                              Hérité
+                            </span>
+                          )}
+                          {h.heure_correspondance && (
+                            <span className="font-mono text-[11px] text-sky-700">
+                              Correspondance {formatHHMM(h.heure_correspondance)}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-slate-600">{timelineParts.join(" → ")}</div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
             )}
           </div>
 
@@ -2254,11 +2956,13 @@ export default function TransportAdminPage() {
         confirmLabel="Supprimer"
         isLoading={deleteTrajetLoading}
         error={deleteTrajetError}
+        blockedContext={deleteTrajetBlocked}
         onConfirm={handleConfirmDeleteTrajet}
         onCancel={() => {
           if (!deleteTrajetLoading) {
             setDeletingTrajet(null);
             setDeleteTrajetError(null);
+            setDeleteTrajetBlocked(null);
           }
         }}
       />

@@ -17,7 +17,7 @@ from app.models.poste import Poste
 from app.models.service import Service
 from app.models.shift_type import ShiftType
 from app.models.team import Team
-from app.models.trajet import DirectionTrajet, Trajet
+from app.models.trajet import DirectionTrajet, Trajet, TrajetArret, TrajetHoraire
 from app.models.transport import Transport, TransportStatut, TypeTransport
 from app.models.transport_config import TransportConfig
 from app.models.user import (
@@ -55,6 +55,8 @@ __all__ = [
     "ShiftType",
     "Team",
     "Trajet",
+    "TrajetArret",
+    "TrajetHoraire",
     "Transport",
     "TransportConfig",
     "TransportStatut",

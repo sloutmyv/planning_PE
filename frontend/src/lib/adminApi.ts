@@ -13,6 +13,22 @@ export interface PaginatedResponse<T> {
   pages: number;
 }
 
+export async function fetchAllPages<T>(
+  fetcher: (page: number, pageSize: number) => Promise<PaginatedResponse<T>>,
+  pageSize = 200,
+  maxPages = 25,
+): Promise<T[]> {
+  const safePageSize = Math.min(Math.max(pageSize, 1), 200);
+  const first = await fetcher(1, safePageSize);
+  const items: T[] = [...first.items];
+  const lastPage = Math.min(first.pages || 1, maxPages);
+  for (let page = 2; page <= lastPage; page += 1) {
+    const next = await fetcher(page, safePageSize);
+    items.push(...next.items);
+  }
+  return items;
+}
+
 export interface SetupStatus {
   services: number;
   departements: number;

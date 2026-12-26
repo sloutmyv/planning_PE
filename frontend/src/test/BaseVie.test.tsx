@@ -525,4 +525,49 @@ describe("Base Vie — Admin, Planning et Génération", () => {
       date_fin: "2026-12-28",
     });
   });
+
+  it("utilise page_size<=200 et charge les services même si agents échoue sur /admin/base-vie", async () => {
+    const tokenPayload: TokenResponse = {
+      access_token: "token-admin",
+      token_type: "bearer",
+      expires_in: 900,
+      user: makeUser({ role: "admin" }),
+    };
+    const requestedUrls: string[] = [];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const urlStr = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      requestedUrls.push(urlStr);
+
+      if (urlStr.endsWith("/api/v1/auth/refresh")) {
+        return jsonResponse(tokenPayload, 200);
+      }
+      if (urlStr.includes("/api/v1/admin/services")) {
+        return jsonResponse(paginate(makeServices()), 200);
+      }
+      if (urlStr.includes("/api/v1/admin/agents")) {
+        return jsonResponse({ detail: "Erreur agents" }, 500);
+      }
+      if (urlStr.includes("/api/v1/admin/chambres") && method === "GET") {
+        return jsonResponse(paginate(makeChambres()), 200);
+      }
+      return jsonResponse({ detail: `Unexpected: ${method} ${urlStr}` }, 500);
+    });
+
+    renderAt("/admin/base-vie");
+
+    expect(await screen.findByRole("button", { name: "Nouvelle chambre" })).toBeInTheDocument();
+    expect(requestedUrls.some((u) => u.includes("page_size=500"))).toBe(false);
+    expect(requestedUrls.some((u) => u.includes("/admin/services?page=1&page_size=200"))).toBe(true);
+    expect(requestedUrls.some((u) => u.includes("/admin/agents?page=1&page_size=200"))).toBe(true);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Agents/i);
+
+    fireEvent.click(screen.getByRole("button", { name: "Nouvelle chambre" }));
+    const dialog = screen.getByRole("dialog", { name: "Nouvelle chambre" });
+    const serviceSelect = within(dialog).getByLabelText(/Service/);
+    expect(
+      within(serviceSelect).getByRole("option", { name: "Production" }),
+    ).toBeInTheDocument();
+  });
 });

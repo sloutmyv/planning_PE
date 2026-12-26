@@ -16,10 +16,17 @@ from app.models.plan_roulement_journalier import PlanRoulementJournalier
 from app.models.service import Service
 from app.models.shift_type import ShiftType
 from app.models.team import Team
-from app.models.trajet import DirectionTrajet, Trajet
+from app.models.trajet import DirectionTrajet, Trajet, TrajetArret, TrajetHoraire
 from app.models.transport import Transport, TransportStatut, TypeTransport
 from app.models.user import User
 from app.services.planning_rules import shift_interval
+from app.services.trajet_schedule import (
+    TrajetScheduleInput,
+    build_horaire_specs,
+    build_stop_specs,
+    compute_trajet_schedule,
+    time_minute_key,
+)
 
 _MAX_GENERATE_DAYS = 366
 
@@ -282,7 +289,8 @@ async def generate_transports(
     ]
 
     affs_by_user: dict[int, list[AffectationAgentArret]] = {}
-    first_trajet_by_dir_arret: dict[tuple[DirectionTrajet, int], Trajet] = {}
+    exact_match: dict[tuple[DirectionTrajet, int, tuple[int, int]], tuple[int, time]] = {}
+    legacy_by_dir_arret: dict[tuple[DirectionTrajet, int], Trajet] = {}
 
     if worked_user_ids:
         aff_rows = (
@@ -321,11 +329,113 @@ async def generate_transports(
                 .order_by(Trajet.id.asc())
             )
         ).scalars().all()
-        for trajet in trajets:
-            for arret_id in trajet.arrets_ordonnes or []:
-                first_trajet_by_dir_arret.setdefault(
-                    (trajet.direction, arret_id), trajet
+
+        if trajets:
+            active_ids = {t.id for t in trajets}
+            parent_ids = {
+                t.parent_trajet_id for t in trajets if t.parent_trajet_id is not None
+            }
+            all_ids = active_ids | parent_ids
+            parents_by_id: dict[int, Trajet] = {
+                t.id: t for t in trajets if t.id in parent_ids
+            }
+            missing_parent_ids = parent_ids - active_ids
+            if missing_parent_ids:
+                extra_parents = (
+                    await db.execute(
+                        select(Trajet).where(Trajet.id.in_(missing_parent_ids))
+                    )
+                ).scalars().all()
+                for p in extra_parents:
+                    parents_by_id[p.id] = p
+
+            ta_rows = (
+                await db.execute(
+                    select(TrajetArret)
+                    .where(TrajetArret.trajet_id.in_(all_ids))
+                    .order_by(
+                        TrajetArret.trajet_id.asc(),
+                        TrajetArret.ordre.asc(),
+                        TrajetArret.id.asc(),
+                    )
                 )
+            ).scalars().all()
+            ta_by_trajet: dict[int, list[TrajetArret]] = {}
+            for ta in ta_rows:
+                ta_by_trajet.setdefault(ta.trajet_id, []).append(ta)
+
+            th_rows = (
+                await db.execute(
+                    select(TrajetHoraire)
+                    .where(TrajetHoraire.trajet_id.in_(all_ids))
+                    .order_by(
+                        TrajetHoraire.trajet_id.asc(),
+                        TrajetHoraire.heure_sur_site.asc(),
+                        TrajetHoraire.id.asc(),
+                    )
+                )
+            ).scalars().all()
+            th_by_trajet: dict[int, list[TrajetHoraire]] = {}
+            for th in th_rows:
+                th_by_trajet.setdefault(th.trajet_id, []).append(th)
+
+            arret_ids: set[int] = {ta.arret_navette_id for ta in ta_rows}
+            for t in trajets:
+                arret_ids.update(t.arrets_ordonnes or [])
+            for p in parents_by_id.values():
+                arret_ids.update(p.arrets_ordonnes or [])
+
+            arrets_by_id: dict[int, ArretNavette] = {}
+            if arret_ids:
+                arrets = (
+                    await db.execute(
+                        select(ArretNavette).where(ArretNavette.id.in_(arret_ids))
+                    )
+                ).scalars().all()
+                arrets_by_id = {a.id: a for a in arrets}
+
+            def _build_spec(trajet_obj: Trajet) -> TrajetScheduleInput:
+                return TrajetScheduleInput(
+                    direction=trajet_obj.direction,
+                    temps_vers_service_minutes=int(
+                        trajet_obj.temps_vers_service_minutes or 0
+                    ),
+                    stops=build_stop_specs(
+                        trajet_obj, arrets_by_id, ta_by_trajet.get(trajet_obj.id)
+                    ),
+                    horaires=build_horaire_specs(th_by_trajet.get(trajet_obj.id)),
+                )
+
+            specs_by_id: dict[int, TrajetScheduleInput] = {}
+            for t in trajets:
+                specs_by_id[t.id] = _build_spec(t)
+            for pid, p_obj in parents_by_id.items():
+                specs_by_id.setdefault(pid, _build_spec(p_obj))
+
+            for trajet in trajets:
+                spec = specs_by_id[trajet.id]
+                parent_spec = (
+                    specs_by_id.get(trajet.parent_trajet_id)
+                    if trajet.parent_trajet_id is not None
+                    else None
+                )
+                _duree, _own, eff_horaires = compute_trajet_schedule(
+                    spec, parent_spec=parent_spec
+                )
+                if eff_horaires:
+                    # Correspondance exacte uniquement (A4) : ne pas inscrire dans le fallback legacy.
+                    for h in eff_horaires:
+                        mkey = time_minute_key(h.heure_sur_site)
+                        for p in h.passages_arrets:
+                            exact_match.setdefault(
+                                (trajet.direction, p.arret_navette_id, mkey),
+                                (trajet.id, p.heure_passage),
+                            )
+                else:
+                    for stop in spec.stops:
+                        legacy_by_dir_arret.setdefault(
+                            (trajet.direction, stop.arret_navette_id), trajet
+                        )
 
     total_targeted = 0
     skipped_no_arret = 0
@@ -357,21 +467,33 @@ async def generate_transports(
                 if active_arret_id is None:
                     skipped_no_arret += 1
                 else:
-                    trajet = first_trajet_by_dir_arret.get(
-                        (DirectionTrajet.vers_centrale, active_arret_id)
+                    slot_time = day_slots[0].start_time
+                    matched = exact_match.get(
+                        (
+                            DirectionTrajet.vers_centrale,
+                            active_arret_id,
+                            time_minute_key(slot_time),
+                        )
                     )
-                    heure = (
-                        trajet.heure_depart
-                        if trajet is not None and trajet.heure_depart is not None
-                        else day_slots[0].start_time
-                    )
+                    if matched is not None:
+                        trajet_id, heure = matched
+                    else:
+                        legacy = legacy_by_dir_arret.get(
+                            (DirectionTrajet.vers_centrale, active_arret_id)
+                        )
+                        trajet_id = legacy.id if legacy is not None else None
+                        heure = (
+                            legacy.heure_depart
+                            if legacy is not None and legacy.heure_depart is not None
+                            else slot_time
+                        )
                     targets[(uid, day, TypeTransport.aller)] = _TargetTransport(
                         user_id=uid,
                         service_id=service_id,
                         date=day,
                         type=TypeTransport.aller,
                         arret_navette_id=active_arret_id,
-                        trajet_id=trajet.id if trajet is not None else None,
+                        trajet_id=trajet_id,
                         heure_estimee=heure,
                     )
 
@@ -380,21 +502,33 @@ async def generate_transports(
                 if active_arret_id is None:
                     skipped_no_arret += 1
                 else:
-                    trajet = first_trajet_by_dir_arret.get(
-                        (DirectionTrajet.vers_domicile, active_arret_id)
+                    slot_time = day_slots[-1].end_time
+                    matched = exact_match.get(
+                        (
+                            DirectionTrajet.vers_domicile,
+                            active_arret_id,
+                            time_minute_key(slot_time),
+                        )
                     )
-                    heure = (
-                        trajet.heure_depart
-                        if trajet is not None and trajet.heure_depart is not None
-                        else day_slots[-1].end_time
-                    )
+                    if matched is not None:
+                        trajet_id, heure = matched
+                    else:
+                        legacy = legacy_by_dir_arret.get(
+                            (DirectionTrajet.vers_domicile, active_arret_id)
+                        )
+                        trajet_id = legacy.id if legacy is not None else None
+                        heure = (
+                            legacy.heure_depart
+                            if legacy is not None and legacy.heure_depart is not None
+                            else slot_time
+                        )
                     targets[(uid, day, TypeTransport.retour)] = _TargetTransport(
                         user_id=uid,
                         service_id=service_id,
                         date=day,
                         type=TypeTransport.retour,
                         arret_navette_id=active_arret_id,
-                        trajet_id=trajet.id if trajet is not None else None,
+                        trajet_id=trajet_id,
                         heure_estimee=heure,
                     )
 

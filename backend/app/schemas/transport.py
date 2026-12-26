@@ -117,6 +117,109 @@ class TrajetArretDetailOut(BaseModel):
     id: int
     nom: str
     actif: bool
+    ordre: int = 1
+    temps_precedent_minutes: int = 0
+
+
+class TrajetArretInput(BaseModel):
+    """Arrêt ordonné avec temps de route depuis l'arrêt précédent."""
+
+    arret_navette_id: int = Field(..., ge=1)
+    ordre: int | None = Field(default=None, ge=1)
+    temps_precedent_minutes: int = Field(default=0, ge=0, le=1440)
+
+
+class TrajetHoraireInput(BaseModel):
+    """Horaire sur site avec surcharge optionnelle de l'heure de départ théorique."""
+
+    heure_sur_site: time
+    heure_depart_theorique: time | None = None
+
+
+class TrajetArretPassageOut(BaseModel):
+    """Heure calculée de passage d'une navette à un arrêt donné."""
+
+    arret_navette_id: int
+    arret_nom: str
+    ordre: int
+    heure_passage: time
+
+
+class TrajetHoraireOut(BaseModel):
+    """Représentation détaillée et calculée d'un horaire sur site."""
+
+    id: int | None = None
+    heure_sur_site: time
+    heure_depart_theorique: time | None = None
+    heure_depart_calculee: time
+    heure_depart_effective: time
+    is_manual_override: bool
+    inherited_from_parent: bool
+    heure_correspondance: time | None = None
+    passages_arrets: list[TrajetArretPassageOut] = Field(default_factory=list)
+
+
+class TrajetEnfantSummaryOut(BaseModel):
+    """Résumé d'un trajet fille rattaché à un trajet parent."""
+
+    id: int
+    nom: str
+    actif: bool
+
+
+def _normalize_and_validate_arrets_input(
+    value: list[TrajetArretInput],
+) -> list[TrajetArretInput]:
+    seen_ids: set[int] = set()
+    seen_ordres: set[int] = set()
+    has_explicit_order = any(item.ordre is not None for item in value)
+    for item in value:
+        if item.arret_navette_id in seen_ids:
+            raise ValueError(
+                "Un arrêt ne peut pas figurer deux fois dans le même trajet"
+            )
+        seen_ids.add(item.arret_navette_id)
+        if item.ordre is not None:
+            if item.ordre in seen_ordres:
+                raise ValueError(
+                    "Deux arrêts ne peuvent pas avoir le même numéro d'ordre"
+                )
+            seen_ordres.add(item.ordre)
+
+    if has_explicit_order:
+        indexed = sorted(
+            enumerate(value),
+            key=lambda pair: (
+                pair[1].ordre if pair[1].ordre is not None else pair[0] + 1,
+                pair[0],
+            ),
+        )
+        ordered = [item for _, item in indexed]
+    else:
+        ordered = list(value)
+
+    return [
+        TrajetArretInput(
+            arret_navette_id=item.arret_navette_id,
+            ordre=idx + 1,
+            temps_precedent_minutes=0 if idx == 0 else item.temps_precedent_minutes,
+        )
+        for idx, item in enumerate(ordered)
+    ]
+
+
+def _validate_horaires_input(
+    value: list[TrajetHoraireInput],
+) -> list[TrajetHoraireInput]:
+    seen_minutes: set[tuple[int, int]] = set()
+    for item in value:
+        key = (item.heure_sur_site.hour, item.heure_sur_site.minute)
+        if key in seen_minutes:
+            raise ValueError(
+                "Une même heure sur site ne peut pas figurer deux fois sur un trajet"
+            )
+        seen_minutes.add(key)
+    return sorted(value, key=lambda item: item.heure_sur_site)
 
 
 class TrajetCreate(BaseModel):
@@ -125,7 +228,11 @@ class TrajetCreate(BaseModel):
     nom: str = Field(..., max_length=100)
     direction: DirectionTrajet
     arrets_ordonnes: list[int] = Field(default_factory=list)
+    arrets: list[TrajetArretInput] | None = None
     heure_depart: time | None = None
+    horaires: list[TrajetHoraireInput] | None = None
+    parent_trajet_id: int | None = None
+    temps_vers_service_minutes: int = Field(default=0, ge=0, le=1440)
     service_id: int
     actif: bool = True
 
@@ -136,8 +243,26 @@ class TrajetCreate(BaseModel):
 
     @field_validator("arrets_ordonnes")
     @classmethod
-    def validate_arrets(cls, value: list[int]) -> list[int]:
+    def validate_arrets_ordonnes(cls, value: list[int]) -> list[int]:
         return _validate_arrets_ordonnes(value)
+
+    @field_validator("arrets")
+    @classmethod
+    def validate_arrets(
+        cls, value: list[TrajetArretInput] | None
+    ) -> list[TrajetArretInput] | None:
+        if value is None:
+            return None
+        return _normalize_and_validate_arrets_input(value)
+
+    @field_validator("horaires")
+    @classmethod
+    def validate_horaires(
+        cls, value: list[TrajetHoraireInput] | None
+    ) -> list[TrajetHoraireInput] | None:
+        if value is None:
+            return None
+        return _validate_horaires_input(value)
 
 
 class TrajetUpdate(BaseModel):
@@ -146,7 +271,11 @@ class TrajetUpdate(BaseModel):
     nom: str | None = Field(default=None, max_length=100)
     direction: DirectionTrajet | None = None
     arrets_ordonnes: list[int] | None = None
+    arrets: list[TrajetArretInput] | None = None
     heure_depart: time | None = None
+    horaires: list[TrajetHoraireInput] | None = None
+    parent_trajet_id: int | None = None
+    temps_vers_service_minutes: int | None = Field(default=None, ge=0, le=1440)
     service_id: int | None = None
     actif: bool | None = None
 
@@ -159,10 +288,28 @@ class TrajetUpdate(BaseModel):
 
     @field_validator("arrets_ordonnes")
     @classmethod
-    def validate_arrets(cls, value: list[int] | None) -> list[int] | None:
+    def validate_arrets_ordonnes(cls, value: list[int] | None) -> list[int] | None:
         if value is None:
             return None
         return _validate_arrets_ordonnes(value)
+
+    @field_validator("arrets")
+    @classmethod
+    def validate_arrets(
+        cls, value: list[TrajetArretInput] | None
+    ) -> list[TrajetArretInput] | None:
+        if value is None:
+            return None
+        return _normalize_and_validate_arrets_input(value)
+
+    @field_validator("horaires")
+    @classmethod
+    def validate_horaires(
+        cls, value: list[TrajetHoraireInput] | None
+    ) -> list[TrajetHoraireInput] | None:
+        if value is None:
+            return None
+        return _validate_horaires_input(value)
 
     @model_validator(mode="after")
     def reject_null_required_fields(self) -> "TrajetUpdate":
@@ -170,6 +317,9 @@ class TrajetUpdate(BaseModel):
             "nom",
             "direction",
             "arrets_ordonnes",
+            "arrets",
+            "horaires",
+            "temps_vers_service_minutes",
             "service_id",
             "actif",
         ):
@@ -189,6 +339,13 @@ class TrajetOut(BaseModel):
     arrets_ordonnes: list[int]
     arrets_details: list[TrajetArretDetailOut]
     heure_depart: time | None = None
+    parent_trajet_id: int | None = None
+    parent_trajet_nom: str | None = None
+    enfants: list[TrajetEnfantSummaryOut] = Field(default_factory=list)
+    temps_vers_service_minutes: int = 0
+    duree_totale_minutes: int = 0
+    horaires: list[TrajetHoraireOut] = Field(default_factory=list)
+    horaires_effectifs: list[TrajetHoraireOut] = Field(default_factory=list)
     service_id: int
     service_nom: str
     actif: bool

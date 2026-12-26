@@ -28,7 +28,7 @@ from app.models.poste import Poste
 from app.models.service import Service
 from app.models.shift_type import ShiftType
 from app.models.team import Team
-from app.models.trajet import Trajet
+from app.models.trajet import Trajet, TrajetArret, TrajetHoraire
 from app.models.transport import Transport
 from app.models.transport_config import TransportConfig
 from app.models.user import User, UserRole
@@ -1249,8 +1249,9 @@ async def _run_replace_import(
         if pw_hash is not None
     }
 
-    # Rupture de la circularité teams.manager_id -> users.id avant suppression
+    # Rupture de la circularité teams.manager_id -> users.id et trajets.parent_trajet_id -> trajets.id
     await db.execute(update(Team).values(manager_id=None))
+    await db.execute(update(Trajet).values(parent_trajet_id=None))
 
     # Nettoyage des tables base vie & transport hors EXPORT_TABLES en ordre inverse des FK
     for model in (
@@ -1259,6 +1260,8 @@ async def _run_replace_import(
         Chambre,
         Transport,
         AffectationAgentArret,
+        TrajetHoraire,
+        TrajetArret,
         Trajet,
         ArretNavette,
         TransportConfig,

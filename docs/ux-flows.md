@@ -357,12 +357,19 @@ La page d'administration `/admin/affectations` regroupe **3 onglets** :
   → Suppression protégée (`409 CONFLICT_IN_USE` + détachement via `detach-links`)
 ```
 
-### 3.11 Gestion transport
+### 3.11 Gestion transport (`/admin/transport`)
 
 ```
-[Admin] → [Transport]
-  → Arrêts : CRUD (nom, adresse, service)
-  → Trajets : CRUD (nom, direction, arrêts ordonnés, service)
+[Admin] → [Transport] (/admin/transport)
+  → Chargement paginé de tous les référentiels (`page_size = 200` via `fetchAllPages`, `Promise.allSettled` + alerte `refError` explicite si un référentiel échoue)
+  → Arrêts : CRUD (nom, adresse, service) ; suppression protégée (`409 CONFLICT_IN_USE`)
+  → Trajets : CRUD avec libellé « Vers service » / « Vers domicile » :
+      • Hiérarchie optionnelle parent / fille (1 niveau, même service et direction, badge `Parent · N fille(s)` ou `↳ Fille de <nom>`)
+      • Arrêts ordonnés (↑/↓) avec `temps_precedent_minutes` (1er arrêt = `Départ 0 min`) + `temps_vers_service_minutes` (libellé adapté Service ou Relais parent)
+      • Multiples heures sur site + surcharge manuelle optionnelle du départ théorique (ou héritage auto du parent avec bouton « Copier les horaires du parent »)
+      • Aperçu calculé en temps réel (départ, correspondance, chronologie des passages)
+      • Suppression d'un parent bloquée (`409 CONFLICT_IN_USE`, liste des trajets fille)
+  → Affectations Agents → Arrêts : CRUD périodique (hors `POSTE_VACANT`)
   → Emails : transporteur + interne
 ```
 

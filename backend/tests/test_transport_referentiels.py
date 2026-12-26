@@ -889,3 +889,305 @@ async def test_transport_rbac_401_and_403(
             resp = await api_client.request(method, path, headers=headers)
             assert resp.status_code == 403
             assert resp.json()["code"] == "ADMIN_REQUIRED"
+
+
+async def test_trajet_hierarchy_travel_times_and_horaires_schedules(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+) -> None:
+    """Vérifie arrêts + temps de route, horaires multiples, surcharge manuelle, passage minuit et hiérarchie parent/fille."""
+    ctx = await _setup_services_and_users(api_client, admin_auth_headers)
+
+    # Arrêts sur S1 et S2
+    a_p1 = (
+        await api_client.post(
+            "/api/v1/admin/arrets-navette",
+            headers=admin_auth_headers,
+            json={"nom": "P1 Moselle", "service_id": ctx["s1"]},
+        )
+    ).json()
+    a_p2 = (
+        await api_client.post(
+            "/api/v1/admin/arrets-navette",
+            headers=admin_auth_headers,
+            json={"nom": "P2 Gare", "service_id": ctx["s1"]},
+        )
+    ).json()
+    a_f1 = (
+        await api_client.post(
+            "/api/v1/admin/arrets-navette",
+            headers=admin_auth_headers,
+            json={"nom": "F1 Quartier Nord", "service_id": ctx["s1"]},
+        )
+    ).json()
+    a_f2 = (
+        await api_client.post(
+            "/api/v1/admin/arrets-navette",
+            headers=admin_auth_headers,
+            json={"nom": "F2 Dumbéa", "service_id": ctx["s1"]},
+        )
+    ).json()
+
+    # 1. Parent "vers_centrale" : P1 (0m) -> P2 (+15m) -> Service (+30m) => total 45m
+    # Horaires : 00:15 (passage minuit -> départ 23:30), 07:00 (auto -> 06:15), 19:00 (manuel 18:00)
+    r_parent = await api_client.post(
+        "/api/v1/admin/trajets",
+        headers=admin_auth_headers,
+        json={
+            "nom": "Parent Aller",
+            "direction": "vers_centrale",
+            "service_id": ctx["s1"],
+            "temps_vers_service_minutes": 30,
+            "arrets": [
+                {"arret_navette_id": a_p1["id"], "ordre": 1, "temps_precedent_minutes": 99},
+                {"arret_navette_id": a_p2["id"], "ordre": 2, "temps_precedent_minutes": 15},
+            ],
+            "horaires": [
+                {"heure_sur_site": "00:15:00"},
+                {"heure_sur_site": "07:00:00"},
+                {"heure_sur_site": "19:00:00", "heure_depart_theorique": "18:00:00"},
+            ],
+        },
+    )
+    assert r_parent.status_code == 201, r_parent.text
+    parent = r_parent.json()
+    assert parent["duree_totale_minutes"] == 45
+    assert parent["arrets_details"][0]["temps_precedent_minutes"] == 0
+    assert parent["arrets_details"][1]["temps_precedent_minutes"] == 15
+
+    eff = {h["heure_sur_site"][:5]: h for h in parent["horaires_effectifs"]}
+    assert eff["00:15"]["heure_depart_calculee"][:5] == "23:30"
+    assert eff["00:15"]["heure_depart_effective"][:5] == "23:30"
+    assert [p["heure_passage"][:5] for p in eff["00:15"]["passages_arrets"]] == ["23:30", "23:45"]
+    assert eff["07:00"]["heure_depart_calculee"][:5] == "06:15"
+    assert eff["07:00"]["is_manual_override"] is False
+    assert [p["heure_passage"][:5] for p in eff["07:00"]["passages_arrets"]] == ["06:15", "06:30"]
+    assert eff["19:00"]["heure_depart_calculee"][:5] == "18:15"
+    assert eff["19:00"]["heure_depart_effective"][:5] == "18:00"
+    assert eff["19:00"]["is_manual_override"] is True
+    assert [p["heure_passage"][:5] for p in eff["19:00"]["passages_arrets"]] == ["18:00", "18:15"]
+
+    # 2. Fille "vers_centrale" héritant des horaires du parent : F1 (0m) -> F2 (+10m) -> Relais (+20m) => total 30m
+    r_child = await api_client.post(
+        "/api/v1/admin/trajets",
+        headers=admin_auth_headers,
+        json={
+            "nom": "Fille Aller",
+            "direction": "vers_centrale",
+            "service_id": ctx["s1"],
+            "parent_trajet_id": parent["id"],
+            "temps_vers_service_minutes": 20,
+            "arrets": [
+                {"arret_navette_id": a_f1["id"], "ordre": 1, "temps_precedent_minutes": 0},
+                {"arret_navette_id": a_f2["id"], "ordre": 2, "temps_precedent_minutes": 10},
+            ],
+            "horaires": [],
+        },
+    )
+    assert r_child.status_code == 201, r_child.text
+    child = r_child.json()
+    assert child["parent_trajet_id"] == parent["id"]
+    assert child["parent_trajet_nom"] == "Parent Aller"
+    assert child["duree_totale_minutes"] == 30
+    assert child["horaires"] == []
+    c_eff = {h["heure_sur_site"][:5]: h for h in child["horaires_effectifs"]}
+    assert c_eff["07:00"]["inherited_from_parent"] is True
+    assert c_eff["07:00"]["heure_correspondance"][:5] == "06:15"
+    assert c_eff["07:00"]["heure_depart_effective"][:5] == "05:45"
+    assert [p["heure_passage"][:5] for p in c_eff["07:00"]["passages_arrets"]] == ["05:45", "05:55"]
+    # Sur 19:00, le parent a une surcharge à 18:00 -> la fille s'y ancre (18:00 - 30m = 17:30)
+    assert c_eff["19:00"]["heure_correspondance"][:5] == "18:00"
+    assert c_eff["19:00"]["heure_depart_effective"][:5] == "17:30"
+
+    # 3. Propagation dynamique : modifier temps_vers_service du parent (30 -> 20)
+    r_upd_parent = await api_client.put(
+        f"/api/v1/admin/trajets/{parent['id']}",
+        headers=admin_auth_headers,
+        json={
+            "temps_vers_service_minutes": 20,
+            "arrets": [
+                {"arret_navette_id": a_p2["id"], "ordre": 1, "temps_precedent_minutes": 0},
+                {"arret_navette_id": a_p1["id"], "ordre": 2, "temps_precedent_minutes": 10},
+            ],
+            "horaires": [
+                {"heure_sur_site": "07:00:00"},
+                {"heure_sur_site": "19:00:00"},
+            ],
+        },
+    )
+    assert r_upd_parent.status_code == 200, r_upd_parent.text
+    assert r_upd_parent.json()["duree_totale_minutes"] == 30
+    assert r_upd_parent.json()["arrets_ordonnes"] == [a_p2["id"], a_p1["id"]]
+
+    r_child_reload = await api_client.get(
+        f"/api/v1/admin/trajets/{child['id']}",
+        headers=admin_auth_headers,
+    )
+    assert r_child_reload.status_code == 200
+    c_eff2 = {h["heure_sur_site"][:5]: h for h in r_child_reload.json()["horaires_effectifs"]}
+    assert set(c_eff2.keys()) == {"07:00", "19:00"}
+    assert c_eff2["07:00"]["heure_correspondance"][:5] == "06:30"
+    assert c_eff2["07:00"]["heure_depart_effective"][:5] == "06:00"
+
+    # 4. Surcharge manuelle sur trajet fille
+    r_child_override = await api_client.put(
+        f"/api/v1/admin/trajets/{child['id']}",
+        headers=admin_auth_headers,
+        json={
+            "horaires": [
+                {"heure_sur_site": "07:00:00", "heure_depart_theorique": "05:50:00"},
+            ],
+        },
+    )
+    assert r_child_override.status_code == 200
+    co_eff = r_child_override.json()["horaires_effectifs"]
+    assert len(co_eff) == 1
+    assert co_eff[0]["inherited_from_parent"] is False
+    assert co_eff[0]["is_manual_override"] is True
+    assert co_eff[0]["heure_depart_calculee"][:5] == "06:00"
+    assert co_eff[0]["heure_depart_effective"][:5] == "05:50"
+
+    # 5. Sens "vers_domicile" (parent + fille)
+    r_ret_parent = await api_client.post(
+        "/api/v1/admin/trajets",
+        headers=admin_auth_headers,
+        json={
+            "nom": "Parent Retour",
+            "direction": "vers_domicile",
+            "service_id": ctx["s1"],
+            "temps_vers_service_minutes": 25,
+            "arrets": [
+                {"arret_navette_id": a_p1["id"], "ordre": 1, "temps_precedent_minutes": 0},
+                {"arret_navette_id": a_p2["id"], "ordre": 2, "temps_precedent_minutes": 15},
+            ],
+            "horaires": [{"heure_sur_site": "19:00:00"}],
+        },
+    )
+    assert r_ret_parent.status_code == 201
+    rp = r_ret_parent.json()
+    assert rp["horaires_effectifs"][0]["heure_depart_effective"][:5] == "19:00"
+    assert [p["heure_passage"][:5] for p in rp["horaires_effectifs"][0]["passages_arrets"]] == [
+        "19:25",
+        "19:40",
+    ]
+
+    r_ret_child = await api_client.post(
+        "/api/v1/admin/trajets",
+        headers=admin_auth_headers,
+        json={
+            "nom": "Fille Retour",
+            "direction": "vers_domicile",
+            "service_id": ctx["s1"],
+            "parent_trajet_id": rp["id"],
+            "temps_vers_service_minutes": 10,
+            "arrets": [
+                {"arret_navette_id": a_f1["id"], "ordre": 1, "temps_precedent_minutes": 0},
+                {"arret_navette_id": a_f2["id"], "ordre": 2, "temps_precedent_minutes": 20},
+            ],
+        },
+    )
+    assert r_ret_child.status_code == 201
+    rc = r_ret_child.json()["horaires_effectifs"][0]
+    assert rc["inherited_from_parent"] is True
+    assert rc["heure_correspondance"][:5] == "19:40"
+    assert [p["heure_passage"][:5] for p in rc["passages_arrets"]] == ["19:50", "20:10"]
+
+    # 6. Validations d'erreurs parent/fille & blocage suppression parent
+    # Auto-parent -> 422 TRAJET_PARENT_CYCLE
+    r_cycle = await api_client.put(
+        f"/api/v1/admin/trajets/{parent['id']}",
+        headers=admin_auth_headers,
+        json={"parent_trajet_id": parent["id"]},
+    )
+    assert r_cycle.status_code == 422
+    assert r_cycle.json()["code"] == "TRAJET_PARENT_CYCLE"
+
+    # Profondeur > 1 (fille de fille) -> 422 TRAJET_PARENT_DEPTH_EXCEEDED
+    r_depth = await api_client.post(
+        "/api/v1/admin/trajets",
+        headers=admin_auth_headers,
+        json={
+            "nom": "Petite-fille",
+            "direction": "vers_centrale",
+            "service_id": ctx["s1"],
+            "parent_trajet_id": child["id"],
+        },
+    )
+    assert r_depth.status_code == 422
+    assert r_depth.json()["code"] == "TRAJET_PARENT_DEPTH_EXCEEDED"
+
+    # Parent qui a déjà des enfants ne peut devenir fille -> 422 TRAJET_PARENT_HAS_CHILDREN
+    r_other_parent = await api_client.post(
+        "/api/v1/admin/trajets",
+        headers=admin_auth_headers,
+        json={"nom": "Autre Parent", "direction": "vers_centrale", "service_id": ctx["s1"]},
+    )
+    other_parent_id = r_other_parent.json()["id"]
+    r_has_children = await api_client.put(
+        f"/api/v1/admin/trajets/{parent['id']}",
+        headers=admin_auth_headers,
+        json={"parent_trajet_id": other_parent_id},
+    )
+    assert r_has_children.status_code == 422
+    assert r_has_children.json()["code"] == "TRAJET_PARENT_HAS_CHILDREN"
+
+    # Service différent -> 422 TRAJET_PARENT_SERVICE_MISMATCH
+    r_svc_mismatch = await api_client.post(
+        "/api/v1/admin/trajets",
+        headers=admin_auth_headers,
+        json={
+            "nom": "Fille Autre Service",
+            "direction": "vers_centrale",
+            "service_id": ctx["s2"],
+            "parent_trajet_id": parent["id"],
+        },
+    )
+    assert r_svc_mismatch.status_code == 422
+    assert r_svc_mismatch.json()["code"] == "TRAJET_PARENT_SERVICE_MISMATCH"
+
+    # Direction différente -> 422 TRAJET_PARENT_DIRECTION_MISMATCH
+    r_dir_mismatch = await api_client.post(
+        "/api/v1/admin/trajets",
+        headers=admin_auth_headers,
+        json={
+            "nom": "Fille Autre Direction",
+            "direction": "vers_domicile",
+            "service_id": ctx["s1"],
+            "parent_trajet_id": parent["id"],
+        },
+    )
+    assert r_dir_mismatch.status_code == 422
+    assert r_dir_mismatch.json()["code"] == "TRAJET_PARENT_DIRECTION_MISMATCH"
+
+    # Modification service/direction d'un parent avec enfants -> 422 TRAJET_PARENT_MODIFICATION_BLOCKED
+    r_block_dir = await api_client.put(
+        f"/api/v1/admin/trajets/{parent['id']}",
+        headers=admin_auth_headers,
+        json={"direction": "vers_domicile"},
+    )
+    assert r_block_dir.status_code == 422
+    assert r_block_dir.json()["code"] == "TRAJET_PARENT_MODIFICATION_BLOCKED"
+
+    # DELETE parent bloqué en 409 CONFLICT_IN_USE (trajets_filles)
+    r_del_parent_blocked = await api_client.delete(
+        f"/api/v1/admin/trajets/{parent['id']}",
+        headers=admin_auth_headers,
+    )
+    assert r_del_parent_blocked.status_code == 409
+    assert r_del_parent_blocked.json()["code"] == "CONFLICT_IN_USE"
+    assert any(
+        grp["type"] == "trajets_filles"
+        for grp in r_del_parent_blocked.json()["context"]["links"]
+    )
+
+    # DELETE fille puis DELETE parent -> 204
+    r_del_child = await api_client.delete(
+        f"/api/v1/admin/trajets/{child['id']}",
+        headers=admin_auth_headers,
+    )
+    assert r_del_child.status_code == 204
+    r_del_parent_ok = await api_client.delete(
+        f"/api/v1/admin/trajets/{parent['id']}",
+        headers=admin_auth_headers,
+    )
+    assert r_del_parent_ok.status_code == 204

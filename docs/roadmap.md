@@ -748,6 +748,7 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 - [x] Affectation agent→arrêt période (`AffectationAgentArret`, contrainte GiST `ex_aff_agent_arret_user_period`, rejet `POSTE_VACANT`, `/api/v1/admin/affectations/agent-arret`)
 - [x] Config emails transporteur/interne (`TransportConfig`, `/api/v1/admin/transport/config`, `PUT /api/v1/admin/transport/config/{service_id}`)
 - [x] Migration Alembic `0014_transport_referentiels`, garde-fous suppression (`admin_services.py`, `admin_agents.py`), nettoyage `_run_replace_import` (`json_export.py`), page admin `/admin/transport` à 4 onglets
+- [x] Raffinements navettes (migration `0017_trajet_hierarchy_horaires`) : correctif `page_size<=200` (`fetchAllPages` + `Promise.allSettled` + alerte `refError`) sur `/admin/transport` & `/admin/base-vie`, libellé « Vers service », hiérarchie trajet parent / trajet fille (1 niveau, verrouillage `409 CONFLICT_IN_USE`), `trajet_arrets` avec temps de route + `temps_vers_service_minutes`, `trajet_horaires` multiples avec calcul auto + surcharge manuelle + héritage parent, génération auto par correspondance exacte (A4)
 
 **Validation (2026-12-23)** :
 - Revue de code Bloc 6.1 (`Gemini Helium Low`) : 2 écarts de contrat API détectés et corrigés (`arret_navette_nom`, `TrajetArretDetail`, + 3 alignements mineurs)
@@ -912,4 +913,4 @@ Développement par blocs vérifiables et testés, avancement incrémental. Chaqu
 
 ---
 
-*Dernière mise à jour : 2026-12-23*
+*Dernière mise à jour : 2026-12-26*

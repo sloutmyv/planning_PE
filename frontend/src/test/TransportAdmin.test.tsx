@@ -10,8 +10,10 @@ import type {
   AffectationAgentArret,
   ArretNavette,
   Trajet,
+  TrajetHoraire,
   TransportConfig,
 } from "../lib/transportApi";
+import { computeTrajetPreview } from "../lib/trajetSchedule";
 
 function makeAdminUser(): AuthUser {
   return {
@@ -176,17 +178,105 @@ function makeInitialArrets(): ArretNavette[] {
   ];
 }
 
-describe("Admin Transport — Référentiels (Bloc 6.1)", () => {
+function buildTrajetFromBody(
+  id: number,
+  body: {
+    nom: string;
+    direction: "vers_centrale" | "vers_domicile";
+    heure_depart?: string | null;
+    arrets_ordonnes?: number[];
+    arrets?: Array<{ arret_navette_id: number; ordre?: number; temps_precedent_minutes: number }>;
+    horaires?: Array<{ heure_sur_site: string; heure_depart_theorique?: string | null }>;
+    parent_trajet_id?: number | null;
+    temps_vers_service_minutes?: number;
+    service_id: number;
+    actif: boolean;
+  },
+  arrets: ArretNavette[],
+  allTrajets: Trajet[],
+): Trajet {
+  const arretsList = body.arrets ?? (body.arrets_ordonnes ?? []).map((aid, idx) => ({
+    arret_navette_id: aid,
+    ordre: idx + 1,
+    temps_precedent_minutes: 0,
+  }));
+  const parent = body.parent_trajet_id
+    ? allTrajets.find((t) => t.id === body.parent_trajet_id) ?? null
+    : null;
+  const preview = computeTrajetPreview({
+    direction: body.direction,
+    arrets: arretsList.map((item, idx) => ({
+      arret_navette_id: item.arret_navette_id,
+      nom: arrets.find((a) => a.id === item.arret_navette_id)?.nom ?? `Arrêt #${item.arret_navette_id}`,
+      temps_precedent_minutes: idx === 0 ? 0 : item.temps_precedent_minutes,
+    })),
+    temps_vers_service_minutes: body.temps_vers_service_minutes ?? 0,
+    horaires: (body.horaires ?? []).map((h) => ({
+      heure_sur_site: h.heure_sur_site,
+      heure_depart_theorique: h.heure_depart_theorique ?? null,
+    })),
+    parent: parent
+      ? {
+          direction: parent.direction,
+          arrets: parent.arrets_details.map((d, idx) => ({
+            arret_navette_id: d.id,
+            nom: d.nom,
+            temps_precedent_minutes: idx === 0 ? 0 : d.temps_precedent_minutes,
+          })),
+          temps_vers_service_minutes: parent.temps_vers_service_minutes,
+          horaires: parent.horaires.map((h) => ({
+            heure_sur_site: h.heure_sur_site,
+            heure_depart_theorique: h.heure_depart_theorique,
+          })),
+          horaires_effectifs: parent.horaires_effectifs,
+        }
+      : null,
+  });
+  const ownHoraires: TrajetHoraire[] = preview.isInheritingParent ? [] : preview.horairesEffectifs;
+  return {
+    id,
+    nom: body.nom,
+    direction: body.direction,
+    heure_depart: body.heure_depart ?? null,
+    arrets_ordonnes: arretsList.map((a) => a.arret_navette_id),
+    arrets_details: arretsList.map((item, idx) => {
+      const a = arrets.find((x) => x.id === item.arret_navette_id)!;
+      return {
+        id: a.id,
+        nom: a.nom,
+        actif: a.actif,
+        ordre: idx + 1,
+        temps_precedent_minutes: idx === 0 ? 0 : item.temps_precedent_minutes,
+      };
+    }),
+    service_id: body.service_id,
+    service_nom: SERVICES.find((s) => s.id === body.service_id)?.nom ?? null,
+    parent_trajet_id: body.parent_trajet_id ?? null,
+    parent_trajet_nom: parent?.nom ?? null,
+    enfants: [],
+    temps_vers_service_minutes: body.temps_vers_service_minutes ?? 0,
+    duree_totale_minutes: preview.dureeTotaleMinutes,
+    horaires: ownHoraires,
+    horaires_effectifs: preview.horairesEffectifs,
+    actif: body.actif,
+    created_at: "2026-01-02T00:00:00Z",
+    updated_at: "2026-01-02T00:00:00Z",
+  };
+}
+
+describe("Admin Transport — Référentiels, page_size & Trajets hiérarchiques", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it("affiche le lien Transport actif dans la sidebar et les 4 onglets", async () => {
+  it("affiche le lien Transport actif dans la sidebar, utilise page_size<=200 et charge les services même si agents échoue", async () => {
     const arrets = makeInitialArrets();
+    const requestedUrls: string[] = [];
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
       const method = init?.method ?? "GET";
+      requestedUrls.push(url);
 
       if (url.endsWith("/api/v1/auth/refresh")) {
         return jsonResponse(makeTokenResponse(), 200);
@@ -195,28 +285,48 @@ describe("Admin Transport — Référentiels (Bloc 6.1)", () => {
         return jsonResponse(paginated(SERVICES, 200), 200);
       }
       if (url.startsWith("/api/v1/admin/agents") && method === "GET") {
-        return jsonResponse(paginated(AGENTS, 500), 200);
+        return jsonResponse({ detail: "Erreur temporaire agents" }, 500);
       }
       if (url.startsWith("/api/v1/admin/arrets-navette") && method === "GET") {
-        return jsonResponse(paginated(arrets, 20), 200);
+        return jsonResponse(paginated(arrets, 200), 200);
+      }
+      if (url.startsWith("/api/v1/admin/trajets") && method === "GET") {
+        return jsonResponse(paginated([], 200), 200);
       }
 
       return jsonResponse({ detail: `Unexpected: ${method} ${url}` }, 500);
     });
 
+    const user = userEvent.setup();
     renderWithRouter("/admin/transport");
 
     expect(await screen.findByRole("heading", { name: "Transport" })).toBeInTheDocument();
 
+    // Vérifier qu'aucun appel ne demande page_size=500
+    expect(requestedUrls.some((u) => u.includes("page_size=500"))).toBe(false);
+    expect(requestedUrls.some((u) => u.includes("/admin/services?page=1&page_size=200"))).toBe(true);
+    expect(requestedUrls.some((u) => u.includes("/admin/agents?page=1&page_size=200"))).toBe(true);
+
+    // Alerte visible pour l'échec agents (plus de catch silencieux)
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Agents/i);
+
+    // La liste des services dans « Nouvel arrêt navette » reste peuplée !
+    await user.click(screen.getByRole("button", { name: "Nouvel arrêt" }));
+    const dialog = screen.getByRole("dialog", { name: "Nouvel arrêt navette" });
+    const serviceSelect = within(dialog).getByLabelText(/Service/);
+    expect(
+      within(serviceSelect).getByRole("option", { name: "Centrale Nouméa (NOU)" }),
+    ).toBeInTheDocument();
+    expect(
+      within(serviceSelect).getByRole("option", { name: "Centrale Prony (PRO)" }),
+    ).toBeInTheDocument();
+
     const sidebar = screen.getByRole("complementary", { name: "Navigation administration" });
     const transportLink = within(sidebar).getByRole("link", { name: "Transport" });
     expect(transportLink).toHaveAttribute("aria-current", "page");
-
     expect(screen.getByRole("tab", { name: "Arrêts navette" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Trajets" })).toBeInTheDocument();
-    expect(
-      screen.getByRole("tab", { name: "Affectations Agents → Arrêts" }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Affectations Agents → Arrêts" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Emails & Config" })).toBeInTheDocument();
   });
 
@@ -236,10 +346,13 @@ describe("Admin Transport — Référentiels (Bloc 6.1)", () => {
         return jsonResponse(paginated(SERVICES, 200), 200);
       }
       if (url.startsWith("/api/v1/admin/agents") && method === "GET") {
-        return jsonResponse(paginated(AGENTS, 500), 200);
+        return jsonResponse(paginated(AGENTS, 200), 200);
       }
       if (url.startsWith("/api/v1/admin/arrets-navette") && method === "GET") {
         return jsonResponse(paginated(arrets, 20), 200);
+      }
+      if (url.startsWith("/api/v1/admin/trajets") && method === "GET") {
+        return jsonResponse(paginated([], 200), 200);
       }
       if (url.endsWith("/api/v1/admin/arrets-navette") && method === "POST") {
         const body = JSON.parse(String(init?.body)) as {
@@ -291,7 +404,6 @@ describe("Admin Transport — Référentiels (Bloc 6.1)", () => {
 
     expect(await screen.findByText("Gare Moselle")).toBeInTheDocument();
 
-    // Création
     await user.click(screen.getByRole("button", { name: "Nouvel arrêt" }));
     const createDialog = screen.getByRole("dialog", { name: "Nouvel arrêt navette" });
     await user.selectOptions(within(createDialog).getByLabelText(/Service/), "1");
@@ -307,7 +419,6 @@ describe("Admin Transport — Référentiels (Bloc 6.1)", () => {
       actif: true,
     });
 
-    // Modification
     const row = screen.getByText("Anse Vata").closest("tr");
     expect(row).not.toBeNull();
     await user.click(within(row!).getByRole("button", { name: "Modifier" }));
@@ -327,10 +438,10 @@ describe("Admin Transport — Référentiels (Bloc 6.1)", () => {
     });
   });
 
-  it("crée un trajet avec ajout et réordonnancement ↑/↓ d'arrêts filtrés par service", async () => {
+  it("affiche « Vers service », crée un trajet parent puis un trajet fille hérité, et bloque la suppression du parent (409)", async () => {
     const arrets = makeInitialArrets();
     const trajets: Trajet[] = [];
-    let postedTrajetPayload: unknown = null;
+    const postedPayloads: unknown[] = [];
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -343,41 +454,51 @@ describe("Admin Transport — Référentiels (Bloc 6.1)", () => {
         return jsonResponse(paginated(SERVICES, 200), 200);
       }
       if (url.startsWith("/api/v1/admin/agents") && method === "GET") {
-        return jsonResponse(paginated(AGENTS, 500), 200);
+        return jsonResponse(paginated(AGENTS, 200), 200);
       }
       if (url.startsWith("/api/v1/admin/arrets-navette") && method === "GET") {
-        return jsonResponse(paginated(arrets, 500), 200);
+        return jsonResponse(paginated(arrets, 200), 200);
       }
       if (url.startsWith("/api/v1/admin/trajets") && method === "GET") {
         return jsonResponse(paginated(trajets, 20), 200);
       }
       if (url.endsWith("/api/v1/admin/trajets") && method === "POST") {
-        const body = JSON.parse(String(init?.body)) as {
-          nom: string;
-          direction: "vers_centrale" | "vers_domicile";
-          heure_depart: string | null;
-          arrets_ordonnes: number[];
-          service_id: number;
-          actif: boolean;
-        };
-        postedTrajetPayload = body;
-        const created: Trajet = {
-          id: 50,
-          ...body,
-          service_nom: "Centrale Nouméa",
-          arrets_details: body.arrets_ordonnes.map((id) => {
-            const a = arrets.find((item) => item.id === id)!;
-            return {
-              id: a.id,
-              nom: a.nom,
-              actif: a.actif,
-            };
-          }),
-          created_at: "2026-01-02T00:00:00Z",
-          updated_at: "2026-01-02T00:00:00Z",
-        };
+        const body = JSON.parse(String(init?.body)) as Parameters<typeof buildTrajetFromBody>[1];
+        postedPayloads.push(body);
+        const created = buildTrajetFromBody(50 + trajets.length, body, arrets, trajets);
+        if (created.parent_trajet_id !== null) {
+          const parent = trajets.find((t) => t.id === created.parent_trajet_id);
+          if (parent) {
+            parent.enfants = [
+              ...parent.enfants,
+              { id: created.id, nom: created.nom, actif: created.actif },
+            ];
+          }
+        }
         trajets.push(created);
         return jsonResponse(created, 201);
+      }
+      if (url.endsWith("/api/v1/admin/trajets/50") && method === "DELETE") {
+        return jsonResponse(
+          {
+            detail: "Impossible de supprimer ce trajet car il possède des trajets fille rattachés",
+            code: "CONFLICT_IN_USE",
+            context: {
+              entity: "trajet",
+              entity_id: 50,
+              can_close: false,
+              links: [
+                {
+                  type: "trajets_filles",
+                  label: "Trajets fille",
+                  count: 1,
+                  items: [{ id: 51, label: "Navette Fille Nord" }],
+                },
+              ],
+            },
+          },
+          409,
+        );
       }
 
       return jsonResponse({ detail: `Unexpected: ${method} ${url}` }, 500);
@@ -390,43 +511,102 @@ describe("Admin Transport — Référentiels (Bloc 6.1)", () => {
     await user.click(screen.getByRole("tab", { name: "Trajets" }));
     expect(await screen.findByText("Aucun trajet trouvé.")).toBeInTheDocument();
 
+    // Vérifier libellé "Vers service" dans le filtre (et absence de "Vers centrale")
+    const dirFilter = screen.getByLabelText("Filtrer les trajets par direction");
+    expect(within(dirFilter).getByRole("option", { name: "Vers service" })).toBeInTheDocument();
+    expect(screen.queryByText(/Vers centrale/i)).not.toBeInTheDocument();
+
+    // 1. Création trajet parent avec 2 arrêts, temps de route, temps vers service et 2 horaires (dont 1 manuel)
     await user.click(screen.getByRole("button", { name: "Nouveau trajet" }));
     const dialog = screen.getByRole("dialog", { name: "Nouveau trajet" });
 
-    await user.selectOptions(within(dialog).getByLabelText(/Service/), "1");
-    await user.type(within(dialog).getByLabelText(/Nom/), "Navette Matin");
-    await user.type(within(dialog).getByLabelText(/Heure départ/), "06:15");
+    expect(within(dialog).getByRole("option", { name: "Vers service" })).toBeInTheDocument();
+    expect(within(dialog).queryByText(/Vers centrale/i)).not.toBeInTheDocument();
 
-    // Quai Prony (service 2) ne doit pas être proposé dans le sélecteur pour le service 1
+    await user.selectOptions(within(dialog).getByLabelText(/^Service\s*\*/), "1");
+    await user.type(within(dialog).getByLabelText(/^Nom\s*\*/), "Navette Matin");
+
     const addSelect = within(dialog).getByLabelText("Sélectionner un arrêt à ajouter");
     expect(within(addSelect).queryByRole("option", { name: "Quai Prony" })).not.toBeInTheDocument();
 
-    // Ajout des 2 arrêts du service 1
     await user.selectOptions(addSelect, "1");
     await user.click(within(dialog).getByRole("button", { name: /Ajouter l'arrêt/i }));
     await user.selectOptions(addSelect, "2");
     await user.click(within(dialog).getByRole("button", { name: /Ajouter l'arrêt/i }));
 
-    // Réordonnancement : monter Place des Cocotiers en premier
+    // Réordonner : Place des Cocotiers en premier, Gare Moselle en 2e
     await user.click(within(dialog).getByRole("button", { name: "Monter Place des Cocotiers" }));
+    const deltaInput = within(dialog).getByLabelText("Temps depuis arrêt préc. (min)");
+    await user.clear(deltaInput);
+    await user.type(deltaInput, "15");
 
-    // Descendre Place des Cocotiers puis le remonter pour vérifier les deux boutons ↑/↓
-    await user.click(
-      within(dialog).getByRole("button", { name: "Descendre Place des Cocotiers" }),
-    );
-    await user.click(within(dialog).getByRole("button", { name: "Monter Place des Cocotiers" }));
+    const linkInput = within(dialog).getByLabelText(/Temps dernier arrêt → Service/i);
+    await user.clear(linkInput);
+    await user.type(linkInput, "30");
+
+    // Ajouter 07:00 (auto -> 06:15) et 19:00 (manuel -> 18:00)
+    await user.type(within(dialog).getByLabelText("Heure sur site"), "07:00");
+    await user.click(within(dialog).getByRole("button", { name: /Ajouter l'horaire/i }));
+
+    await user.type(within(dialog).getByLabelText("Heure sur site"), "19:00");
+    await user.type(within(dialog).getByLabelText("Départ théorique (opt.)"), "18:00");
+    await user.click(within(dialog).getByRole("button", { name: /Ajouter l'horaire/i }));
+
+    // Aperçu temps réel visible
+    expect(within(dialog).getByText(/Durée totale du tronçon : 45 min/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Dép\. 06:15/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Dép\. 18:00/)).toBeInTheDocument();
 
     await user.click(within(dialog).getByRole("button", { name: "Créer" }));
-
     expect(await screen.findByText("Navette Matin")).toBeInTheDocument();
-    expect(postedTrajetPayload).toEqual({
+    expect(postedPayloads[0]).toEqual({
       service_id: 1,
       nom: "Navette Matin",
       direction: "vers_centrale",
-      heure_depart: "06:15",
+      parent_trajet_id: null,
+      temps_vers_service_minutes: 30,
       actif: true,
+      arrets: [
+        { arret_navette_id: 2, ordre: 1, temps_precedent_minutes: 0 },
+        { arret_navette_id: 1, ordre: 2, temps_precedent_minutes: 15 },
+      ],
       arrets_ordonnes: [2, 1],
+      horaires: [
+        { heure_sur_site: "07:00", heure_depart_theorique: null },
+        { heure_sur_site: "19:00", heure_depart_theorique: "18:00" },
+      ],
+      heure_depart: null,
     });
+
+    // 2. Création trajet fille héritant du parent
+    await user.click(screen.getByRole("button", { name: "Nouveau trajet" }));
+    const childDialog = screen.getByRole("dialog", { name: "Nouveau trajet" });
+    await user.selectOptions(within(childDialog).getByLabelText(/^Service\s*\*/), "1");
+    await user.type(within(childDialog).getByLabelText(/^Nom\s*\*/), "Navette Fille Nord");
+    await user.selectOptions(within(childDialog).getByLabelText(/Trajet parent/), "50");
+
+    // Message d'héritage et aperçu calculé
+    expect(within(childDialog).getByText(/héritées automatiquement/i)).toBeInTheDocument();
+    expect(within(childDialog).getAllByText("Hérité").length).toBeGreaterThanOrEqual(1);
+    const relaisInput = within(childDialog).getByLabelText(/Temps dernier arrêt → Relais parent/i);
+    await user.clear(relaisInput);
+    await user.type(relaisInput, "20");
+    expect(within(childDialog).getByText(/Dép\. 05:55/)).toBeInTheDocument();
+
+    await user.click(within(childDialog).getByRole("button", { name: "Créer" }));
+    expect(await screen.findByText("Navette Fille Nord")).toBeInTheDocument();
+    expect(screen.getByText(/Fille de Navette Matin/i)).toBeInTheDocument();
+    expect(screen.getByText(/Parent · 1 fille/i)).toBeInTheDocument();
+
+    // 3. Suppression du parent bloquée par 409 CONFLICT_IN_USE
+    const parentRow = screen.getByText("Navette Matin").closest("tr");
+    expect(parentRow).not.toBeNull();
+    await user.click(within(parentRow!).getByRole("button", { name: "Supprimer" }));
+    const confirmDialog = screen.getByRole("dialog", { name: "Supprimer le trajet" });
+    await user.click(within(confirmDialog).getByRole("button", { name: "Supprimer" }));
+
+    expect(await within(confirmDialog).findByText(/Trajets fille \(1\)/i)).toBeInTheDocument();
+    expect(within(confirmDialog).getByText("Navette Fille Nord")).toBeInTheDocument();
   });
 
   it("crée une affectation agent → arrêt et affiche un conflit 409 CONFLICT_OVERLAP", async () => {
@@ -445,10 +625,13 @@ describe("Admin Transport — Référentiels (Bloc 6.1)", () => {
         return jsonResponse(paginated(SERVICES, 200), 200);
       }
       if (url.startsWith("/api/v1/admin/agents") && method === "GET") {
-        return jsonResponse(paginated(AGENTS, 500), 200);
+        return jsonResponse(paginated(AGENTS, 200), 200);
       }
       if (url.startsWith("/api/v1/admin/arrets-navette") && method === "GET") {
-        return jsonResponse(paginated(arrets, 500), 200);
+        return jsonResponse(paginated(arrets, 200), 200);
+      }
+      if (url.startsWith("/api/v1/admin/trajets") && method === "GET") {
+        return jsonResponse(paginated([], 200), 200);
       }
       if (url.startsWith("/api/v1/admin/affectations/agent-arret") && method === "GET") {
         return jsonResponse(paginated(affectations, 20), 200);
@@ -503,7 +686,6 @@ describe("Admin Transport — Référentiels (Bloc 6.1)", () => {
     await user.click(screen.getByRole("button", { name: "Nouvelle affectation" }));
     const dialog = screen.getByRole("dialog", { name: "Nouvelle affectation agent → arrêt" });
 
-    // POSTE_VACANT ne doit pas être proposé
     const agentSelect = within(dialog).getByLabelText(/Agent/);
     expect(within(agentSelect).queryByText(/POSTE_VACANT/)).not.toBeInTheDocument();
 
@@ -511,7 +693,6 @@ describe("Admin Transport — Référentiels (Bloc 6.1)", () => {
     await user.selectOptions(within(dialog).getByLabelText(/Arrêt navette/), "1");
     await user.selectOptions(agentSelect, "10");
 
-    // 1re tentative -> 409 CONFLICT_OVERLAP
     await user.click(within(dialog).getByRole("button", { name: "Créer" }));
     expect(
       await within(dialog).findByText(
@@ -519,7 +700,6 @@ describe("Admin Transport — Référentiels (Bloc 6.1)", () => {
       ),
     ).toBeInTheDocument();
 
-    // 2e tentative -> succès
     await user.click(within(dialog).getByRole("button", { name: "Créer" }));
     await waitFor(() => {
       expect(screen.getByText("Jean Dupont")).toBeInTheDocument();
@@ -553,10 +733,13 @@ describe("Admin Transport — Référentiels (Bloc 6.1)", () => {
         return jsonResponse(paginated(SERVICES, 200), 200);
       }
       if (url.startsWith("/api/v1/admin/agents") && method === "GET") {
-        return jsonResponse(paginated(AGENTS, 500), 200);
+        return jsonResponse(paginated(AGENTS, 200), 200);
       }
       if (url.startsWith("/api/v1/admin/arrets-navette") && method === "GET") {
-        return jsonResponse(paginated(makeInitialArrets(), 20), 200);
+        return jsonResponse(paginated(makeInitialArrets(), 200), 200);
+      }
+      if (url.startsWith("/api/v1/admin/trajets") && method === "GET") {
+        return jsonResponse(paginated([], 200), 200);
       }
       if (url.endsWith("/api/v1/admin/transport/config") && method === "GET") {
         return jsonResponse(configs, 200);

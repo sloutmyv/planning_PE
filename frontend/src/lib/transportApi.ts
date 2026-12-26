@@ -45,6 +45,44 @@ export interface TrajetArretDetail {
   id: number;
   nom: string;
   actif: boolean;
+  ordre: number;
+  temps_precedent_minutes: number;
+}
+
+export interface TrajetArretInput {
+  arret_navette_id: number;
+  ordre?: number;
+  temps_precedent_minutes: number;
+}
+
+export interface TrajetHoraireInput {
+  heure_sur_site: string;
+  heure_depart_theorique?: string | null;
+}
+
+export interface TrajetArretPassage {
+  arret_navette_id: number;
+  arret_nom: string;
+  ordre: number;
+  heure_passage: string;
+}
+
+export interface TrajetHoraire {
+  id: number | null;
+  heure_sur_site: string;
+  heure_depart_theorique: string | null;
+  heure_depart_calculee: string;
+  heure_depart_effective: string;
+  is_manual_override: boolean;
+  inherited_from_parent: boolean;
+  heure_correspondance: string | null;
+  passages_arrets: TrajetArretPassage[];
+}
+
+export interface TrajetEnfantSummary {
+  id: number;
+  nom: string;
+  actif: boolean;
 }
 
 export interface Trajet {
@@ -56,6 +94,13 @@ export interface Trajet {
   arrets_details: TrajetArretDetail[];
   service_id: number;
   service_nom: string | null;
+  parent_trajet_id: number | null;
+  parent_trajet_nom: string | null;
+  enfants: TrajetEnfantSummary[];
+  temps_vers_service_minutes: number;
+  duree_totale_minutes: number;
+  horaires: TrajetHoraire[];
+  horaires_effectifs: TrajetHoraire[];
   actif: boolean;
   created_at: string;
   updated_at: string;
@@ -65,7 +110,11 @@ export interface TrajetCreate {
   nom: string;
   direction: DirectionTrajet;
   heure_depart?: string | null;
-  arrets_ordonnes: number[];
+  arrets_ordonnes?: number[];
+  arrets?: TrajetArretInput[];
+  horaires?: TrajetHoraireInput[];
+  parent_trajet_id?: number | null;
+  temps_vers_service_minutes?: number;
   service_id: number;
   actif?: boolean;
 }
@@ -75,6 +124,10 @@ export interface TrajetUpdate {
   direction?: DirectionTrajet;
   heure_depart?: string | null;
   arrets_ordonnes?: number[];
+  arrets?: TrajetArretInput[];
+  horaires?: TrajetHoraireInput[];
+  parent_trajet_id?: number | null;
+  temps_vers_service_minutes?: number;
   service_id?: number;
   actif?: boolean;
 }

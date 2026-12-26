@@ -886,3 +886,67 @@ async def test_import_json_replace_roundtrip_and_sequence_reset(
     db_session.add(new_user)
     await db_session.commit()
     assert new_user.id > env["vacant"].id
+
+
+@pytest.mark.asyncio
+async def test_json_import_replace_purges_trajet_hierarchy(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Vérifie que l'import replace purge des trajets parent/fille, trajet_arrets et trajet_horaires sans erreur FK."""
+    from app.models.arret_navette import ArretNavette
+    from app.models.trajet import DirectionTrajet, Trajet, TrajetArret, TrajetHoraire
+
+    env = await _seed_full_json_env(db_session, admin_password="ReplaceSecret42!")
+    headers = _auth_headers(env["admin"])
+
+    export_resp = await api_client.get("/api/v1/export/json", headers=headers)
+    assert export_resp.status_code == 200
+    exported_payload = export_resp.json()
+
+    arret = ArretNavette(nom="Arrêt Purge", service_id=env["s1"].id, actif=True)
+    db_session.add(arret)
+    await db_session.flush()
+
+    parent = Trajet(
+        nom="Parent Purge",
+        direction=DirectionTrajet.vers_centrale,
+        arrets_ordonnes=[arret.id],
+        temps_vers_service_minutes=15,
+        service_id=env["s1"].id,
+        actif=True,
+    )
+    db_session.add(parent)
+    await db_session.flush()
+
+    child = Trajet(
+        nom="Fille Purge",
+        direction=DirectionTrajet.vers_centrale,
+        parent_trajet_id=parent.id,
+        arrets_ordonnes=[arret.id],
+        temps_vers_service_minutes=10,
+        service_id=env["s1"].id,
+        actif=True,
+    )
+    db_session.add(child)
+    await db_session.flush()
+
+    db_session.add_all(
+        [
+            TrajetArret(trajet_id=parent.id, arret_navette_id=arret.id, ordre=1, temps_precedent_minutes=0),
+            TrajetHoraire(trajet_id=parent.id, heure_sur_site=time(7, 0)),
+            TrajetArret(trajet_id=child.id, arret_navette_id=arret.id, ordre=1, temps_precedent_minutes=0),
+            TrajetHoraire(trajet_id=child.id, heure_sur_site=time(7, 0), heure_depart_theorique=time(6, 30)),
+        ]
+    )
+    await db_session.commit()
+
+    r_replace = await api_client.post(
+        "/api/v1/export/json/import",
+        params={"mode": "replace", "dry_run": "false"},
+        json=exported_payload,
+        headers=headers,
+    )
+    assert r_replace.status_code == 200, r_replace.text
+    assert (await db_session.execute(select(func.count(Trajet.id)))).scalar_one() == 0
+    assert (await db_session.execute(select(func.count(TrajetArret.id)))).scalar_one() == 0
+    assert (await db_session.execute(select(func.count(TrajetHoraire.id)))).scalar_one() == 0

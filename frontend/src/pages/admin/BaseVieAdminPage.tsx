@@ -6,6 +6,7 @@ import Modal from "../../components/admin/Modal";
 import Pagination from "../../components/admin/Pagination";
 import {
   extractDeletionBlockContext,
+  fetchAllPages,
   listAgents,
   listServices,
   type Agent,
@@ -109,6 +110,7 @@ export default function BaseVieAdminPage() {
   const [services, setServices] = useState<Service[]>([]);
   const [allChambres, setAllChambres] = useState<Chambre[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
+  const [refError, setRefError] = useState<string | null>(null);
 
   const serviceNameById = useMemo(() => {
     const map = new Map<number, string>();
@@ -131,32 +133,59 @@ export default function BaseVieAdminPage() {
     [agents],
   );
 
-  const loadReferenceServicesAndAgents = useCallback(async () => {
-    try {
-      const [svcRes, agRes] = await Promise.all([
-        listServices({ page: 1, page_size: 200 }),
-        listAgents({ page: 1, page_size: 500, include_departed: false }),
-      ]);
-      setServices(svcRes.items);
-      setAgents(agRes.items);
-    } catch {
-      // Erreurs affichées au niveau de chaque onglet si nécessaire
+  const loadReferenceData = useCallback(async () => {
+    const [svcRes, agRes, chRes] = await Promise.allSettled([
+      fetchAllPages((page, pageSize) => listServices({ page, page_size: pageSize }), 200),
+      fetchAllPages(
+        (page, pageSize) =>
+          listAgents({ page, page_size: pageSize, include_departed: false }),
+        200,
+      ),
+      fetchAllPages((page, pageSize) => listChambres({ page, page_size: pageSize }), 200),
+    ]);
+
+    const errors: string[] = [];
+    if (svcRes.status === "fulfilled") {
+      setServices(svcRes.value);
+    } else {
+      errors.push(
+        `Services : ${getErrorMessage(svcRes.reason, "chargement impossible")}`,
+      );
     }
+    if (agRes.status === "fulfilled") {
+      setAgents(agRes.value);
+    } else {
+      errors.push(
+        `Agents : ${getErrorMessage(agRes.reason, "chargement impossible")}`,
+      );
+    }
+    if (chRes.status === "fulfilled") {
+      setAllChambres(chRes.value);
+    } else {
+      errors.push(
+        `Chambres : ${getErrorMessage(chRes.reason, "chargement impossible")}`,
+      );
+    }
+    setRefError(errors.length > 0 ? errors.join(" • ") : null);
   }, []);
 
   const loadAllChambres = useCallback(async () => {
     try {
-      const res = await listChambres({ page: 1, page_size: 500 });
-      setAllChambres(res.items);
-    } catch {
-      // Silencieux : utilisé pour les sélecteurs de l'onglet Affectations
+      const items = await fetchAllPages(
+        (page, pageSize) => listChambres({ page, page_size: pageSize }),
+        200,
+      );
+      setAllChambres(items);
+    } catch (err) {
+      setRefError(
+        `Chambres : ${getErrorMessage(err, "chargement impossible")}`,
+      );
     }
   }, []);
 
   useEffect(() => {
-    void loadReferenceServicesAndAgents();
-    void loadAllChambres();
-  }, [loadReferenceServicesAndAgents, loadAllChambres]);
+    void loadReferenceData();
+  }, [loadReferenceData]);
 
   // -------------------------------------------------------------------------
   // Onglet 1 : Chambres
@@ -583,6 +612,16 @@ export default function BaseVieAdminPage() {
           </button>
         )}
       </div>
+
+      {refError && (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800"
+        >
+          <AlertCircle className="h-4 w-4 mt-0.5 shrink-0 text-amber-600" aria-hidden="true" />
+          <span>Certains référentiels n&apos;ont pas pu être chargés — {refError}</span>
+        </div>
+      )}
 
       {/* Onglets */}
       <div className="border-b border-slate-200">

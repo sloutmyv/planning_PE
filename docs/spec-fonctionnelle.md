@@ -470,10 +470,20 @@ Les 5 seuils globaux visuels évalués par le moteur de déviations (`GET /api/v
 | Champ | Type | Description |
 |-------|------|-------------|
 | id | int | Identifiant |
-| nom | string | Nom |
-| direction | enum | `vers_domicile` / `vers_centrale` |
-| arrets_ordonnes | JSON | Arrêts ordonnés |
+| nom | string | Nom (unique par service) |
+| direction | enum | `vers_centrale` (libellé UI **« Vers service »**) / `vers_domicile` (libellé UI **« Vers domicile »**) |
+| parent_trajet_id | FK (`trajets.id`, nullable, `RESTRICT`) | Trajet parent optionnel (hiérarchie limitée à **1 niveau** : parent → fille, même service et même direction) |
+| temps_vers_service_minutes | int >= 0 | Temps de route entre le dernier arrêt et le service (en aller parent), entre le service et le 1er arrêt (en retour parent), ou entre les arrêts extrêmes et le point de relais parent (pour un trajet fille) |
+| arrets | table `trajet_arrets` | Arrêts ordonnés (`ordre` 1..n, `temps_precedent_minutes >= 0`, le 1er arrêt est normalisé à `0 min`) ; `arrets_ordonnes` (JSON) conservé synchronisé pour rétrocompatibilité |
+| horaires | table `trajet_horaires` | Heures sur site multiples (`heure_sur_site`, unique par trajet) avec surcharge optionnelle `heure_depart_theorique` (`NULL` = calcul automatique) ; `heure_depart` conservé pour rétrocompatibilité |
 | service_id | FK | Service |
+| actif | bool | Statut actif |
+
+**Règles de calcul horaire & correspondance** :
+- **Trajet parent** : en mode « Vers service », l'heure de départ théorique est calculée en soustrayant la durée totale du tronçon (inter-arrêts + `temps_vers_service_minutes`) à chaque `heure_sur_site` ; en mode « Vers domicile », le départ s'effectue à `heure_sur_site` et les temps sont additionnés. Les passages à minuit sont gérés modulo 24h.
+- **Trajet fille** : s'ancre sur le point de correspondance du parent (départ du 1er arrêt parent en aller ; arrivée au dernier arrêt parent en retour). S'il ne définit aucun horaire propre, il hérite dynamiquement de tous les `heure_sur_site` du parent (`inherited_from_parent = true`).
+- **Suppression verrouillée** : un trajet parent ayant des trajets fille rattachés ne peut pas être supprimé (`409 CONFLICT_IN_USE`, lien `trajets_filles`).
+- **Génération automatique des transports** : **correspondance exacte uniquement** entre `heure_sur_site` du trajet et l'heure de début (aller) / fin (retour) du créneau de l'agent. Si un trajet définit des `horaires_effectifs`, seuls les créneaux correspondant à la minute exacte s'y rattachent avec l'`heure_estimee` calculée à l'arrêt de l'agent. Les trajets legacy sans `horaires` conservent leur comportement de repli.
 
 ### 7.7 Notifications transport
 

@@ -3,7 +3,7 @@ from datetime import date
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Response, status
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,7 +13,7 @@ from app.core.exceptions import AppError
 from app.models.affectation_agent_arret import AffectationAgentArret
 from app.models.arret_navette import ArretNavette
 from app.models.service import Service
-from app.models.trajet import DirectionTrajet, Trajet
+from app.models.trajet import DirectionTrajet, Trajet, TrajetArret, TrajetHoraire
 from app.models.transport import Transport
 from app.models.transport_config import TransportConfig
 from app.models.user import User
@@ -26,13 +26,25 @@ from app.schemas.transport import (
     ArretNavetteOut,
     ArretNavetteUpdate,
     TrajetArretDetailOut,
+    TrajetArretInput,
+    TrajetArretPassageOut,
     TrajetCreate,
+    TrajetEnfantSummaryOut,
+    TrajetHoraireInput,
+    TrajetHoraireOut,
     TrajetOut,
     TrajetUpdate,
     TransportConfigOut,
     TransportConfigUpsert,
 )
 from app.services.deletion_guard import build_link_group, raise_conflict_in_use
+from app.services.trajet_schedule import (
+    ComputedHoraire,
+    TrajetScheduleInput,
+    build_horaire_specs,
+    build_stop_specs,
+    compute_trajet_schedule,
+)
 
 router = APIRouter(
     tags=["admin-transport"],
@@ -90,30 +102,318 @@ def _arret_to_out(
     )
 
 
-def _trajet_to_out(
-    trajet: Trajet,
-    service_nom: str,
-    arrets_by_id: dict[int, ArretNavette],
-) -> TrajetOut:
-    arrets_ordonnes = list(trajet.arrets_ordonnes or [])
-    arrets_details = [
-        TrajetArretDetailOut(id=arret.id, nom=arret.nom, actif=arret.actif)
-        for aid in arrets_ordonnes
-        if (arret := arrets_by_id.get(aid)) is not None
-    ]
-    return TrajetOut(
-        id=trajet.id,
-        nom=trajet.nom,
-        direction=trajet.direction,
-        arrets_ordonnes=arrets_ordonnes,
-        arrets_details=arrets_details,
-        heure_depart=trajet.heure_depart,
-        service_id=trajet.service_id,
-        service_nom=service_nom,
-        actif=trajet.actif,
-        created_at=trajet.created_at,
-        updated_at=trajet.updated_at,
+def _computed_horaire_to_out(item: ComputedHoraire) -> TrajetHoraireOut:
+    return TrajetHoraireOut(
+        id=item.id,
+        heure_sur_site=item.heure_sur_site,
+        heure_depart_theorique=item.heure_depart_theorique,
+        heure_depart_calculee=item.heure_depart_calculee,
+        heure_depart_effective=item.heure_depart_effective,
+        is_manual_override=item.is_manual_override,
+        inherited_from_parent=item.inherited_from_parent,
+        heure_correspondance=item.heure_correspondance,
+        passages_arrets=[
+            TrajetArretPassageOut(
+                arret_navette_id=p.arret_navette_id,
+                arret_nom=p.arret_nom,
+                ordre=p.ordre,
+                heure_passage=p.heure_passage,
+            )
+            for p in item.passages_arrets
+        ],
     )
+
+
+async def _hydrate_trajets_out(
+    db: AsyncSession,
+    rows: list[tuple[Trajet, str]],
+) -> list[TrajetOut]:
+    """Hydrate une liste de trajets en batch (zéro N+1 / zéro lazy load)."""
+    if not rows:
+        return []
+
+    trajet_ids = [trajet.id for trajet, _ in rows]
+    parent_ids = {
+        trajet.parent_trajet_id
+        for trajet, _ in rows
+        if trajet.parent_trajet_id is not None
+    }
+    load_ids = set(trajet_ids) | parent_ids
+
+    parents_by_id: dict[int, Trajet] = {}
+    if parent_ids:
+        missing_parent_ids = parent_ids - set(trajet_ids)
+        for trajet, _ in rows:
+            if trajet.id in parent_ids:
+                parents_by_id[trajet.id] = trajet
+        if missing_parent_ids:
+            parent_rows = (
+                await db.execute(select(Trajet).where(Trajet.id.in_(missing_parent_ids)))
+            ).scalars().all()
+            for parent in parent_rows:
+                parents_by_id[parent.id] = parent
+
+    enfants_by_parent: dict[int, list[TrajetEnfantSummaryOut]] = {}
+    child_rows = (
+        await db.execute(
+            select(Trajet.id, Trajet.nom, Trajet.actif, Trajet.parent_trajet_id)
+            .where(Trajet.parent_trajet_id.in_(trajet_ids))
+            .order_by(Trajet.nom.asc(), Trajet.id.asc())
+        )
+    ).all()
+    for cid, cnom, cactif, pid in child_rows:
+        if pid is not None:
+            enfants_by_parent.setdefault(pid, []).append(
+                TrajetEnfantSummaryOut(id=cid, nom=cnom, actif=cactif)
+            )
+
+    ta_rows = (
+        await db.execute(
+            select(TrajetArret)
+            .where(TrajetArret.trajet_id.in_(load_ids))
+            .order_by(TrajetArret.trajet_id.asc(), TrajetArret.ordre.asc(), TrajetArret.id.asc())
+        )
+    ).scalars().all()
+    ta_by_trajet: dict[int, list[TrajetArret]] = {}
+    for ta in ta_rows:
+        ta_by_trajet.setdefault(ta.trajet_id, []).append(ta)
+
+    th_rows = (
+        await db.execute(
+            select(TrajetHoraire)
+            .where(TrajetHoraire.trajet_id.in_(load_ids))
+            .order_by(
+                TrajetHoraire.trajet_id.asc(),
+                TrajetHoraire.heure_sur_site.asc(),
+                TrajetHoraire.id.asc(),
+            )
+        )
+    ).scalars().all()
+    th_by_trajet: dict[int, list[TrajetHoraire]] = {}
+    for th in th_rows:
+        th_by_trajet.setdefault(th.trajet_id, []).append(th)
+
+    all_arret_ids: set[int] = set()
+    for ta in ta_rows:
+        all_arret_ids.add(ta.arret_navette_id)
+    for trajet, _ in rows:
+        all_arret_ids.update(trajet.arrets_ordonnes or [])
+    for parent in parents_by_id.values():
+        all_arret_ids.update(parent.arrets_ordonnes or [])
+
+    arrets_by_id: dict[int, ArretNavette] = {}
+    if all_arret_ids:
+        arrets = (
+            await db.execute(
+                select(ArretNavette).where(ArretNavette.id.in_(all_arret_ids))
+            )
+        ).scalars().all()
+        arrets_by_id = {arret.id: arret for arret in arrets}
+
+    schedule_inputs: dict[int, TrajetScheduleInput] = {}
+    for tid in load_ids:
+        trajet_obj = parents_by_id.get(tid)
+        if trajet_obj is None:
+            for t, _ in rows:
+                if t.id == tid:
+                    trajet_obj = t
+                    break
+        if trajet_obj is None:
+            continue
+        stops = build_stop_specs(trajet_obj, arrets_by_id, ta_by_trajet.get(tid))
+        horaires = build_horaire_specs(th_by_trajet.get(tid))
+        schedule_inputs[tid] = TrajetScheduleInput(
+            direction=trajet_obj.direction,
+            temps_vers_service_minutes=int(trajet_obj.temps_vers_service_minutes or 0),
+            stops=stops,
+            horaires=horaires,
+        )
+
+    result: list[TrajetOut] = []
+    for trajet, service_nom in rows:
+        spec = schedule_inputs[trajet.id]
+        parent_obj = (
+            parents_by_id.get(trajet.parent_trajet_id)
+            if trajet.parent_trajet_id is not None
+            else None
+        )
+        parent_spec = (
+            schedule_inputs.get(parent_obj.id) if parent_obj is not None else None
+        )
+        duree_totale, own_horaires, eff_horaires = compute_trajet_schedule(
+            spec, parent_spec=parent_spec
+        )
+        arrets_ordonnes = (
+            [s.arret_navette_id for s in spec.stops]
+            if ta_by_trajet.get(trajet.id)
+            else list(trajet.arrets_ordonnes or [])
+        )
+        arrets_details = [
+            TrajetArretDetailOut(
+                id=s.arret_navette_id,
+                nom=arret.nom,
+                actif=arret.actif,
+                ordre=s.ordre,
+                temps_precedent_minutes=s.temps_precedent_minutes,
+            )
+            for s in spec.stops
+            if (arret := arrets_by_id.get(s.arret_navette_id)) is not None
+        ]
+        result.append(
+            TrajetOut(
+                id=trajet.id,
+                nom=trajet.nom,
+                direction=trajet.direction,
+                arrets_ordonnes=arrets_ordonnes,
+                arrets_details=arrets_details,
+                heure_depart=trajet.heure_depart,
+                parent_trajet_id=trajet.parent_trajet_id,
+                parent_trajet_nom=parent_obj.nom if parent_obj is not None else None,
+                enfants=enfants_by_parent.get(trajet.id, []),
+                temps_vers_service_minutes=int(trajet.temps_vers_service_minutes or 0),
+                duree_totale_minutes=duree_totale,
+                horaires=[_computed_horaire_to_out(h) for h in own_horaires],
+                horaires_effectifs=[_computed_horaire_to_out(h) for h in eff_horaires],
+                service_id=trajet.service_id,
+                service_nom=service_nom,
+                actif=trajet.actif,
+                created_at=trajet.created_at,
+                updated_at=trajet.updated_at,
+            )
+        )
+    return result
+
+
+async def _validate_trajet_parent(
+    db: AsyncSession,
+    *,
+    parent_trajet_id: int | None,
+    service_id: int,
+    direction: DirectionTrajet,
+    trajet_id: int | None = None,
+) -> None:
+    has_children = False
+    if trajet_id is not None:
+        child_id = (
+            await db.execute(
+                select(Trajet.id).where(Trajet.parent_trajet_id == trajet_id).limit(1)
+            )
+        ).scalar_one_or_none()
+        has_children = child_id is not None
+
+    if parent_trajet_id is None:
+        return
+
+    if trajet_id is not None and parent_trajet_id == trajet_id:
+        raise AppError(
+            422,
+            "Un trajet ne peut pas être son propre trajet parent",
+            "TRAJET_PARENT_CYCLE",
+            field="parent_trajet_id",
+        )
+
+    if has_children:
+        raise AppError(
+            422,
+            "Un trajet qui possède déjà des trajets fille ne peut pas être rattaché à un trajet parent",
+            "TRAJET_PARENT_HAS_CHILDREN",
+            field="parent_trajet_id",
+        )
+
+    parent = (
+        await db.execute(select(Trajet).where(Trajet.id == parent_trajet_id))
+    ).scalar_one_or_none()
+    if parent is None:
+        raise AppError(
+            404,
+            "Trajet parent introuvable",
+            "NOT_FOUND",
+            field="parent_trajet_id",
+        )
+    if parent.parent_trajet_id is not None:
+        raise AppError(
+            422,
+            "La hiérarchie de trajets est limitée à un seul niveau (parent → fille)",
+            "TRAJET_PARENT_DEPTH_EXCEEDED",
+            field="parent_trajet_id",
+        )
+    if parent.service_id != service_id:
+        raise AppError(
+            422,
+            "Le trajet fille doit appartenir au même service que son trajet parent",
+            "TRAJET_PARENT_SERVICE_MISMATCH",
+            field="parent_trajet_id",
+        )
+    if parent.direction != direction:
+        raise AppError(
+            422,
+            "Le trajet fille doit avoir la même direction que son trajet parent",
+            "TRAJET_PARENT_DIRECTION_MISMATCH",
+            field="parent_trajet_id",
+        )
+
+
+def _resolve_arrets_input(
+    arrets: list[TrajetArretInput] | None,
+    arrets_ordonnes: list[int] | None,
+) -> list[TrajetArretInput]:
+    if arrets is not None:
+        return [
+            TrajetArretInput(
+                arret_navette_id=item.arret_navette_id,
+                ordre=idx + 1,
+                temps_precedent_minutes=0 if idx == 0 else int(item.temps_precedent_minutes),
+            )
+            for idx, item in enumerate(arrets)
+        ]
+    return [
+        TrajetArretInput(
+            arret_navette_id=aid,
+            ordre=idx + 1,
+            temps_precedent_minutes=0,
+        )
+        for idx, aid in enumerate(arrets_ordonnes or [])
+    ]
+
+
+async def _sync_trajet_children(
+    db: AsyncSession,
+    trajet: Trajet,
+    *,
+    arrets_spec: list[TrajetArretInput] | None,
+    horaires_spec: list[TrajetHoraireInput] | None,
+    replace_existing: bool,
+) -> None:
+    if arrets_spec is not None:
+        if replace_existing:
+            await db.execute(
+                delete(TrajetArret).where(TrajetArret.trajet_id == trajet.id)
+            )
+            await db.flush()
+        for idx, item in enumerate(arrets_spec):
+            db.add(
+                TrajetArret(
+                    trajet_id=trajet.id,
+                    arret_navette_id=item.arret_navette_id,
+                    ordre=idx + 1,
+                    temps_precedent_minutes=0 if idx == 0 else int(item.temps_precedent_minutes),
+                )
+            )
+
+    if horaires_spec is not None:
+        if replace_existing:
+            await db.execute(
+                delete(TrajetHoraire).where(TrajetHoraire.trajet_id == trajet.id)
+            )
+            await db.flush()
+        for item in horaires_spec:
+            db.add(
+                TrajetHoraire(
+                    trajet_id=trajet.id,
+                    heure_sur_site=item.heure_sur_site,
+                    heure_depart_theorique=item.heure_depart_theorique,
+                )
+            )
 
 
 def _aff_arret_to_out(
@@ -442,6 +742,16 @@ async def delete_arret_navette(
         ).all()
     ]
 
+    ta_trajet_ids = {
+        row[0]
+        for row in (
+            await db.execute(
+                select(TrajetArret.trajet_id).where(
+                    TrajetArret.arret_navette_id == arret_id
+                )
+            )
+        ).all()
+    }
     trajets = (
         await db.execute(
             select(Trajet.id, Trajet.nom, Trajet.arrets_ordonnes).order_by(
@@ -452,7 +762,7 @@ async def delete_arret_navette(
     matching_trajets = [
         (trajet_id, trajet_nom)
         for trajet_id, trajet_nom, arrets_ordonnes in trajets
-        if arret_id in (arrets_ordonnes or [])
+        if trajet_id in ta_trajet_ids or arret_id in (arrets_ordonnes or [])
     ]
 
     transport_count = int(
@@ -571,30 +881,11 @@ async def list_trajets(
         .limit(page_size)
     )
     rows = (await db.execute(items_stmt)).all()
-
-    all_arret_ids = {
-        aid
-        for trajet, _ in rows
-        for aid in (trajet.arrets_ordonnes or [])
-    }
-    arrets_by_id: dict[int, ArretNavette] = {}
-    if all_arret_ids:
-        arrets = (
-            (
-                await db.execute(
-                    select(ArretNavette).where(ArretNavette.id.in_(all_arret_ids))
-                )
-            )
-            .scalars()
-            .all()
-        )
-        arrets_by_id = {arret.id: arret for arret in arrets}
-
+    hydrated = await _hydrate_trajets_out(
+        db, [(trajet, service_nom) for trajet, service_nom in rows]
+    )
     return build_paginated(
-        items=[
-            _trajet_to_out(trajet, service_nom, arrets_by_id)
-            for trajet, service_nom in rows
-        ],
+        items=hydrated,
         total=total,
         page=page,
         page_size=page_size,
@@ -611,14 +902,47 @@ async def create_trajet(
     db: AsyncSession = Depends(get_db),
 ) -> TrajetOut:
     """Crée un nouveau trajet navette rattaché à un service."""
-    service, arrets_by_id = await _validate_trajet_arrets(
-        db, payload.arrets_ordonnes, payload.service_id
+    arrets_spec = _resolve_arrets_input(payload.arrets, payload.arrets_ordonnes)
+    arret_ids = [item.arret_navette_id for item in arrets_spec]
+
+    service, _arrets_by_id = await _validate_trajet_arrets(
+        db, arret_ids, payload.service_id
+    )
+    await _validate_trajet_parent(
+        db,
+        parent_trajet_id=payload.parent_trajet_id,
+        service_id=payload.service_id,
+        direction=payload.direction,
+        trajet_id=None,
     )
     service_nom = service.nom
 
-    trajet = Trajet(**payload.model_dump())
+    trajet = Trajet(
+        nom=payload.nom,
+        direction=payload.direction,
+        arrets_ordonnes=arret_ids,
+        heure_depart=payload.heure_depart,
+        parent_trajet_id=payload.parent_trajet_id,
+        temps_vers_service_minutes=payload.temps_vers_service_minutes,
+        service_id=payload.service_id,
+        actif=payload.actif,
+    )
     db.add(trajet)
     try:
+        await db.flush()
+        await _sync_trajet_children(
+            db,
+            trajet,
+            arrets_spec=arrets_spec,
+            horaires_spec=payload.horaires if payload.horaires is not None else [],
+            replace_existing=False,
+        )
+        await db.flush()
+        if payload.horaires and payload.heure_depart is None:
+            await db.refresh(trajet)
+            hydrated_tmp = (await _hydrate_trajets_out(db, [(trajet, service_nom)]))[0]
+            if hydrated_tmp.horaires_effectifs:
+                trajet.heure_depart = hydrated_tmp.horaires_effectifs[0].heure_depart_effective
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
@@ -629,7 +953,7 @@ async def create_trajet(
             field="nom",
         ) from exc
     await db.refresh(trajet)
-    return _trajet_to_out(trajet, service_nom, arrets_by_id)
+    return (await _hydrate_trajets_out(db, [(trajet, service_nom)]))[0]
 
 
 @router.get("/trajets/{trajet_id}", response_model=TrajetOut)
@@ -648,22 +972,7 @@ async def get_trajet(
     if row is None:
         raise AppError(404, "Trajet introuvable", "NOT_FOUND", field="trajet_id")
     trajet, service_nom = row
-
-    arret_ids = list(trajet.arrets_ordonnes or [])
-    arrets_by_id: dict[int, ArretNavette] = {}
-    if arret_ids:
-        arrets = (
-            (
-                await db.execute(
-                    select(ArretNavette).where(ArretNavette.id.in_(arret_ids))
-                )
-            )
-            .scalars()
-            .all()
-        )
-        arrets_by_id = {arret.id: arret for arret in arrets}
-
-    return _trajet_to_out(trajet, service_nom, arrets_by_id)
+    return (await _hydrate_trajets_out(db, [(trajet, service_nom)]))[0]
 
 
 @router.put("/trajets/{trajet_id}", response_model=TrajetOut)
@@ -677,15 +986,93 @@ async def update_trajet(
     updates = payload.model_dump(exclude_unset=True)
 
     new_service_id = updates.get("service_id", trajet.service_id)
-    new_arrets = updates.get("arrets_ordonnes", list(trajet.arrets_ordonnes or []))
-    service, arrets_by_id = await _validate_trajet_arrets(
-        db, new_arrets, new_service_id
+    new_direction = updates.get("direction", trajet.direction)
+    new_parent_id = (
+        updates["parent_trajet_id"]
+        if "parent_trajet_id" in updates
+        else trajet.parent_trajet_id
+    )
+
+    if new_service_id != trajet.service_id or new_direction != trajet.direction:
+        child_exists = (
+            await db.execute(
+                select(Trajet.id).where(Trajet.parent_trajet_id == trajet_id).limit(1)
+            )
+        ).scalar_one_or_none()
+        if child_exists is not None:
+            raise AppError(
+                422,
+                "Impossible de modifier le service ou la direction d'un trajet qui possède des trajets fille",
+                "TRAJET_PARENT_MODIFICATION_BLOCKED",
+                field="service_id" if new_service_id != trajet.service_id else "direction",
+            )
+
+    await _validate_trajet_parent(
+        db,
+        parent_trajet_id=new_parent_id,
+        service_id=new_service_id,
+        direction=new_direction,
+        trajet_id=trajet_id,
+    )
+
+    arrets_spec: list[TrajetArretInput] | None = None
+    if "arrets" in updates or "arrets_ordonnes" in updates:
+        arrets_spec = _resolve_arrets_input(
+            payload.arrets if "arrets" in updates else None,
+            payload.arrets_ordonnes if "arrets_ordonnes" in updates else None,
+        )
+        new_arret_ids = [item.arret_navette_id for item in arrets_spec]
+    else:
+        existing_ta_ids = (
+            await db.execute(
+                select(TrajetArret.arret_navette_id)
+                .where(TrajetArret.trajet_id == trajet_id)
+                .order_by(TrajetArret.ordre.asc(), TrajetArret.id.asc())
+            )
+        ).scalars().all()
+        new_arret_ids = list(existing_ta_ids) if existing_ta_ids else list(trajet.arrets_ordonnes or [])
+
+    service, _arrets_by_id = await _validate_trajet_arrets(
+        db, new_arret_ids, new_service_id
     )
     service_nom = service.nom
 
-    for field_name, value in updates.items():
-        setattr(trajet, field_name, value)
+    horaires_spec: list[TrajetHoraireInput] | None = (
+        payload.horaires if "horaires" in updates else None
+    )
+
+    for scalar_field in (
+        "nom",
+        "direction",
+        "parent_trajet_id",
+        "temps_vers_service_minutes",
+        "service_id",
+        "actif",
+    ):
+        if scalar_field in updates:
+            setattr(trajet, scalar_field, updates[scalar_field])
+    if "heure_depart" in updates:
+        trajet.heure_depart = updates["heure_depart"]
+    if arrets_spec is not None:
+        trajet.arrets_ordonnes = [item.arret_navette_id for item in arrets_spec]
+
     try:
+        await db.flush()
+        await _sync_trajet_children(
+            db,
+            trajet,
+            arrets_spec=arrets_spec,
+            horaires_spec=horaires_spec,
+            replace_existing=True,
+        )
+        await db.flush()
+        if horaires_spec and (
+            "heure_depart" not in updates or updates.get("heure_depart") is None
+        ):
+            await db.refresh(trajet)
+            hydrated_tmp = (await _hydrate_trajets_out(db, [(trajet, service_nom)]))[0]
+            if hydrated_tmp.horaires_effectifs:
+                trajet.heure_depart = hydrated_tmp.horaires_effectifs[0].heure_depart_effective
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
@@ -696,7 +1083,7 @@ async def update_trajet(
             field="nom",
         ) from exc
     await db.refresh(trajet)
-    return _trajet_to_out(trajet, service_nom, arrets_by_id)
+    return (await _hydrate_trajets_out(db, [(trajet, service_nom)]))[0]
 
 
 @router.delete("/trajets/{trajet_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -704,8 +1091,43 @@ async def delete_trajet(
     trajet_id: int,
     db: AsyncSession = Depends(get_db),
 ) -> Response:
-    """Supprime un trajet navette."""
+    """Supprime un trajet navette (bloqué si des trajets fille y sont rattachés)."""
     trajet = await _get_trajet_or_404(db, trajet_id)
+
+    child_count = int(
+        (
+            await db.execute(
+                select(func.count(Trajet.id)).where(Trajet.parent_trajet_id == trajet_id)
+            )
+        ).scalar_one()
+    )
+    child_rows = [
+        (row.id, row.nom)
+        for row in (
+            await db.execute(
+                select(Trajet.id, Trajet.nom)
+                .where(Trajet.parent_trajet_id == trajet_id)
+                .order_by(Trajet.nom.asc(), Trajet.id.asc())
+                .limit(10)
+            )
+        ).all()
+    ]
+    raise_conflict_in_use(
+        entity="trajet",
+        entity_id=trajet_id,
+        field="trajet_id",
+        can_close=False,
+        links=[
+            build_link_group(
+                "trajets_filles",
+                "Trajets fille",
+                child_rows,
+                child_count,
+            )
+        ],
+        detail="Impossible de supprimer ce trajet car il possède des trajets fille rattachés",
+    )
+
     await db.delete(trajet)
     await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
