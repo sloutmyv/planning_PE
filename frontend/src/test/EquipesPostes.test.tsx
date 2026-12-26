@@ -688,4 +688,177 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
       expect(posteListCalls).toBe(2);
     });
   });
+
+  it("utilise /affectations-plan/{id} pour modifier et supprimer un plan de roulement dans Composition", async () => {
+    const team = {
+      id: 1,
+      nom: "QUART A",
+      description: null,
+      departement_id: 10,
+      departement_nom: "Production",
+      ordre: 10,
+      couleur: "#0EA5E9",
+      manager_id: null,
+      manager_nom: null,
+      effectif_cible: 6,
+      postes_count: 1,
+      agents_count: 0,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+
+    const composition = {
+      equipe_id: 1,
+      equipe_nom: "QUART A",
+      service_id: 1,
+      service_nom: "Centrale Nouméa",
+      departement_id: 10,
+      departement_nom: "Production",
+      postes: [
+        {
+          id: 100,
+          poste_id: 7,
+          nom: "Rondier",
+          ordre: 10,
+          agents: [],
+          agents_historique: [],
+          plans_roulement: [
+            {
+              affectation_id: 42,
+              plan_roulement_id: 3,
+              nom: "QUART EXP",
+              duree_semaines: 4,
+              date_debut: "2026-09-01",
+              date_fin: null,
+              active: true,
+            },
+          ],
+          plans_roulement_historique: [],
+          jours_feries: [],
+        },
+      ],
+      agents_sans_poste: [],
+    };
+
+    const calledUrls: Array<{ method: string; url: string }> = [];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      calledUrls.push({ method, url });
+
+      if (url.endsWith("/api/v1/auth/refresh")) {
+        return jsonResponse(makeTokenResponse(), 200);
+      }
+      if (url.startsWith("/api/v1/admin/departements")) {
+        return jsonResponse(
+          {
+            items: [
+              {
+                id: 10,
+                code: "PROD",
+                nom: "Production",
+                service_id: 1,
+                service_nom: "Centrale Nouméa",
+                ordre: 10,
+                date_cloture: null,
+                created_at: "2026-01-01T00:00:00Z",
+                updated_at: "2026-01-01T00:00:00Z",
+              },
+            ],
+            total: 1,
+            page: 1,
+            page_size: 200,
+            pages: 1,
+          },
+          200,
+        );
+      }
+      if (url.endsWith("/api/v1/admin/equipes/managers")) {
+        return jsonResponse([], 200);
+      }
+      if (url.startsWith("/api/v1/admin/equipes") && url.includes("/composition")) {
+        return jsonResponse(composition, 200);
+      }
+      if (url.startsWith("/api/v1/admin/equipes") && method === "GET") {
+        return jsonResponse(
+          { items: [team], total: 1, page: 1, page_size: 20, pages: 1 },
+          200,
+        );
+      }
+      if (url.startsWith("/api/v1/admin/postes")) {
+        return jsonResponse({ items: [], total: 0, page: 1, page_size: 200, pages: 1 }, 200);
+      }
+      if (url.startsWith("/api/v1/admin/agents")) {
+        return jsonResponse({ items: [], total: 0, page: 1, page_size: 200, pages: 1 }, 200);
+      }
+      if (url.startsWith("/api/v1/admin/plans-roulement")) {
+        return jsonResponse({ items: [], total: 0, page: 1, page_size: 200, pages: 1 }, 200);
+      }
+      if (url.startsWith("/api/v1/admin/jours-feries")) {
+        return jsonResponse({ items: [], total: 0, page: 1, page_size: 200, pages: 1 }, 200);
+      }
+      if (url.endsWith("/api/v1/admin/equipes/1/affectations-plan/42") && method === "PUT") {
+        return jsonResponse(
+          {
+            affectation_id: 42,
+            plan_roulement_id: 3,
+            nom: "QUART EXP",
+            duree_semaines: 4,
+            date_debut: "2026-10-01",
+            date_fin: null,
+            active: true,
+          },
+          200,
+        );
+      }
+      if (url.endsWith("/api/v1/admin/equipes/1/affectations-plan/42") && method === "DELETE") {
+        return new Response(null, { status: 204 });
+      }
+      return jsonResponse({ detail: `Unexpected URL: ${method} ${url}` }, 500);
+    });
+
+    const user = userEvent.setup();
+    renderWithRouter("/admin/equipes");
+
+    expect(await screen.findByText("QUART A")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Composition/i }));
+    const dialog = await screen.findByRole("dialog", { name: /Composition/i });
+
+    await user.click(
+      await within(dialog).findByRole("button", { name: "Afficher le détail du poste Rondier" }),
+    );
+    const planMatches = await within(dialog).findAllByText("QUART EXP");
+    const planItem = planMatches.find((el) => el.closest("li") !== null)!.closest("li")!;
+    await user.click(within(planItem).getByRole("button", { name: "Modifier" }));
+
+    const debutInput = within(planItem).getByLabelText(/Début/i);
+    await user.clear(debutInput);
+    await user.type(debutInput, "2026-10-01");
+    await user.click(within(planItem).getByRole("button", { name: "Enregistrer" }));
+
+    await waitFor(() => {
+      expect(
+        calledUrls.some(
+          (c) =>
+            c.method === "PUT" &&
+            c.url === "/api/v1/admin/equipes/1/affectations-plan/42",
+        ),
+      ).toBe(true);
+    });
+
+    await user.click(within(planItem).getByRole("button", { name: "Supprimer" }));
+    await waitFor(() => {
+      expect(
+        calledUrls.some(
+          (c) =>
+            c.method === "DELETE" &&
+            c.url === "/api/v1/admin/equipes/1/affectations-plan/42",
+        ),
+      ).toBe(true);
+    });
+    expect(
+      calledUrls.some((c) => c.url.includes("/equipes/1/plans-roulement/42")),
+    ).toBe(false);
+  });
 });

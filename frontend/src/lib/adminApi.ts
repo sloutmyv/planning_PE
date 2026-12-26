@@ -702,7 +702,7 @@ export async function updatePlanAssignment(
   affectationId: number,
   payload: UpdateAssignmentPayload,
 ): Promise<unknown> {
-  return apiFetch<unknown>(`/admin/equipes/${teamId}/plans-roulement/${affectationId}`, {
+  return apiFetch<unknown>(`/admin/equipes/${teamId}/affectations-plan/${affectationId}`, {
     method: "PUT",
     body: JSON.stringify(payload),
   });
@@ -712,7 +712,7 @@ export async function removePlanAssignment(
   teamId: number,
   affectationId: number,
 ): Promise<void> {
-  return apiFetch<void>(`/admin/equipes/${teamId}/plans-roulement/${affectationId}`, {
+  return apiFetch<void>(`/admin/equipes/${teamId}/affectations-plan/${affectationId}`, {
     method: "DELETE",
   });
 }
