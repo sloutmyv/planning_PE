@@ -468,6 +468,9 @@ export default function TransportAdminPage() {
   const [selectedArretToAdd, setSelectedArretToAdd] = useState("");
   const [newHoraireSite, setNewHoraireSite] = useState("");
   const [newHoraireDepart, setNewHoraireDepart] = useState("");
+  const [editingHoraireIdx, setEditingHoraireIdx] = useState<number | null>(null);
+  const [editHoraireSite, setEditHoraireSite] = useState("");
+  const [editHoraireDepart, setEditHoraireDepart] = useState("");
   const [trajetFormError, setTrajetFormError] = useState<string | null>(null);
   const [trajetSubmitting, setTrajetSubmitting] = useState(false);
 
@@ -606,6 +609,9 @@ export default function TransportAdminPage() {
     setSelectedArretToAdd("");
     setNewHoraireSite("");
     setNewHoraireDepart("");
+    setEditingHoraireIdx(null);
+    setEditHoraireSite("");
+    setEditHoraireDepart("");
     setTrajetFormError(null);
     setTrajetModalOpen(true);
   };
@@ -643,6 +649,9 @@ export default function TransportAdminPage() {
     setSelectedArretToAdd("");
     setNewHoraireSite("");
     setNewHoraireDepart("");
+    setEditingHoraireIdx(null);
+    setEditHoraireSite("");
+    setEditHoraireDepart("");
     setTrajetFormError(null);
     setTrajetModalOpen(true);
   };
@@ -653,6 +662,9 @@ export default function TransportAdminPage() {
     }
     setTrajetModalOpen(false);
     setEditingTrajet(null);
+    setEditingHoraireIdx(null);
+    setEditHoraireSite("");
+    setEditHoraireDepart("");
     setTrajetFormError(null);
   };
 
@@ -772,11 +784,15 @@ export default function TransportAdminPage() {
     setTrajetFormError(null);
     const site = formatHHMM(newHoraireSite);
     if (!site) {
-      setTrajetFormError("Veuillez renseigner une heure sur site valide.");
+      setTrajetFormError(
+        trajetForm.direction === "vers_centrale"
+          ? "Veuillez renseigner une heure d'arrivée sur site valide."
+          : "Veuillez renseigner une heure de départ du site valide.",
+      );
       return;
     }
     if (trajetForm.horaires.some((h) => formatHHMM(h.heure_sur_site) === site)) {
-      setTrajetFormError(`L'horaire sur site ${site} est déjà présent.`);
+      setTrajetFormError(`L'horaire ${site} est déjà présent.`);
       return;
     }
     setTrajetForm((prev) => ({
@@ -793,13 +809,59 @@ export default function TransportAdminPage() {
     setNewHoraireDepart("");
   };
 
-  const handleUpdateHoraireOverride = (index: number, value: string) => {
+  const handleStartEditHoraire = (index: number) => {
+    const target = trajetForm.horaires[index];
+    if (!target) {
+      return;
+    }
+    setTrajetFormError(null);
+    setEditingHoraireIdx(index);
+    setEditHoraireSite(formatHHMM(target.heure_sur_site));
+    setEditHoraireDepart(formatHHMM(target.heure_depart_theorique));
+  };
+
+  const handleCancelEditHoraire = () => {
+    setEditingHoraireIdx(null);
+    setEditHoraireSite("");
+    setEditHoraireDepart("");
+    setTrajetFormError(null);
+  };
+
+  const handleSaveEditHoraire = () => {
+    if (editingHoraireIdx === null) {
+      return;
+    }
+    setTrajetFormError(null);
+    const site = formatHHMM(editHoraireSite);
+    if (!site) {
+      setTrajetFormError(
+        trajetForm.direction === "vers_centrale"
+          ? "Veuillez renseigner une heure d'arrivée sur site valide."
+          : "Veuillez renseigner une heure de départ du site valide.",
+      );
+      return;
+    }
+    if (
+      trajetForm.horaires.some(
+        (h, idx) => idx !== editingHoraireIdx && formatHHMM(h.heure_sur_site) === site,
+      )
+    ) {
+      setTrajetFormError(`L'horaire ${site} est déjà présent.`);
+      return;
+    }
+    const depart = formatHHMM(editHoraireDepart);
+    const targetIdx = editingHoraireIdx;
     setTrajetForm((prev) => ({
       ...prev,
       horaires: prev.horaires.map((h, idx) =>
-        idx === index ? { ...h, heure_depart_theorique: value } : h,
+        idx === targetIdx
+          ? { heure_sur_site: site, heure_depart_theorique: depart }
+          : h,
       ),
     }));
+    setEditingHoraireIdx(null);
+    setEditHoraireSite("");
+    setEditHoraireDepart("");
   };
 
   const handleRemoveHoraire = (index: number) => {
@@ -807,6 +869,13 @@ export default function TransportAdminPage() {
       ...prev,
       horaires: prev.horaires.filter((_, idx) => idx !== index),
     }));
+    if (editingHoraireIdx === index) {
+      setEditingHoraireIdx(null);
+      setEditHoraireSite("");
+      setEditHoraireDepart("");
+    } else if (editingHoraireIdx !== null && editingHoraireIdx > index) {
+      setEditingHoraireIdx(editingHoraireIdx - 1);
+    }
   };
 
   const handleCopyParentHoraires = () => {
@@ -830,6 +899,9 @@ export default function TransportAdminPage() {
       });
     }
     setTrajetForm((prev) => ({ ...prev, horaires: copied }));
+    setEditingHoraireIdx(null);
+    setEditHoraireSite("");
+    setEditHoraireDepart("");
     setTrajetFormError(null);
   };
 
@@ -848,12 +920,39 @@ export default function TransportAdminPage() {
       return;
     }
 
+    let horairesSource = trajetForm.horaires;
+    if (editingHoraireIdx !== null) {
+      const editedSite = formatHHMM(editHoraireSite);
+      if (!editedSite) {
+        setTrajetFormError(
+          trajetForm.direction === "vers_centrale"
+            ? "Veuillez renseigner une heure d'arrivée sur site valide."
+            : "Veuillez renseigner une heure de départ du site valide.",
+        );
+        return;
+      }
+      if (
+        trajetForm.horaires.some(
+          (h, idx) => idx !== editingHoraireIdx && formatHHMM(h.heure_sur_site) === editedSite,
+        )
+      ) {
+        setTrajetFormError(`L'horaire ${editedSite} est déjà présent.`);
+        return;
+      }
+      const editedDepart = formatHHMM(editHoraireDepart);
+      horairesSource = trajetForm.horaires.map((h, idx) =>
+        idx === editingHoraireIdx
+          ? { heure_sur_site: editedSite, heure_depart_theorique: editedDepart }
+          : h,
+      );
+    }
+
     const arretsPayload = trajetForm.arrets.map((item, idx) => ({
       arret_navette_id: item.arret_navette_id,
       ordre: idx + 1,
       temps_precedent_minutes: idx === 0 ? 0 : Math.max(0, item.temps_precedent_minutes || 0),
     }));
-    const horairesPayload = trajetForm.horaires.map((h) => ({
+    const horairesPayload = horairesSource.map((h) => ({
       heure_sur_site: formatHHMM(h.heure_sur_site),
       heure_depart_theorique: formatHHMM(h.heure_depart_theorique) || null,
     }));
@@ -1596,7 +1695,7 @@ export default function TransportAdminPage() {
                       Direction
                     </th>
                     <th scope="col" className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap">
-                      Heures sur site / Départ
+                      Horaires
                     </th>
                     <th scope="col" className="px-4 py-3 text-left font-semibold text-slate-700">
                       Arrêts &amp; durée
@@ -1667,6 +1766,58 @@ export default function TransportAdminPage() {
                       })();
 
                       const effectiveSchedules = item.horaires_effectifs ?? [];
+                      const routeLines = (() => {
+                        if (details.length === 0) {
+                          return [] as string[];
+                        }
+                        if (effectiveSchedules.length > 0) {
+                          return effectiveSchedules.map((h) => {
+                            const passageByArret = new Map<number, string>();
+                            for (const p of h.passages_arrets ?? []) {
+                              passageByArret.set(p.arret_navette_id, formatHHMM(p.heure_passage));
+                            }
+                            if (item.direction === "vers_centrale") {
+                              const parts = details.map((d, idx) => {
+                                const hhmm = passageByArret.get(d.id);
+                                if (idx === 0) {
+                                  return hhmm ? `${d.nom} (${hhmm})` : d.nom;
+                                }
+                                const delta = d.temps_precedent_minutes ?? 0;
+                                return hhmm
+                                  ? `${d.nom} (+${delta}m · ${hhmm})`
+                                  : `${d.nom} (+${delta}m)`;
+                              });
+                              const endTime = formatHHMM(
+                                h.heure_correspondance ?? h.heure_sur_site,
+                              );
+                              parts.push(
+                                endTime
+                                  ? `${endpointLabel} (+${tailMin}m · ${endTime})`
+                                  : `${endpointLabel} (+${tailMin}m)`,
+                              );
+                              return parts.join(" → ");
+                            }
+                            const startTime = formatHHMM(
+                              h.heure_correspondance ?? h.heure_depart_effective,
+                            );
+                            const parts = [
+                              startTime ? `${endpointLabel} (${startTime})` : endpointLabel,
+                            ];
+                            details.forEach((d, idx) => {
+                              const delta =
+                                idx === 0 ? tailMin : (d.temps_precedent_minutes ?? 0);
+                              const hhmm = passageByArret.get(d.id);
+                              parts.push(
+                                hhmm
+                                  ? `${d.nom} (+${delta}m · ${hhmm})`
+                                  : `${d.nom} (+${delta}m)`,
+                              );
+                            });
+                            return parts.join(" → ");
+                          });
+                        }
+                        return routeText ? [routeText] : [];
+                      })();
 
                       return (
                         <tr key={item.id} className="hover:bg-slate-50/80 transition-colors">
@@ -1704,27 +1855,35 @@ export default function TransportAdminPage() {
                           <td className="px-4 py-3 whitespace-nowrap">
                             {effectiveSchedules.length > 0 ? (
                               <div className="space-y-1">
-                                {effectiveSchedules.map((h, idx) => (
-                                  <div
-                                    key={`${h.heure_sur_site}-${idx}`}
-                                    className="flex items-center gap-1.5 font-mono text-xs text-slate-700"
-                                  >
-                                    <span>
-                                      Site {formatHHMM(h.heure_sur_site)} → Dép.{" "}
-                                      {formatHHMM(h.heure_depart_effective)}
-                                    </span>
-                                    {h.is_manual_override && (
-                                      <span className="rounded bg-amber-100 px-1.5 py-0.5 font-sans text-[10px] font-medium text-amber-800">
-                                        Manuel
-                                      </span>
-                                    )}
-                                    {h.inherited_from_parent && (
-                                      <span className="rounded bg-sky-100 px-1.5 py-0.5 font-sans text-[10px] font-medium text-sky-800">
-                                        Hérité
-                                      </span>
-                                    )}
-                                  </div>
-                                ))}
+                                {effectiveSchedules.map((h, idx) => {
+                                  const siteTime = formatHHMM(h.heure_sur_site);
+                                  const depTime = formatHHMM(h.heure_depart_effective);
+                                  const firstStopTime =
+                                    h.passages_arrets && h.passages_arrets.length > 0
+                                      ? formatHHMM(h.passages_arrets[0].heure_passage)
+                                      : null;
+                                  const label =
+                                    item.direction === "vers_centrale"
+                                      ? `Arrivée site ${siteTime} · Dép. ${depTime}`
+                                      : firstStopTime
+                                        ? depTime !== siteTime
+                                          ? `Départ site ${siteTime} · Dép. ${depTime} · 1er arrêt ${firstStopTime}`
+                                          : `Départ site ${siteTime} · 1er arrêt ${firstStopTime}`
+                                        : `Départ site ${siteTime} · Dép. ${depTime}`;
+                                  return (
+                                    <div
+                                      key={`${h.heure_sur_site}-${idx}`}
+                                      className="flex items-center gap-1.5 font-mono text-xs text-slate-700"
+                                    >
+                                      <span>{label}</span>
+                                      {h.inherited_from_parent && (
+                                        <span className="rounded bg-sky-100 px-1.5 py-0.5 font-sans text-[10px] font-medium text-sky-800">
+                                          Hérité
+                                        </span>
+                                      )}
+                                    </div>
+                                  );
+                                })}
                               </div>
                             ) : (
                               <span className="font-mono text-xs text-slate-700">
@@ -1732,10 +1891,14 @@ export default function TransportAdminPage() {
                               </span>
                             )}
                           </td>
-                          <td className="px-4 py-3 text-slate-600 max-w-md">
-                            {routeText ? (
+                          <td className="px-4 py-3 text-slate-600 max-w-lg">
+                            {routeLines.length > 0 ? (
                               <div className="space-y-1">
-                                <div className="text-xs leading-relaxed">{routeText}</div>
+                                {routeLines.map((line, idx) => (
+                                  <div key={idx} className="text-xs leading-relaxed">
+                                    {line}
+                                  </div>
+                                ))}
                                 {item.duree_totale_minutes > 0 && (
                                   <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
                                     Total {item.duree_totale_minutes} min
@@ -2433,15 +2596,22 @@ export default function TransportAdminPage() {
 
             {/* Temps vers service (au-dessus pour vers_domicile) */}
             {trajetForm.direction === "vers_domicile" && (
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2">
-                <label
-                  htmlFor="trajet-temps-vers-service"
-                  className="text-sm font-medium text-amber-900"
-                >
-                  {trajetForm.parent_trajet_id
-                    ? "Temps Relais parent → 1er arrêt (min)"
-                    : "Temps Service → 1er arrêt (min)"}
-                </label>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2.5">
+                <div className="space-y-0.5">
+                  <label
+                    htmlFor="trajet-temps-vers-service"
+                    className="block text-sm font-medium text-amber-900"
+                  >
+                    {trajetForm.parent_trajet_id
+                      ? "Temps de trajet : Relais parent → 1er arrêt (min)"
+                      : "Temps de trajet : Service → 1er arrêt (min)"}
+                  </label>
+                  <p className="text-xs text-amber-800">
+                    {trajetForm.parent_trajet_id
+                      ? "Temps mis par la navette pour rejoindre le 1er arrêt depuis le relais du trajet parent."
+                      : "Temps mis par la navette pour rejoindre le 1er arrêt depuis le service."}
+                  </p>
+                </div>
                 <input
                   id="trajet-temps-vers-service"
                   type="number"
@@ -2458,7 +2628,7 @@ export default function TransportAdminPage() {
                       temps_vers_service_minutes: val,
                     }));
                   }}
-                  className="h-9 w-24 rounded-lg border border-amber-300 bg-white px-2.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                  className="h-9 w-24 shrink-0 rounded-lg border border-amber-300 bg-white px-2.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
                 />
               </div>
             )}
@@ -2472,16 +2642,29 @@ export default function TransportAdminPage() {
                 {trajetForm.arrets.map((item, index) => {
                   const arret = arretById.get(item.arret_navette_id);
                   const label = arret?.nom ?? `Arrêt #${item.arret_navette_id}`;
+                  const arrivalTimes = trajetPreview.horairesEffectifs
+                    .map((h) =>
+                      h.passages_arrets.find(
+                        (p) => p.arret_navette_id === item.arret_navette_id,
+                      )?.heure_passage,
+                    )
+                    .filter((t): t is string => Boolean(t))
+                    .map((t) => formatHHMM(t));
                   return (
                     <li
                       key={item.arret_navette_id}
                       className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
                     >
-                      <span className="flex items-center gap-2 min-w-0">
+                      <span className="flex flex-wrap items-center gap-2 min-w-0">
                         <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-slate-100 text-xs font-semibold text-slate-700">
                           {index + 1}
                         </span>
                         <span className="truncate font-medium text-slate-900">{label}</span>
+                        {arrivalTimes.length > 0 && (
+                          <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[11px] text-slate-600">
+                            {arrivalTimes.join(" · ")}
+                          </span>
+                        )}
                       </span>
                       <div className="flex items-center gap-2 shrink-0">
                         {index === 0 ? (
@@ -2545,15 +2728,22 @@ export default function TransportAdminPage() {
 
             {/* Temps vers service (en dessous pour vers_centrale) */}
             {trajetForm.direction === "vers_centrale" && (
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-2">
-                <label
-                  htmlFor="trajet-temps-vers-service"
-                  className="text-sm font-medium text-blue-900"
-                >
-                  {trajetForm.parent_trajet_id
-                    ? "Temps dernier arrêt → Relais parent (min)"
-                    : "Temps dernier arrêt → Service (min)"}
-                </label>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-2.5">
+                <div className="space-y-0.5">
+                  <label
+                    htmlFor="trajet-temps-vers-service"
+                    className="block text-sm font-medium text-blue-900"
+                  >
+                    {trajetForm.parent_trajet_id
+                      ? "Temps de trajet : dernier arrêt → Relais parent (min)"
+                      : "Temps de trajet : dernier arrêt → Service (min)"}
+                  </label>
+                  <p className="text-xs text-blue-800">
+                    {trajetForm.parent_trajet_id
+                      ? "Temps mis par la navette pour rejoindre le relais du trajet parent depuis le dernier arrêt."
+                      : "Temps mis par la navette pour rejoindre le service depuis le dernier arrêt."}
+                  </p>
+                </div>
                 <input
                   id="trajet-temps-vers-service"
                   type="number"
@@ -2570,23 +2760,28 @@ export default function TransportAdminPage() {
                       temps_vers_service_minutes: val,
                     }));
                   }}
-                  className="h-9 w-24 rounded-lg border border-blue-300 bg-white px-2.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                  className="h-9 w-24 shrink-0 rounded-lg border border-blue-300 bg-white px-2.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
                 />
               </div>
             )}
           </div>
 
-          {/* Section 2 : Heures sur site & départ théorique */}
+          {/* Section 2 : Horaires du trajet */}
           <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/70 p-4">
-            <p className="text-sm font-semibold text-slate-800">
-              Heures sur site &amp; départ théorique
-            </p>
+            <div className="space-y-1">
+              <p className="text-sm font-semibold text-slate-800">Horaires du trajet</p>
+              <p className="text-xs text-slate-600">
+                {trajetForm.direction === "vers_centrale"
+                  ? "L'heure d'arrivée sur site correspond à la prise de poste et permet la planification automatique des navettes."
+                  : "L'heure de départ du site correspond à la fin de poste et permet la planification automatique des navettes."}
+              </p>
+            </div>
 
             {selectedParentTrajet && (
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2.5 text-xs text-sky-900">
                 <span>
-                  Si la liste ci-dessous reste vide, les heures sur site du trajet parent «{" "}
-                  <strong>{selectedParentTrajet.nom}</strong> » sont héritées automatiquement.
+                  Si la liste ci-dessous reste vide, les horaires du trajet parent «{" "}
+                  <strong>{selectedParentTrajet.nom}</strong> » sont hérités automatiquement.
                 </span>
                 <button
                   type="button"
@@ -2604,7 +2799,9 @@ export default function TransportAdminPage() {
                   htmlFor="trajet-new-horaire-site"
                   className="block text-xs font-medium text-slate-700"
                 >
-                  Heure sur site
+                  {trajetForm.direction === "vers_centrale"
+                    ? "Heure d'arrivée sur site"
+                    : "Heure de départ du site"}
                 </label>
                 <input
                   id="trajet-new-horaire-site"
@@ -2620,7 +2817,7 @@ export default function TransportAdminPage() {
                   htmlFor="trajet-new-horaire-depart"
                   className="block text-xs font-medium text-slate-700"
                 >
-                  Départ théorique (opt.)
+                  Heure de départ navette (opt.)
                 </label>
                 <input
                   id="trajet-new-horaire-depart"
@@ -2641,117 +2838,170 @@ export default function TransportAdminPage() {
               </button>
             </div>
 
-            {/* Liste des horaires configurés */}
-            {trajetForm.horaires.length > 0 && (
-              <div className="space-y-2 pt-1">
-                {trajetForm.horaires.map((h, idx) => (
-                  <div
-                    key={`${h.heure_sur_site}-${idx}`}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm"
-                  >
-                    <span className="font-mono font-semibold text-slate-900">
-                      Site {formatHHMM(h.heure_sur_site)}
-                    </span>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <label className="inline-flex items-center gap-1.5 text-xs text-slate-600">
-                        <span>Surcharge départ</span>
-                        <input
-                          type="time"
-                          aria-label={`Départ théorique pour ${formatHHMM(h.heure_sur_site)}`}
-                          value={h.heure_depart_theorique}
-                          onChange={(event) =>
-                            handleUpdateHoraireOverride(idx, event.target.value)
-                          }
-                          className="h-8 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-                        />
-                      </label>
-                      {h.heure_depart_theorique && (
-                        <button
-                          type="button"
-                          onClick={() => handleUpdateHoraireOverride(idx, "")}
-                          className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-600 hover:bg-slate-100"
-                        >
-                          Auto
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveHoraire(idx)}
-                        aria-label={`Supprimer l'horaire ${formatHHMM(h.heure_sur_site)}`}
-                        className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-red-50 hover:text-red-600"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {/* Aperçu temps réel des horaires effectifs */}
+            {/* Liste unifiée des horaires (édition inline + chronologie avec temps et heures) */}
             {trajetPreview.horairesEffectifs.length > 0 && (
               <div className="space-y-2 pt-2 border-t border-slate-200">
-                <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                  Aperçu calculé en temps réel
-                </p>
-                <div className="space-y-2">
-                  {trajetPreview.horairesEffectifs.map((h, idx) => {
-                    const endpointLabel = trajetForm.parent_trajet_id ? "Relais" : "Service";
-                    const timelineParts: string[] = [];
-                    if (trajetForm.direction === "vers_centrale") {
-                      for (const p of h.passages_arrets) {
-                        timelineParts.push(`${p.arret_nom} (${formatHHMM(p.heure_passage)})`);
-                      }
+                {trajetPreview.horairesEffectifs.map((h, idx) => {
+                  const isEditingThis =
+                    !h.inherited_from_parent && editingHoraireIdx === idx;
+                  const endpointLabel = trajetForm.parent_trajet_id ? "Relais" : "Service";
+                  const siteTime = formatHHMM(h.heure_sur_site);
+                  const depTime = formatHHMM(h.heure_depart_effective);
+                  const firstStopTime =
+                    h.passages_arrets.length > 0
+                      ? formatHHMM(h.passages_arrets[0].heure_passage)
+                      : null;
+                  const timelineParts: string[] = [];
+                  if (trajetForm.direction === "vers_centrale") {
+                    h.passages_arrets.forEach((p, pIdx) => {
+                      const arretDelta =
+                        pIdx === 0
+                          ? 0
+                          : (trajetForm.arrets[pIdx]?.temps_precedent_minutes ?? 0);
+                      const hhmm = formatHHMM(p.heure_passage);
                       timelineParts.push(
-                        `${endpointLabel} (${formatHHMM(h.heure_correspondance ?? h.heure_sur_site)})`,
+                        pIdx === 0
+                          ? `${p.arret_nom} (${hhmm})`
+                          : `${p.arret_nom} (+${arretDelta}m · ${hhmm})`,
                       );
-                    } else {
+                    });
+                    timelineParts.push(
+                      `${endpointLabel} (+${Math.max(0, trajetForm.temps_vers_service_minutes || 0)}m · ${formatHHMM(h.heure_correspondance ?? h.heure_sur_site)})`,
+                    );
+                  } else {
+                    timelineParts.push(
+                      `${endpointLabel} (${formatHHMM(h.heure_correspondance ?? h.heure_depart_effective)})`,
+                    );
+                    h.passages_arrets.forEach((p, pIdx) => {
+                      const delta =
+                        pIdx === 0
+                          ? Math.max(0, trajetForm.temps_vers_service_minutes || 0)
+                          : (trajetForm.arrets[pIdx]?.temps_precedent_minutes ?? 0);
                       timelineParts.push(
-                        `${endpointLabel} (${formatHHMM(h.heure_correspondance ?? h.heure_depart_effective)})`,
+                        `${p.arret_nom} (+${delta}m · ${formatHHMM(p.heure_passage)})`,
                       );
-                      for (const p of h.passages_arrets) {
-                        timelineParts.push(`${p.arret_nom} (${formatHHMM(p.heure_passage)})`);
-                      }
-                    }
+                    });
+                  }
 
-                    return (
-                      <div
-                        key={`preview-${h.heure_sur_site}-${idx}`}
-                        className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs space-y-1"
-                      >
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono font-semibold text-slate-900">
-                            Site {formatHHMM(h.heure_sur_site)}
-                          </span>
-                          <span className="text-slate-400">·</span>
-                          <span className="font-mono text-slate-800">
-                            Dép. {formatHHMM(h.heure_depart_effective)}
-                          </span>
-                          <span
-                            className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                              h.is_manual_override
-                                ? "bg-amber-100 text-amber-800"
-                                : "bg-emerald-100 text-emerald-800"
-                            }`}
+                  return (
+                    <div
+                      key={`horaire-${h.heure_sur_site}-${idx}`}
+                      className="rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-xs space-y-1.5"
+                    >
+                      {isEditingThis ? (
+                        <div className="flex flex-wrap items-end gap-2">
+                          <div className="space-y-1">
+                            <label
+                              htmlFor={`edit-horaire-site-${idx}`}
+                              className="block text-[11px] font-medium text-slate-700"
+                            >
+                              {trajetForm.direction === "vers_centrale"
+                                ? "Heure d'arrivée sur site"
+                                : "Heure de départ du site"}
+                            </label>
+                            <input
+                              id={`edit-horaire-site-${idx}`}
+                              type="time"
+                              value={editHoraireSite}
+                              onChange={(event) => setEditHoraireSite(event.target.value)}
+                              className="h-9 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <label
+                              htmlFor={`edit-horaire-depart-${idx}`}
+                              className="block text-[11px] font-medium text-slate-700"
+                            >
+                              Heure de départ navette (opt.)
+                            </label>
+                            <input
+                              id={`edit-horaire-depart-${idx}`}
+                              type="time"
+                              value={editHoraireDepart}
+                              onChange={(event) => setEditHoraireDepart(event.target.value)}
+                              className="h-9 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleSaveEditHoraire}
+                            className="inline-flex h-9 items-center rounded-md bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600"
                           >
-                            {h.is_manual_override ? "Manuel" : "Auto"}
-                          </span>
-                          {h.inherited_from_parent && (
-                            <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-medium text-sky-800">
-                              Hérité
-                            </span>
-                          )}
-                          {h.heure_correspondance && (
-                            <span className="font-mono text-[11px] text-sky-700">
-                              Correspondance {formatHHMM(h.heure_correspondance)}
-                            </span>
+                            Valider
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleCancelEditHoraire}
+                            className="inline-flex h-9 items-center rounded-md border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                          >
+                            Annuler
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2 min-w-0">
+                            {trajetForm.direction === "vers_centrale" ? (
+                              <>
+                                <span className="font-mono font-semibold text-slate-900">
+                                  Arrivée site {siteTime}
+                                </span>
+                                <span className="text-slate-400">·</span>
+                                <span className="font-mono text-slate-800">
+                                  Départ navette {depTime}
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <span className="font-mono font-semibold text-slate-900">
+                                  Départ site {siteTime}
+                                </span>
+                                {depTime !== siteTime && (
+                                  <>
+                                    <span className="text-slate-400">·</span>
+                                    <span className="font-mono text-slate-800">
+                                      Départ navette {depTime}
+                                    </span>
+                                  </>
+                                )}
+                                {firstStopTime && (
+                                  <>
+                                    <span className="text-slate-400">·</span>
+                                    <span className="font-mono text-slate-800">
+                                      Arrivée 1er arrêt {firstStopTime}
+                                    </span>
+                                  </>
+                                )}
+                              </>
+                            )}
+                            {h.inherited_from_parent && (
+                              <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-medium text-sky-800">
+                                Hérité
+                              </span>
+                            )}
+                            {h.heure_correspondance && (
+                              <span className="font-mono text-[11px] text-sky-700">
+                                Relais {formatHHMM(h.heure_correspondance)}
+                              </span>
+                            )}
+                          </div>
+                          {!h.inherited_from_parent && (
+                            <div className="inline-flex items-center gap-1 shrink-0">
+                              <EditIconButton
+                                label={`Modifier l'horaire ${siteTime}`}
+                                onClick={() => handleStartEditHoraire(idx)}
+                              />
+                              <DeleteIconButton
+                                label={`Supprimer l'horaire ${siteTime}`}
+                                onClick={() => handleRemoveHoraire(idx)}
+                              />
+                            </div>
                           )}
                         </div>
-                        <div className="text-slate-600">{timelineParts.join(" → ")}</div>
-                      </div>
-                    );
-                  })}
-                </div>
+                      )}
+                      <div className="text-slate-600">{timelineParts.join(" → ")}</div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>

@@ -540,22 +540,47 @@ describe("Admin Transport — Référentiels, page_size & Trajets hiérarchiques
     await user.clear(deltaInput);
     await user.type(deltaInput, "15");
 
-    const linkInput = within(dialog).getByLabelText(/Temps dernier arrêt → Service/i);
+    const linkInput = within(dialog).getByLabelText(/Temps de trajet : dernier arrêt → Service/i);
+    expect(
+      within(dialog).getByText(
+        /Temps mis par la navette pour rejoindre le service depuis le dernier arrêt/i,
+      ),
+    ).toBeInTheDocument();
     await user.clear(linkInput);
     await user.type(linkInput, "30");
 
-    // Ajouter 07:00 (auto -> 06:15) et 19:00 (manuel -> 18:00)
-    await user.type(within(dialog).getByLabelText("Heure sur site"), "07:00");
+    // Absence des libellés confus ("Surcharge départ", bouton "Auto", badge "Manuel")
+    expect(within(dialog).queryByText(/Surcharge départ/i)).not.toBeInTheDocument();
+
+    // Ajouter 07:00 (auto -> 06:15) et 19:00 (départ 18:00), puis modifier 19:00 inline -> 18:05
+    await user.type(within(dialog).getByLabelText("Heure d'arrivée sur site"), "07:00");
     await user.click(within(dialog).getByRole("button", { name: /Ajouter l'horaire/i }));
 
-    await user.type(within(dialog).getByLabelText("Heure sur site"), "19:00");
-    await user.type(within(dialog).getByLabelText("Départ théorique (opt.)"), "18:00");
+    await user.type(within(dialog).getByLabelText("Heure d'arrivée sur site"), "19:00");
+    await user.type(within(dialog).getByLabelText("Heure de départ navette (opt.)"), "18:00");
     await user.click(within(dialog).getByRole("button", { name: /Ajouter l'horaire/i }));
 
-    // Aperçu temps réel visible
+    expect(within(dialog).queryByText(/Surcharge départ/i)).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Auto" })).not.toBeInTheDocument();
+    expect(within(dialog).queryByText("Manuel")).not.toBeInTheDocument();
+
+    // Modifier inline l'horaire 19:00 -> départ 18:05
+    await user.click(within(dialog).getByRole("button", { name: "Modifier l'horaire 19:00" }));
+    const editDepInput = within(dialog).getByLabelText("Heure de départ navette (opt.)", {
+      selector: "#edit-horaire-depart-1",
+    });
+    await user.clear(editDepInput);
+    await user.type(editDepInput, "18:05");
+    await user.click(within(dialog).getByRole("button", { name: "Valider" }));
+
+    // Aperçu temps réel visible avec temps de trajet ET heures d'arrivée
     expect(within(dialog).getByText(/Durée totale du tronçon : 45 min/i)).toBeInTheDocument();
-    expect(within(dialog).getByText(/Dép\. 06:15/)).toBeInTheDocument();
-    expect(within(dialog).getByText(/Dép\. 18:00/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Départ navette 06:15/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Départ navette 18:05/)).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/Gare Moselle \(\+15m · 06:30\)/),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText(/Service \(\+30m · 07:00\)/)).toBeInTheDocument();
 
     await user.click(within(dialog).getByRole("button", { name: "Créer" }));
     expect(await screen.findByText("Navette Matin")).toBeInTheDocument();
@@ -573,10 +598,22 @@ describe("Admin Transport — Référentiels, page_size & Trajets hiérarchiques
       arrets_ordonnes: [2, 1],
       horaires: [
         { heure_sur_site: "07:00", heure_depart_theorique: null },
-        { heure_sur_site: "19:00", heure_depart_theorique: "18:00" },
+        { heure_sur_site: "19:00", heure_depart_theorique: "18:05" },
       ],
       heure_depart: null,
     });
+
+    // Tableau : pas de badge "Manuel", temps de trajet + heure d'arrivée visibles dans Arrêts & durée
+    const createdParentRow = screen.getByText("Navette Matin").closest("tr")!;
+    expect(within(createdParentRow).queryByText("Manuel")).not.toBeInTheDocument();
+    expect(
+      within(createdParentRow).getByText(/Arrivée site 07:00 · Dép\. 06:15/),
+    ).toBeInTheDocument();
+    expect(
+      within(createdParentRow).getByText(
+        /Place des Cocotiers \(06:15\) → Gare Moselle \(\+15m · 06:30\) → Service \(\+30m · 07:00\)/,
+      ),
+    ).toBeInTheDocument();
 
     // 2. Création trajet fille héritant du parent
     await user.click(screen.getByRole("button", { name: "Nouveau trajet" }));
@@ -586,12 +623,14 @@ describe("Admin Transport — Référentiels, page_size & Trajets hiérarchiques
     await user.selectOptions(within(childDialog).getByLabelText(/Trajet parent/), "50");
 
     // Message d'héritage et aperçu calculé
-    expect(within(childDialog).getByText(/héritées automatiquement/i)).toBeInTheDocument();
+    expect(within(childDialog).getByText(/hérités automatiquement/i)).toBeInTheDocument();
     expect(within(childDialog).getAllByText("Hérité").length).toBeGreaterThanOrEqual(1);
-    const relaisInput = within(childDialog).getByLabelText(/Temps dernier arrêt → Relais parent/i);
+    const relaisInput = within(childDialog).getByLabelText(
+      /Temps de trajet : dernier arrêt → Relais parent/i,
+    );
     await user.clear(relaisInput);
     await user.type(relaisInput, "20");
-    expect(within(childDialog).getByText(/Dép\. 05:55/)).toBeInTheDocument();
+    expect(within(childDialog).getByText(/Départ navette 05:55/)).toBeInTheDocument();
 
     await user.click(within(childDialog).getByRole("button", { name: "Créer" }));
     expect(await screen.findByText("Navette Fille Nord")).toBeInTheDocument();
@@ -607,6 +646,49 @@ describe("Admin Transport — Référentiels, page_size & Trajets hiérarchiques
 
     expect(await within(confirmDialog).findByText(/Trajets fille \(1\)/i)).toBeInTheDocument();
     expect(within(confirmDialog).getByText("Navette Fille Nord")).toBeInTheDocument();
+    await user.click(within(confirmDialog).getByRole("button", { name: "Annuler" }));
+
+    // 4. Vérification du mode "Vers domicile" (libellés explicites + arrivée 1er arrêt)
+    await user.click(screen.getByRole("button", { name: "Nouveau trajet" }));
+    const retDialog = screen.getByRole("dialog", { name: "Nouveau trajet" });
+    await user.selectOptions(within(retDialog).getByLabelText(/^Service\s*\*/), "1");
+    await user.type(within(retDialog).getByLabelText(/^Nom\s*\*/), "Navette Soir");
+    await user.selectOptions(within(retDialog).getByLabelText(/^Direction\s*\*/), "vers_domicile");
+
+    expect(
+      within(retDialog).getByLabelText(/Temps de trajet : Service → 1er arrêt \(min\)/i),
+    ).toBeInTheDocument();
+    expect(
+      within(retDialog).getByText(
+        /Temps mis par la navette pour rejoindre le 1er arrêt depuis le service/i,
+      ),
+    ).toBeInTheDocument();
+    const retLinkInput = within(retDialog).getByLabelText(
+      /Temps de trajet : Service → 1er arrêt \(min\)/i,
+    );
+    await user.clear(retLinkInput);
+    await user.type(retLinkInput, "25");
+
+    const retAddSelect = within(retDialog).getByLabelText("Sélectionner un arrêt à ajouter");
+    await user.selectOptions(retAddSelect, "1");
+    await user.click(within(retDialog).getByRole("button", { name: /Ajouter l'arrêt/i }));
+
+    await user.type(within(retDialog).getByLabelText("Heure de départ du site"), "19:00");
+    await user.click(within(retDialog).getByRole("button", { name: /Ajouter l'horaire/i }));
+
+    expect(within(retDialog).getByText(/Arrivée 1er arrêt 19:25/)).toBeInTheDocument();
+    expect(
+      within(retDialog).getByText(/Service \(19:00\) → Gare Moselle \(\+25m · 19:25\)/),
+    ).toBeInTheDocument();
+
+    await user.click(within(retDialog).getByRole("button", { name: "Créer" }));
+    const retourRow = (await screen.findByText("Navette Soir")).closest("tr")!;
+    expect(
+      within(retourRow).getByText(/Départ site 19:00 · 1er arrêt 19:25/),
+    ).toBeInTheDocument();
+    expect(
+      within(retourRow).getByText(/Service \(19:00\) → Gare Moselle \(\+25m · 19:25\)/),
+    ).toBeInTheDocument();
   });
 
   it("crée une affectation agent → arrêt et affiche un conflit 409 CONFLICT_OVERLAP", async () => {
