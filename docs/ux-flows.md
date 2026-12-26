@@ -365,9 +365,9 @@ La page d'administration `/admin/affectations` regroupe **3 onglets** :
   → Arrêts : CRUD (nom, adresse, service) ; suppression protégée (`409 CONFLICT_IN_USE`)
   → Trajets : CRUD avec libellé « Vers service » / « Vers domicile » :
       • Hiérarchie optionnelle parent / fille (1 niveau, même service et direction, badge `Parent · N fille(s)` ou `↳ Fille de <nom>`)
-      • Arrêts ordonnés (↑/↓) avec `temps_precedent_minutes` (1er arrêt = `Départ 0 min`) + encart explicite `Temps de trajet : dernier arrêt → Service (min)` / `Temps de trajet : Service → 1er arrêt (min)` (ou `Relais parent`) + heures de passage sur chaque arrêt
+      • Arrêts ordonnés (↑/↓) avec `temps_precedent_minutes` (1er arrêt = `Départ 0 min`) + encart `Temps de trajet : dernier arrêt → Service (min)` en aller (ou `Relais parent` pour un trajet fille ; supprimé en retour parent) + heures de passage sur chaque arrêt
       • Horaires du trajet : libellé contextuel (`Heure d'arrivée sur site` en aller / `Heure de départ du site` en retour, utilisé pour la planification automatique) + `Heure de départ navette (opt.)` ; liste unifiée avec édition inline (Modifier / Supprimer, sans badges `Manuel`/`Auto` ni terme `Surcharge départ`) ou héritage auto du parent (bouton « Copier les horaires du parent »)
-      • Tableau : colonne `Horaires` (sans badge `Manuel`) et colonne `Arrêts & durée` affichant le temps de trajet ET l'heure d'arrivée à chaque arrêt (ex. `Arrêt (+15m · 06:30)`)
+      • Tableau : colonne `Horaires` compacte (heure de départ de la navette uniquement, + badge `Hérité` si applicable), colonne `Arrêts & durée` élargie (segments insécables avec temps de trajet ET heure d'arrivée à chaque arrêt), colonne `Service` compacte (code service avec nom complet au survol)
       • Suppression d'un parent bloquée (`409 CONFLICT_IN_USE`, liste des trajets fille)
   → Affectations Agents → Arrêts : CRUD périodique (hors `POSTE_VACANT`)
   → Emails : transporteur + interne

@@ -183,6 +183,14 @@ export default function TransportAdminPage() {
     return map;
   }, [services]);
 
+  const serviceCodeById = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const s of services) {
+      map.set(s.id, s.code);
+    }
+    return map;
+  }, [services]);
+
   const arretById = useMemo(() => {
     const map = new Map<number, ArretNavette>();
     for (const a of allArrets) {
@@ -708,10 +716,15 @@ export default function TransportAdminPage() {
             t.direction === newDirection &&
             t.parent_trajet_id === null,
         );
+      const nextParentId = parentStillValid ? prev.parent_trajet_id : "";
       return {
         ...prev,
         direction: newDirection,
-        parent_trajet_id: parentStillValid ? prev.parent_trajet_id : "",
+        parent_trajet_id: nextParentId,
+        temps_vers_service_minutes:
+          newDirection === "vers_domicile" && !nextParentId
+            ? 0
+            : prev.temps_vers_service_minutes,
       };
     });
   };
@@ -964,7 +977,10 @@ export default function TransportAdminPage() {
       parent_trajet_id: trajetForm.parent_trajet_id
         ? Number(trajetForm.parent_trajet_id)
         : null,
-      temps_vers_service_minutes: Math.max(0, trajetForm.temps_vers_service_minutes || 0),
+      temps_vers_service_minutes:
+        trajetForm.direction === "vers_domicile" && !trajetForm.parent_trajet_id
+          ? 0
+          : Math.max(0, trajetForm.temps_vers_service_minutes || 0),
       actif: trajetForm.actif,
       arrets: arretsPayload,
       arrets_ordonnes: arretsPayload.map((a) => a.arret_navette_id),
@@ -1688,25 +1704,25 @@ export default function TransportAdminPage() {
               <table className="min-w-full divide-y divide-slate-200 text-sm">
                 <thead className="bg-slate-50">
                   <tr>
-                    <th scope="col" className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap">
+                    <th scope="col" className="px-3 py-3 text-left font-semibold text-slate-700 whitespace-nowrap">
                       Nom
                     </th>
-                    <th scope="col" className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap">
+                    <th scope="col" className="px-3 py-3 text-left font-semibold text-slate-700 whitespace-nowrap">
                       Direction
                     </th>
-                    <th scope="col" className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap">
+                    <th scope="col" className="px-3 py-3 text-left font-semibold text-slate-700 whitespace-nowrap">
                       Horaires
                     </th>
-                    <th scope="col" className="px-4 py-3 text-left font-semibold text-slate-700">
+                    <th scope="col" className="px-4 py-3 text-left font-semibold text-slate-700 min-w-[360px] w-full">
                       Arrêts &amp; durée
                     </th>
-                    <th scope="col" className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap">
+                    <th scope="col" className="px-3 py-3 text-left font-semibold text-slate-700 whitespace-nowrap">
                       Service
                     </th>
-                    <th scope="col" className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap">
+                    <th scope="col" className="px-3 py-3 text-left font-semibold text-slate-700 whitespace-nowrap">
                       Actif
                     </th>
-                    <th scope="col" className="px-4 py-3 text-right font-semibold text-slate-700 whitespace-nowrap">
+                    <th scope="col" className="px-3 py-3 text-right font-semibold text-slate-700 whitespace-nowrap">
                       Actions
                     </th>
                   </tr>
@@ -1743,9 +1759,9 @@ export default function TransportAdminPage() {
                             }));
                       const tailMin = item.temps_vers_service_minutes ?? 0;
 
-                      const routeText = (() => {
+                      const routeSegmentsFallback = (() => {
                         if (details.length === 0) {
-                          return null;
+                          return [] as string[];
                         }
                         if (item.direction === "vers_centrale") {
                           const parts = details.map((d, idx) =>
@@ -1754,21 +1770,26 @@ export default function TransportAdminPage() {
                               : `${d.nom} (+${d.temps_precedent_minutes ?? 0}m)`,
                           );
                           parts.push(`${endpointLabel} (+${tailMin}m)`);
-                          return parts.join(" → ");
+                          return parts;
                         }
-                        const parts = [endpointLabel];
+                        const showStartEndpoint = isChild || tailMin > 0;
+                        const parts = showStartEndpoint ? [endpointLabel] : [];
                         details.forEach((d, idx) => {
-                          const delta =
-                            idx === 0 ? tailMin : (d.temps_precedent_minutes ?? 0);
-                          parts.push(`${d.nom} (+${delta}m)`);
+                          if (idx === 0 && !showStartEndpoint) {
+                            parts.push(d.nom);
+                          } else {
+                            const delta =
+                              idx === 0 ? tailMin : (d.temps_precedent_minutes ?? 0);
+                            parts.push(`${d.nom} (+${delta}m)`);
+                          }
                         });
-                        return parts.join(" → ");
+                        return parts;
                       })();
 
                       const effectiveSchedules = item.horaires_effectifs ?? [];
-                      const routeLines = (() => {
+                      const routeLinesSegments = (() => {
                         if (details.length === 0) {
-                          return [] as string[];
+                          return [] as string[][];
                         }
                         if (effectiveSchedules.length > 0) {
                           return effectiveSchedules.map((h) => {
@@ -1795,33 +1816,45 @@ export default function TransportAdminPage() {
                                   ? `${endpointLabel} (+${tailMin}m · ${endTime})`
                                   : `${endpointLabel} (+${tailMin}m)`,
                               );
-                              return parts.join(" → ");
+                              return parts;
                             }
+                            const showStartEndpoint = isChild || tailMin > 0;
                             const startTime = formatHHMM(
                               h.heure_correspondance ?? h.heure_depart_effective,
                             );
-                            const parts = [
-                              startTime ? `${endpointLabel} (${startTime})` : endpointLabel,
-                            ];
+                            const parts: string[] = showStartEndpoint
+                              ? [startTime ? `${endpointLabel} (${startTime})` : endpointLabel]
+                              : [];
                             details.forEach((d, idx) => {
-                              const delta =
-                                idx === 0 ? tailMin : (d.temps_precedent_minutes ?? 0);
                               const hhmm = passageByArret.get(d.id);
-                              parts.push(
-                                hhmm
-                                  ? `${d.nom} (+${delta}m · ${hhmm})`
-                                  : `${d.nom} (+${delta}m)`,
-                              );
+                              if (idx === 0 && !showStartEndpoint) {
+                                parts.push(hhmm ? `${d.nom} (${hhmm})` : d.nom);
+                              } else {
+                                const delta =
+                                  idx === 0 ? tailMin : (d.temps_precedent_minutes ?? 0);
+                                parts.push(
+                                  hhmm
+                                    ? `${d.nom} (+${delta}m · ${hhmm})`
+                                    : `${d.nom} (+${delta}m)`,
+                                );
+                              }
                             });
-                            return parts.join(" → ");
+                            return parts;
                           });
                         }
-                        return routeText ? [routeText] : [];
+                        return routeSegmentsFallback.length > 0 ? [routeSegmentsFallback] : [];
                       })();
+
+                      const fullServiceName =
+                        item.service_nom ??
+                        serviceNameById.get(item.service_id) ??
+                        `Service #${item.service_id}`;
+                      const serviceCodeLabel =
+                        serviceCodeById.get(item.service_id) ?? fullServiceName;
 
                       return (
                         <tr key={item.id} className="hover:bg-slate-50/80 transition-colors">
-                          <td className="px-4 py-3 whitespace-nowrap">
+                          <td className="px-3 py-3 whitespace-nowrap">
                             <div className="font-medium text-slate-900">{item.nom}</div>
                             {item.enfants && item.enfants.length > 0 && (
                               <div className="mt-1">
@@ -1841,7 +1874,7 @@ export default function TransportAdminPage() {
                               </div>
                             )}
                           </td>
-                          <td className="px-4 py-3 whitespace-nowrap">
+                          <td className="px-3 py-3 whitespace-nowrap">
                             <span
                               className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${
                                 item.direction === "vers_centrale"
@@ -1852,38 +1885,22 @@ export default function TransportAdminPage() {
                               {DIRECTION_LABELS[item.direction]}
                             </span>
                           </td>
-                          <td className="px-4 py-3 whitespace-nowrap">
+                          <td className="px-3 py-3 whitespace-nowrap">
                             {effectiveSchedules.length > 0 ? (
                               <div className="space-y-1">
-                                {effectiveSchedules.map((h, idx) => {
-                                  const siteTime = formatHHMM(h.heure_sur_site);
-                                  const depTime = formatHHMM(h.heure_depart_effective);
-                                  const firstStopTime =
-                                    h.passages_arrets && h.passages_arrets.length > 0
-                                      ? formatHHMM(h.passages_arrets[0].heure_passage)
-                                      : null;
-                                  const label =
-                                    item.direction === "vers_centrale"
-                                      ? `Arrivée site ${siteTime} · Dép. ${depTime}`
-                                      : firstStopTime
-                                        ? depTime !== siteTime
-                                          ? `Départ site ${siteTime} · Dép. ${depTime} · 1er arrêt ${firstStopTime}`
-                                          : `Départ site ${siteTime} · 1er arrêt ${firstStopTime}`
-                                        : `Départ site ${siteTime} · Dép. ${depTime}`;
-                                  return (
-                                    <div
-                                      key={`${h.heure_sur_site}-${idx}`}
-                                      className="flex items-center gap-1.5 font-mono text-xs text-slate-700"
-                                    >
-                                      <span>{label}</span>
-                                      {h.inherited_from_parent && (
-                                        <span className="rounded bg-sky-100 px-1.5 py-0.5 font-sans text-[10px] font-medium text-sky-800">
-                                          Hérité
-                                        </span>
-                                      )}
-                                    </div>
-                                  );
-                                })}
+                                {effectiveSchedules.map((h, idx) => (
+                                  <div
+                                    key={`${h.heure_sur_site}-${idx}`}
+                                    className="flex items-center gap-1.5 font-mono text-xs font-medium text-slate-800"
+                                  >
+                                    <span>{formatHHMM(h.heure_depart_effective)}</span>
+                                    {h.inherited_from_parent && (
+                                      <span className="rounded bg-sky-100 px-1.5 py-0.5 font-sans text-[10px] font-medium text-sky-800">
+                                        Hérité
+                                      </span>
+                                    )}
+                                  </div>
+                                ))}
                               </div>
                             ) : (
                               <span className="font-mono text-xs text-slate-700">
@@ -1891,12 +1908,24 @@ export default function TransportAdminPage() {
                               </span>
                             )}
                           </td>
-                          <td className="px-4 py-3 text-slate-600 max-w-lg">
-                            {routeLines.length > 0 ? (
-                              <div className="space-y-1">
-                                {routeLines.map((line, idx) => (
-                                  <div key={idx} className="text-xs leading-relaxed">
-                                    {line}
+                          <td className="px-4 py-3 text-slate-600 min-w-[360px] w-full">
+                            {routeLinesSegments.length > 0 ? (
+                              <div className="space-y-1.5">
+                                {routeLinesSegments.map((segments, idx) => (
+                                  <div
+                                    key={idx}
+                                    className="flex flex-wrap items-center gap-x-1 gap-y-0.5 text-xs leading-relaxed"
+                                  >
+                                    {segments.map((seg, sIdx) => (
+                                      <span key={sIdx} className="inline-flex items-center gap-1 whitespace-nowrap">
+                                        {sIdx > 0 && (
+                                          <span className="text-slate-400" aria-hidden="true">
+                                            →
+                                          </span>
+                                        )}
+                                        <span>{seg}</span>
+                                      </span>
+                                    ))}
                                   </div>
                                 ))}
                                 {item.duree_totale_minutes > 0 && (
@@ -1909,12 +1938,13 @@ export default function TransportAdminPage() {
                               <span className="text-slate-400">Aucun arrêt</span>
                             )}
                           </td>
-                          <td className="px-4 py-3 text-slate-700 whitespace-nowrap">
-                            {item.service_nom ??
-                              serviceNameById.get(item.service_id) ??
-                              `Service #${item.service_id}`}
+                          <td
+                            className="px-3 py-3 text-slate-700 whitespace-nowrap font-medium text-xs"
+                            title={fullServiceName}
+                          >
+                            {serviceCodeLabel}
                           </td>
-                          <td className="px-4 py-3 whitespace-nowrap">
+                          <td className="px-3 py-3 whitespace-nowrap">
                             <span
                               className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${
                                 item.actif
@@ -1925,7 +1955,7 @@ export default function TransportAdminPage() {
                               {item.actif ? "Actif" : "Inactif"}
                             </span>
                           </td>
-                          <td className="px-4 py-3 text-right whitespace-nowrap">
+                          <td className="px-3 py-3 text-right whitespace-nowrap">
                             <div className="inline-flex items-center gap-1">
                               <EditIconButton onClick={() => openEditTrajetModal(item)} />
                               <DeleteIconButton
@@ -2516,12 +2546,17 @@ export default function TransportAdminPage() {
                 id="trajet-parent"
                 value={trajetForm.parent_trajet_id}
                 disabled={editingTrajetHasEnfants || !trajetForm.service_id}
-                onChange={(event) =>
+                onChange={(event) => {
+                  const nextParentId = event.target.value;
                   setTrajetForm((prev) => ({
                     ...prev,
-                    parent_trajet_id: event.target.value,
-                  }))
-                }
+                    parent_trajet_id: nextParentId,
+                    temps_vers_service_minutes:
+                      prev.direction === "vers_domicile" && !nextParentId
+                        ? 0
+                        : prev.temps_vers_service_minutes,
+                  }));
+                }}
                 className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20 disabled:bg-slate-100 disabled:text-slate-500"
               >
                 <option value="">Aucun (trajet parent / principal)</option>
@@ -2594,22 +2629,18 @@ export default function TransportAdminPage() {
               </button>
             </div>
 
-            {/* Temps vers service (au-dessus pour vers_domicile) */}
-            {trajetForm.direction === "vers_domicile" && (
+            {/* Temps depuis relais parent (en vers_domicile, affiché uniquement pour un trajet fille) */}
+            {trajetForm.direction === "vers_domicile" && trajetForm.parent_trajet_id && (
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2.5">
                 <div className="space-y-0.5">
                   <label
                     htmlFor="trajet-temps-vers-service"
                     className="block text-sm font-medium text-amber-900"
                   >
-                    {trajetForm.parent_trajet_id
-                      ? "Temps de trajet : Relais parent → 1er arrêt (min)"
-                      : "Temps de trajet : Service → 1er arrêt (min)"}
+                    Temps de trajet : Relais parent → 1er arrêt (min)
                   </label>
                   <p className="text-xs text-amber-800">
-                    {trajetForm.parent_trajet_id
-                      ? "Temps mis par la navette pour rejoindre le 1er arrêt depuis le relais du trajet parent."
-                      : "Temps mis par la navette pour rejoindre le 1er arrêt depuis le service."}
+                    Temps mis par la navette pour rejoindre le 1er arrêt depuis le relais du trajet parent.
                   </p>
                 </div>
                 <input
@@ -2869,17 +2900,25 @@ export default function TransportAdminPage() {
                       `${endpointLabel} (+${Math.max(0, trajetForm.temps_vers_service_minutes || 0)}m · ${formatHHMM(h.heure_correspondance ?? h.heure_sur_site)})`,
                     );
                   } else {
-                    timelineParts.push(
-                      `${endpointLabel} (${formatHHMM(h.heure_correspondance ?? h.heure_depart_effective)})`,
-                    );
-                    h.passages_arrets.forEach((p, pIdx) => {
-                      const delta =
-                        pIdx === 0
-                          ? Math.max(0, trajetForm.temps_vers_service_minutes || 0)
-                          : (trajetForm.arrets[pIdx]?.temps_precedent_minutes ?? 0);
+                    const isChildForm = Boolean(trajetForm.parent_trajet_id);
+                    const safeTail = Math.max(0, trajetForm.temps_vers_service_minutes || 0);
+                    const showStartEndpoint = isChildForm || safeTail > 0;
+                    if (showStartEndpoint) {
                       timelineParts.push(
-                        `${p.arret_nom} (+${delta}m · ${formatHHMM(p.heure_passage)})`,
+                        `${endpointLabel} (${formatHHMM(h.heure_correspondance ?? h.heure_depart_effective)})`,
                       );
+                    }
+                    h.passages_arrets.forEach((p, pIdx) => {
+                      const hhmm = formatHHMM(p.heure_passage);
+                      if (pIdx === 0 && !showStartEndpoint) {
+                        timelineParts.push(`${p.arret_nom} (${hhmm})`);
+                      } else {
+                        const delta =
+                          pIdx === 0
+                            ? safeTail
+                            : (trajetForm.arrets[pIdx]?.temps_precedent_minutes ?? 0);
+                        timelineParts.push(`${p.arret_nom} (+${delta}m · ${hhmm})`);
+                      }
                     });
                   }
 
@@ -2963,7 +3002,7 @@ export default function TransportAdminPage() {
                                     </span>
                                   </>
                                 )}
-                                {firstStopTime && (
+                                {firstStopTime && firstStopTime !== siteTime && (
                                   <>
                                     <span className="text-slate-400">·</span>
                                     <span className="font-mono text-slate-800">
