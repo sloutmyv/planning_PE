@@ -51,36 +51,48 @@ def test_compute_period_bounds() -> None:
         date(2026, 1, 4),
     )
 
-    # 1m : J centré (J - 15j .. J + 15j = 31 jours)
+    # 1m : mois calendaire complet contenant reference_date
+    assert compute_period_bounds(date(2026, 1, 26), "1m") == (
+        date(2026, 1, 1),
+        date(2026, 1, 31),
+    )
     assert compute_period_bounds(date(2026, 4, 15), "1m") == (
-        date(2026, 3, 31),
+        date(2026, 4, 1),
         date(2026, 4, 30),
     )
     assert compute_period_bounds(date(2026, 2, 10), "1m") == (
-        date(2026, 1, 26),
-        date(2026, 2, 25),
+        date(2026, 2, 1),
+        date(2026, 2, 28),
     )
     assert compute_period_bounds(date(2024, 2, 10), "1m") == (
-        date(2024, 1, 26),
-        date(2024, 2, 25),
+        date(2024, 2, 1),
+        date(2024, 2, 29),
     )
     assert compute_period_bounds(date(2026, 1, 5), "1m") == (
-        date(2025, 12, 21),
-        date(2026, 1, 20),
+        date(2026, 1, 1),
+        date(2026, 1, 31),
     )
 
-    # 3m : J centré (J - 45j .. J + 45j = 91 jours)
+    # 3m : 3 mois calendaires complets à partir du mois de reference_date
+    assert compute_period_bounds(date(2026, 1, 26), "3m") == (
+        date(2026, 1, 1),
+        date(2026, 3, 31),
+    )
     assert compute_period_bounds(date(2026, 11, 15), "3m") == (
-        date(2026, 10, 1),
-        date(2026, 12, 30),
+        date(2026, 11, 1),
+        date(2027, 1, 31),
     )
     assert compute_period_bounds(date(2026, 12, 5), "3m") == (
-        date(2026, 10, 21),
-        date(2027, 1, 19),
+        date(2026, 12, 1),
+        date(2027, 2, 28),
     )
     assert compute_period_bounds(date(2024, 2, 10), "3m") == (
-        date(2023, 12, 27),
-        date(2024, 3, 26),
+        date(2024, 2, 1),
+        date(2024, 4, 30),
+    )
+    assert compute_period_bounds(date(2023, 12, 15), "3m") == (
+        date(2023, 12, 1),
+        date(2024, 2, 29),
     )
 
     with pytest.raises(ValueError):
@@ -485,7 +497,7 @@ async def test_planning_grid_ordering_inclusion_and_departure(
     assert grid["period"] == "1m"
     assert grid["reference_date"] == "2026-04-16"
     assert grid["period_start"] == "2026-04-01"
-    assert grid["period_end"] == "2026-05-01"
+    assert grid["period_end"] == "2026-04-30"
     assert grid["service"] == {"id": env["s1"].id, "code": "S_A", "nom": "Centrale Alpha"}
     assert grid["departement"] is None
     assert [(d["user_id"], d["date"], d["regle"]) for d in grid["deviations"]] == [
@@ -595,7 +607,7 @@ async def test_planning_grid_filters(
         "CP",
     ]
 
-    # Période 3m centrée sur 2026-03-10 (2026-01-24 .. 2026-04-24) : inclut le 2026-03-31 ET ceux d'avril
+    # Période 3m sur 2026-03-10 (2026-03-01 .. 2026-05-31) : inclut le 2026-03-31 ET ceux d'avril
     res_3m = await api_client.get(
         "/api/v1/planning/departement",
         params={
@@ -607,8 +619,8 @@ async def test_planning_grid_filters(
     )
     assert res_3m.status_code == 200
     grid_3m = res_3m.json()
-    assert grid_3m["period_start"] == "2026-01-24"
-    assert grid_3m["period_end"] == "2026-04-24"
+    assert grid_3m["period_start"] == "2026-03-01"
+    assert grid_3m["period_end"] == "2026-05-31"
     assert [a["date"] for a in grid_3m["rows"][0]["assignments"]] == [
         "2026-03-31",
         "2026-04-02",
@@ -767,7 +779,7 @@ async def test_planning_grid_holidays_and_multi_slot_ordering(
     )
     await db_session.commit()
 
-    # 1. Avril 2026 (centré 16/04 -> 01/04..01/05) sur s1 : inclut 06/04 (s1) et 01/05 (dédupliqué), exclut 14/04 (s2)
+    # 1. Avril 2026 complet (01/04..30/04) sur s1 : inclut 06/04 (s1), exclut 14/04 (s2) et 01/05
     res_s1 = await api_client.get(
         "/api/v1/planning/departement",
         params={"date": "2026-04-16", "period": "1m", "service_id": env["s1"].id},
@@ -776,6 +788,17 @@ async def test_planning_grid_holidays_and_multi_slot_ordering(
     assert res_s1.status_code == 200
     grid_s1 = res_s1.json()
     assert grid_s1["holidays"] == [
+        {"date": "2026-04-06", "nom": "Lundi de Pâques"},
+    ]
+
+    # 1b. Période 3m (01/04..30/06) sur s1 : inclut 06/04 (s1) et 01/05 (dédupliqué global + s1), exclut 14/04 (s2)
+    res_s1_3m = await api_client.get(
+        "/api/v1/planning/departement",
+        params={"date": "2026-04-16", "period": "3m", "service_id": env["s1"].id},
+        headers=headers,
+    )
+    assert res_s1_3m.status_code == 200
+    assert res_s1_3m.json()["holidays"] == [
         {"date": "2026-04-06", "nom": "Lundi de Pâques"},
         {"date": "2026-05-01", "nom": "Fête du Travail"},
     ]

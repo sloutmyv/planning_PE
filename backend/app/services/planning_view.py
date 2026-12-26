@@ -1,4 +1,5 @@
 """Service de consultation du planning (métadonnées et grille par période)."""
+import calendar
 from datetime import date, time, timedelta
 from typing import Any
 
@@ -38,9 +39,16 @@ def compute_period_bounds(reference_date: date, period: str) -> tuple[date, date
         start = reference_date - timedelta(days=reference_date.weekday())
         return start, start + timedelta(days=6)
     if period == "1m":
-        return reference_date - timedelta(days=15), reference_date + timedelta(days=15)
+        start = reference_date.replace(day=1)
+        last_day = calendar.monthrange(reference_date.year, reference_date.month)[1]
+        return start, reference_date.replace(day=last_day)
     if period == "3m":
-        return reference_date - timedelta(days=45), reference_date + timedelta(days=45)
+        start = reference_date.replace(day=1)
+        total_months = (reference_date.year * 12 + (reference_date.month - 1)) + 2
+        end_year, end_month_zero = divmod(total_months, 12)
+        end_month = end_month_zero + 1
+        last_day = calendar.monthrange(end_year, end_month)[1]
+        return start, date(end_year, end_month, last_day)
     raise ValueError(f"Période invalide : {period}")
 
 

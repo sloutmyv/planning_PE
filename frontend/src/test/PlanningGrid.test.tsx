@@ -3,6 +3,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppRoutes } from "../App";
 import { AuthProvider } from "../context/AuthContext";
+import CalendarGrid from "../components/planning/CalendarGrid";
 import type { AuthUser, TokenResponse } from "../lib/api";
 import type { PlanningGrid, PlanningMeta } from "../lib/planningApi";
 
@@ -1707,6 +1708,72 @@ describe("Planning PE — Grille planning basique", () => {
         writable: true,
       });
       clickSpy.mockRestore();
+    }
+  });
+
+  it("affiche le mois calendaire complet, remet scrollLeft à 0 hors jour J et centre le jour J quand il est visible", () => {
+    const clientWidthSpy = vi
+      .spyOn(HTMLElement.prototype, "clientWidth", "get")
+      .mockReturnValue(800);
+    const offsetLeftSpy = vi
+      .spyOn(HTMLElement.prototype, "offsetLeft", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.tagName === "TH" && this.textContent === "Lun 26/01/26") {
+          return 1200;
+        }
+        return 0;
+      });
+    const offsetWidthSpy = vi
+      .spyOn(HTMLElement.prototype, "offsetWidth", "get")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.tagName === "TH" && this.textContent === "Lun 26/01/26") {
+          return 88;
+        }
+        return 0;
+      });
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      // 1. Jour J hors janvier 2026 (ex. 26/12/2026) -> les 31 jours sont affichés et scrollLeft = 0
+      vi.setSystemTime(new Date(2026, 11, 26, 10, 0, 0));
+      const januaryGrid = makeGrid({
+        period: "1m",
+        reference_date: "2026-01-15",
+        period_start: "2026-01-01",
+        period_end: "2026-01-31",
+      });
+
+      const { container, rerender, unmount } = render(<CalendarGrid grid={januaryGrid} />);
+      const scrollContainer = container.firstElementChild as HTMLDivElement;
+      scrollContainer.scrollLeft = 450;
+
+      expect(screen.getByText("Jeu 01/01/26")).toBeInTheDocument();
+      expect(screen.getByText("Sam 31/01/26")).toBeInTheDocument();
+      expect(screen.getAllByTitle("07-19")).toHaveLength(31);
+
+      // Force le déclenchement de l'effet via reference_date lorsque le jour J n'est pas visible
+      rerender(<CalendarGrid grid={{ ...januaryGrid, reference_date: "2026-01-26" }} />);
+      expect(scrollContainer.scrollLeft).toBe(0);
+      unmount();
+
+      // 2. Jour J dans janvier 2026 (26/01/2026) -> scrollLeft centré sur la colonne du jour J
+      vi.setSystemTime(new Date(2026, 0, 26, 10, 0, 0));
+      const todayView = render(
+        <CalendarGrid
+          grid={{
+            ...januaryGrid,
+            reference_date: "2026-01-26",
+          }}
+        />,
+      );
+      const todayScrollContainer = todayView.container.firstElementChild as HTMLDivElement;
+      // 1200 - 362 - (800 - 362 - 88) / 2 = 838 - 175 = 663
+      expect(todayScrollContainer.scrollLeft).toBe(663);
+    } finally {
+      vi.useRealTimers();
+      clientWidthSpy.mockRestore();
+      offsetLeftSpy.mockRestore();
+      offsetWidthSpy.mockRestore();
     }
   });
 });

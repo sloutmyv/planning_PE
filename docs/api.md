@@ -181,7 +181,7 @@ Vue planning par service / département (page d'accueil `/planning`). Cloisonné
 | Param | Type | Défaut | Description |
 |-------|------|--------|-------------|
 | date | date | aujourd'hui | Jour de référence (`reference_date`) |
-| period | string | `1m` | `1j`, `1w`, `1m` (`J ± 15j`), `3m` (`J ± 45j`) |
+| period | string | `1m` | `1j`, `1w`, `1m` (mois calendaire complet), `3m` (3 mois calendaires complets) |
 | service_id | int | service de l'utilisateur | Service |
 | departement_id | int | — | Filtre département |
 | equipe_id | int | — | Filtre équipe |
@@ -189,9 +189,9 @@ Vue planning par service / département (page d'accueil `/planning`). Cloisonné
 | type_horaire_id | int | — | Filtre type horaire |
 | include_deviations | bool | `true` | Inclut le calcul de `deviations` dans la réponse (l'UI passe `false` tant que les alertes de dépassement d'heures sont temporairement suspendues) |
 
-**Bornes centrées sur `reference_date`** :
-- `1m` : `period_start = reference_date - 15j`, `period_end = reference_date + 15j`.
-- `3m` : `period_start = reference_date - 45j`, `period_end = reference_date + 45j`.
+**Bornes calendaires sur `reference_date`** :
+- `1m` : mois calendaire complet contenant `reference_date` (du 1er au dernier jour du mois).
+- `3m` : 3 mois calendaires complets à partir du mois de `reference_date` (du 1er du mois `M` au dernier jour du mois `M+2`).
 
 **Jours fériés (`holidays: list[PlanningHolidayOut]`)** : liste des jours fériés (`date`, `nom`) développés sur la plage `[period_start, period_end]`, même si aucun plan de roulement ne remplace le férié.
 
@@ -200,8 +200,8 @@ Vue planning par service / département (page d'accueil `/planning`). Cloisonné
 {
   "period": "1m",
   "reference_date": "2026-12-15",
-  "period_start": "2026-11-30",
-  "period_end": "2026-12-30",
+  "period_start": "2026-12-01",
+  "period_end": "2026-12-31",
   "service": {"id": 1, "code": "PRONY", "nom": "Centrale Prony"},
   "departement": {"id": 2, "code": "EXP", "nom": "Exploitation", "service_id": 1, "ordre": 10},
   "holidays": [

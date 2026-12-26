@@ -326,21 +326,27 @@ export default function CalendarGrid({
 
   const targetDayIso = useMemo(() => {
     const todayDay = days.find((d) => d.isToday);
-    if (todayDay) return todayDay.iso;
-    return grid.reference_date;
-  }, [days, grid.reference_date]);
+    return todayDay ? todayDay.iso : null;
+  }, [days]);
 
   useEffect(() => {
     const container = containerRef.current;
+    if (!container) return;
+
+    if (!targetDayIso) {
+      container.scrollLeft = 0;
+      return;
+    }
+
     const th = targetDayThRef.current;
-    if (!container || !th) return;
+    if (!th) return;
 
     const scrollLeft = Math.max(
       0,
       th.offsetLeft - STICKY_WIDTH - (container.clientWidth - STICKY_WIDTH - th.offsetWidth) / 2,
     );
     container.scrollLeft = scrollLeft;
-  }, [grid.period, grid.period_start, grid.period_end, grid.reference_date, grid.rows.length]);
+  }, [grid.period, grid.period_start, grid.period_end, grid.reference_date, grid.rows.length, targetDayIso]);
 
   const holidaysByIso = useMemo(() => {
     const map = new Map<string, string[]>();
@@ -505,7 +511,7 @@ export default function CalendarGrid({
               return (
                 <th
                   key={day.iso}
-                  ref={day.iso === targetDayIso ? targetDayThRef : undefined}
+                  ref={targetDayIso !== null && day.iso === targetDayIso ? targetDayThRef : undefined}
                   scope="colgroup"
                   colSpan={2}
                   title={title}
