@@ -181,7 +181,9 @@ Vue planning par service / département (page d'accueil `/planning`). Cloisonné
 | Param | Type | Défaut | Description |
 |-------|------|--------|-------------|
 | date | date | aujourd'hui | Jour de référence (`reference_date`) |
-| period | string | `1m` | `1j`, `1w`, `1m` (mois calendaire complet), `3m` (3 mois calendaires complets) |
+| period | string | `1m` (`custom` si `start_date`/`end_date` fournis sans `period`) | `1j`, `1w`, `1m` (mois calendaire complet), `3m` (3 mois calendaires complets), `1y` (année calendaire complète), `custom` |
+| start_date | date | — | Date de début inclusive (à fournir avec `end_date`, max 366 jours inclus) |
+| end_date | date | — | Date de fin inclusive (`>= start_date`, max 366 jours inclus) |
 | service_id | int | service de l'utilisateur | Service |
 | departement_id | int | — | Filtre département |
 | equipe_id | int | — | Filtre équipe |
@@ -189,9 +191,11 @@ Vue planning par service / département (page d'accueil `/planning`). Cloisonné
 | type_horaire_id | int | — | Filtre type horaire |
 | include_deviations | bool | `true` | Inclut le calcul de `deviations` dans la réponse (l'UI passe `false` tant que les alertes de dépassement d'heures sont temporairement suspendues) |
 
-**Bornes calendaires sur `reference_date`** :
+**Bornes calendaires sur `reference_date` (hors `start_date`/`end_date`)** :
 - `1m` : mois calendaire complet contenant `reference_date` (du 1er au dernier jour du mois).
 - `3m` : 3 mois calendaires complets à partir du mois de `reference_date` (du 1er du mois `M` au dernier jour du mois `M+2`).
+- `1y` : année calendaire complète (`01/01` → `31/12`, 366 jours en année bissextile).
+- `start_date` / `end_date` : bornes explicites inclusives (validation `422` si une seule borne est fournie, si `end_date < start_date`, si l'amplitude dépasse 366 jours ou si `period=custom` sans bornes).
 
 **Jours fériés (`holidays: list[PlanningHolidayOut]`)** : liste des jours fériés (`date`, `nom`) développés sur la plage `[period_start, period_end]`, même si aucun plan de roulement ne remplace le férié.
 

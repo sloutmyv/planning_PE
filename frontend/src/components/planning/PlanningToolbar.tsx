@@ -1,62 +1,13 @@
 import { useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight, Plus, RotateCcw, SlidersHorizontal } from "lucide-react";
-import type { PlanningMeta, PlanningPeriod, PlanningViewMode } from "../../lib/planningApi";
-
-const PERIOD_OPTIONS: { value: PlanningPeriod; label: string }[] = [
-  { value: "1j", label: "1j" },
-  { value: "1w", label: "1 sem." },
-  { value: "1m", label: "1 mois" },
-  { value: "3m", label: "3 mois" },
-];
-
-function parseIsoDateUtc(iso: string): Date | null {
-  const parts = iso.split("-");
-  if (parts.length !== 3) return null;
-  const year = Number(parts[0]);
-  const month = Number(parts[1]);
-  const day = Number(parts[2]);
-  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) {
-    return null;
-  }
-  return new Date(Date.UTC(year, month - 1, day));
-}
-
-function formatNumericDateFr(iso: string): string {
-  const parts = iso.split("-");
-  if (parts.length !== 3) return iso;
-  return `${parts[2]}/${parts[1]}/${parts[0]}`;
-}
-
-function formatPeriodLabel(
-  period: PlanningPeriod,
-  periodStart: string | null,
-  periodEnd: string | null,
-): string {
-  if (!periodStart || !periodEnd) return "";
-
-  if (period === "1m") {
-    const startDate = parseIsoDateUtc(periodStart);
-    if (startDate) {
-      const formatted = new Intl.DateTimeFormat("fr-FR", {
-        month: "long",
-        year: "numeric",
-        timeZone: "UTC",
-      }).format(startDate);
-      return formatted.charAt(0).toUpperCase() + formatted.slice(1);
-    }
-  }
-
-  if (period === "1j" || periodStart === periodEnd) {
-    return formatNumericDateFr(periodStart);
-  }
-
-  return `${formatNumericDateFr(periodStart)} → ${formatNumericDateFr(periodEnd)}`;
-}
+import { PERIOD_PRESETS, type PeriodPreset } from "../../lib/periodRange";
+import type { PlanningMeta, PlanningViewMode } from "../../lib/planningApi";
 
 export interface PlanningToolbarProps {
-  period: PlanningPeriod;
-  periodStart: string | null;
-  periodEnd: string | null;
+  periodPreset: PeriodPreset;
+  startDate: string;
+  endDate: string;
+  isRangeInvalid: boolean;
   viewMode: PlanningViewMode;
   isAdmin: boolean;
   canAddSlot: boolean;
@@ -67,7 +18,9 @@ export interface PlanningToolbarProps {
   equipeId: number | null;
   posteId: number | null;
   typeHoraireId: number | null;
-  onPeriodChange: (period: PlanningPeriod) => void;
+  onSelectPreset: (preset: Exclude<PeriodPreset, "custom">) => void;
+  onStartDateChange: (value: string) => void;
+  onEndDateChange: (value: string) => void;
   onViewModeChange: (viewMode: PlanningViewMode) => void;
   onPrev: () => void;
   onNext: () => void;
@@ -86,9 +39,10 @@ function parseOptionalSelectId(value: string): number | null {
 }
 
 export default function PlanningToolbar({
-  period,
-  periodStart,
-  periodEnd,
+  periodPreset,
+  startDate,
+  endDate,
+  isRangeInvalid,
   viewMode,
   isAdmin,
   canAddSlot,
@@ -99,7 +53,9 @@ export default function PlanningToolbar({
   equipeId,
   posteId,
   typeHoraireId,
-  onPeriodChange,
+  onSelectPreset,
+  onStartDateChange,
+  onEndDateChange,
   onViewModeChange,
   onPrev,
   onNext,
@@ -137,8 +93,6 @@ export default function PlanningToolbar({
 
   const hasAnyResettableFilter = activeFilterCount > 0 || (isAdmin && serviceId !== null);
 
-  const periodLabel = formatPeriodLabel(period, periodStart, periodEnd);
-
   const serviceIndicatorLabel =
     serviceId !== null
       ? (services.find((service) => service.id === serviceId)?.nom ??
@@ -153,8 +107,8 @@ export default function PlanningToolbar({
       aria-label="Navigation et filtres du planning"
       className="rounded-xl border border-slate-200 bg-white shadow-sm"
     >
-      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
-        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <span
             data-testid="service-indicator"
             className="inline-flex h-8 items-center rounded-md border border-slate-200 bg-slate-100 px-2.5 text-xs font-medium text-slate-700 whitespace-nowrap"
@@ -162,53 +116,88 @@ export default function PlanningToolbar({
             {serviceIndicatorLabel}
           </span>
 
-          <div
-            role="group"
-            aria-label="Période affichée"
-            className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5"
-          >
-            {PERIOD_OPTIONS.map((option) => {
-              const isActive = period === option.value;
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  aria-pressed={isActive}
-                  onClick={() => onPeriodChange(option.value)}
-                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500 ${
-                    isActive
-                      ? "bg-white text-slate-900 shadow-sm"
-                      : "text-slate-600 hover:text-slate-900"
-                  }`}
-                >
-                  {option.label}
-                </button>
-              );
-            })}
-          </div>
-
           <div className="flex items-center gap-1">
             <button
               type="button"
               aria-label="Période précédente"
+              disabled={isRangeInvalid}
               onClick={onPrev}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <ChevronLeft className="h-4 w-4" aria-hidden="true" />
             </button>
+
+            <div
+              role="group"
+              aria-label="Granularité de période"
+              className="inline-flex overflow-hidden rounded-md border border-slate-300 divide-x divide-slate-300"
+            >
+              {PERIOD_PRESETS.map((preset) => {
+                const isActive = periodPreset === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    aria-pressed={isActive}
+                    onClick={() => onSelectPreset(preset.id)}
+                    className={`h-8 px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus:relative focus:z-10 focus:outline-none focus:ring-2 focus:ring-blue-500 ${
+                      isActive
+                        ? "bg-slate-900 text-white"
+                        : "bg-white text-slate-700 hover:bg-slate-50"
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+
             <button
               type="button"
               aria-label="Période suivante"
+              disabled={isRangeInvalid}
               onClick={onNext}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <ChevronRight className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
 
-          {periodLabel && (
-            <span className="text-sm font-semibold text-slate-900 min-w-[140px]">
-              {periodLabel}
+          <div className="inline-flex items-center gap-1.5">
+            <label
+              htmlFor="planning-start-date"
+              className="text-xs font-medium text-slate-600"
+            >
+              Du
+            </label>
+            <input
+              id="planning-start-date"
+              type="date"
+              value={startDate}
+              onChange={(event) => onStartDateChange(event.target.value)}
+              className="h-8 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+            />
+          </div>
+
+          <div className="inline-flex items-center gap-1.5">
+            <label
+              htmlFor="planning-end-date"
+              className="text-xs font-medium text-slate-600"
+            >
+              Au
+            </label>
+            <input
+              id="planning-end-date"
+              type="date"
+              value={endDate}
+              onChange={(event) => onEndDateChange(event.target.value)}
+              className="h-8 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+            />
+          </div>
+
+          {periodPreset === "custom" && (
+            <span className="inline-flex h-8 items-center rounded-md border border-slate-200 bg-slate-100 px-2 text-xs font-medium text-slate-600 whitespace-nowrap">
+              Personnalisée
             </span>
           )}
         </div>

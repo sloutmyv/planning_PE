@@ -95,6 +95,16 @@ def test_compute_period_bounds() -> None:
         date(2024, 2, 29),
     )
 
+    # 1y : année calendaire complète
+    assert compute_period_bounds(date(2026, 6, 15), "1y") == (
+        date(2026, 1, 1),
+        date(2026, 12, 31),
+    )
+    assert compute_period_bounds(date(2024, 2, 10), "1y") == (
+        date(2024, 1, 1),
+        date(2024, 12, 31),
+    )
+
     with pytest.raises(ValueError):
         compute_period_bounds(date(2026, 4, 15), "6m")
 
@@ -1115,3 +1125,93 @@ async def test_replacement_on_same_poste_shows_two_rows_only_during_overlap(
         r for r in res_after.json()["rows"] if r["poste_id"] == env["p_rondier"].id
     ]
     assert [r["user_id"] for r in rows_after] == [vacant.id]
+
+
+@pytest.mark.asyncio
+async def test_planning_grid_custom_date_range_and_1y(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Vérifie start_date/end_date, la période 1y (dont bissextile 366j) et les validations 422."""
+    env = await _seed_view_env(db_session)
+    headers = _auth_headers(env["admin"])
+
+    # 1. Plage personnalisée sans period -> period == "custom"
+    res_custom = await api_client.get(
+        "/api/v1/planning/departement",
+        params={
+            "start_date": "2026-03-31",
+            "end_date": "2026-04-03",
+            "equipe_id": env["t1_a"].id,
+        },
+        headers=headers,
+    )
+    assert res_custom.status_code == 200
+    body_custom = res_custom.json()
+    assert body_custom["period"] == "custom"
+    assert body_custom["period_start"] == "2026-03-31"
+    assert body_custom["period_end"] == "2026-04-03"
+    assert [a["date"] for a in body_custom["rows"][0]["assignments"]] == [
+        "2026-03-31",
+        "2026-04-02",
+        "2026-04-02",
+    ]
+
+    # 2. Période 1y bissextile complète (366 jours inclus)
+    res_1y_leap = await api_client.get(
+        "/api/v1/planning/departement",
+        params={
+            "date": "2024-05-10",
+            "period": "1y",
+            "service_id": env["s1"].id,
+        },
+        headers=headers,
+    )
+    assert res_1y_leap.status_code == 200
+    body_1y = res_1y_leap.json()
+    assert body_1y["period"] == "1y"
+    assert body_1y["period_start"] == "2024-01-01"
+    assert body_1y["period_end"] == "2024-12-31"
+
+    # 3. Erreur 422 : start_date seul
+    res_only_start = await api_client.get(
+        "/api/v1/planning/departement",
+        params={"start_date": "2026-04-01", "service_id": env["s1"].id},
+        headers=headers,
+    )
+    assert res_only_start.status_code == 422
+    assert res_only_start.json()["field"] == "end_date"
+
+    # 4. Erreur 422 : end_date < start_date
+    res_inverted = await api_client.get(
+        "/api/v1/planning/departement",
+        params={
+            "start_date": "2026-04-10",
+            "end_date": "2026-04-01",
+            "service_id": env["s1"].id,
+        },
+        headers=headers,
+    )
+    assert res_inverted.status_code == 422
+    assert res_inverted.json()["field"] == "end_date"
+
+    # 5. Erreur 422 : dépassement > 366 jours inclus (367 jours)
+    res_too_long = await api_client.get(
+        "/api/v1/planning/departement",
+        params={
+            "start_date": "2024-01-01",
+            "end_date": "2025-01-01",
+            "service_id": env["s1"].id,
+        },
+        headers=headers,
+    )
+    assert res_too_long.status_code == 422
+    assert res_too_long.json()["field"] == "end_date"
+
+    # 6. Erreur 422 : period=custom sans bornes
+    res_custom_missing = await api_client.get(
+        "/api/v1/planning/departement",
+        params={"period": "custom", "service_id": env["s1"].id},
+        headers=headers,
+    )
+    assert res_custom_missing.status_code == 422
+    assert res_custom_missing.json()["field"] == "start_date"

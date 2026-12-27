@@ -23,6 +23,15 @@ import { useAuth } from "../context/AuthContext";
 import { ApiError, type UserRole } from "../lib/api";
 import { downloadPdfExport, type PdfExportType } from "../lib/exportApi";
 import {
+  countRangeDays,
+  formatDateIsoLocal,
+  getRangeForPreset,
+  getTodayLocal,
+  parseIsoDateLocal,
+  shiftRange,
+  type PeriodPreset,
+} from "../lib/periodRange";
+import {
   getPlanningGrid,
   getPlanningMeta,
   type AssignmentOut,
@@ -43,13 +52,31 @@ const ROLE_LABELS: Record<UserRole, string> = {
   agent: "Exécutant",
 };
 
-const VALID_PERIODS: readonly PlanningPeriod[] = ["1j", "1w", "1m", "3m"];
+const MAX_PLANNING_SPAN_DAYS = 366;
 
-function parsePeriodParam(value: string | null): PlanningPeriod {
-  if (value && (VALID_PERIODS as readonly string[]).includes(value)) {
+const API_PERIOD_TO_PRESET: Record<PlanningPeriod, PeriodPreset> = {
+  "1j": "day",
+  "1w": "week",
+  "1m": "month",
+  "3m": "quarter",
+  "1y": "year",
+  custom: "custom",
+};
+
+const PRESET_TO_API_PERIOD: Record<PeriodPreset, PlanningPeriod> = {
+  day: "1j",
+  week: "1w",
+  month: "1m",
+  quarter: "3m",
+  year: "1y",
+  custom: "custom",
+};
+
+function parseApiPeriodParam(value: string | null): PlanningPeriod | null {
+  if (value && Object.prototype.hasOwnProperty.call(API_PERIOD_TO_PRESET, value)) {
     return value as PlanningPeriod;
   }
-  return "1m";
+  return null;
 }
 
 function parsePositiveIntParam(value: string | null): number | null {
@@ -58,72 +85,40 @@ function parsePositiveIntParam(value: string | null): number | null {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
-function parseIsoDateUtc(iso: string): Date | null {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
-  if (!match) return null;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const date = new Date(Date.UTC(year, month - 1, day));
+function resolveInitialPeriodState(searchParams: URLSearchParams): {
+  preset: PeriodPreset;
+  startDate: string;
+  endDate: string;
+} {
+  const apiPeriod = parseApiPeriodParam(searchParams.get("period"));
+  const urlStart = searchParams.get("start_date");
+  const urlEnd = searchParams.get("end_date");
   if (
-    date.getUTCFullYear() !== year ||
-    date.getUTCMonth() !== month - 1 ||
-    date.getUTCDate() !== day
+    urlStart &&
+    urlEnd &&
+    parseIsoDateLocal(urlStart) !== null &&
+    parseIsoDateLocal(urlEnd) !== null &&
+    urlEnd >= urlStart
   ) {
-    return null;
+    return {
+      preset: apiPeriod ? API_PERIOD_TO_PRESET[apiPeriod] : "custom",
+      startDate: urlStart,
+      endDate: urlEnd,
+    };
   }
-  return date;
-}
 
-function parseDateParam(value: string | null): string | null {
-  if (!value) return null;
-  return parseIsoDateUtc(value) ? value : null;
-}
-
-function formatUtcIso(date: Date): string {
-  const year = date.getUTCFullYear();
-  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
-  const day = String(date.getUTCDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
-function getTodayIsoLocal(): string {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, "0");
-  const day = String(now.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
-function addMonthsClampedUtc(date: Date, deltaMonths: number): Date {
-  const totalMonths = date.getUTCFullYear() * 12 + date.getUTCMonth() + deltaMonths;
-  const targetYear = Math.floor(totalMonths / 12);
-  const targetMonth = ((totalMonths % 12) + 12) % 12;
-  const lastDayOfTargetMonth = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
-  const targetDay = Math.min(date.getUTCDate(), lastDayOfTargetMonth);
-  return new Date(Date.UTC(targetYear, targetMonth, targetDay));
-}
-
-export function shiftReferenceDate(
-  iso: string,
-  period: PlanningPeriod,
-  direction: -1 | 1,
-): string {
-  const parsed = parseIsoDateUtc(iso);
-  if (!parsed) return iso;
-
-  switch (period) {
-    case "1j":
-      parsed.setUTCDate(parsed.getUTCDate() + direction);
-      return formatUtcIso(parsed);
-    case "1w":
-      parsed.setUTCDate(parsed.getUTCDate() + 7 * direction);
-      return formatUtcIso(parsed);
-    case "1m":
-      return formatUtcIso(addMonthsClampedUtc(parsed, direction));
-    case "3m":
-      return formatUtcIso(addMonthsClampedUtc(parsed, 3 * direction));
-  }
+  const rawPreset =
+    apiPeriod && apiPeriod !== "custom" ? API_PERIOD_TO_PRESET[apiPeriod] : "month";
+  const mappedPreset: Exclude<PeriodPreset, "custom"> =
+    rawPreset === "custom" ? "month" : rawPreset;
+  const dateParam = searchParams.get("date");
+  const anchor = (dateParam ? parseIsoDateLocal(dateParam) : null) ?? getTodayLocal();
+  const range = getRangeForPreset(mappedPreset, anchor);
+  return {
+    preset: mappedPreset,
+    startDate: range.start,
+    endDate: range.end,
+  };
 }
 
 function matchesGridRow(row: PlanningGridRow, target: PlanningGridRow): boolean {
@@ -148,13 +143,20 @@ export default function PlanningPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const period = parsePeriodParam(searchParams.get("period"));
-  const dateParam = parseDateParam(searchParams.get("date"));
+  const [initialPeriod] = useState(() => resolveInitialPeriodState(searchParams));
+  const [periodPreset, setPeriodPreset] = useState<PeriodPreset>(initialPeriod.preset);
+  const [startDate, setStartDate] = useState<string>(initialPeriod.startDate);
+  const [endDate, setEndDate] = useState<string>(initialPeriod.endDate);
+
   const serviceFilter = parsePositiveIntParam(searchParams.get("service_id"));
   const departementFilter = parsePositiveIntParam(searchParams.get("departement_id"));
   const equipeFilter = parsePositiveIntParam(searchParams.get("equipe_id"));
   const posteFilter = parsePositiveIntParam(searchParams.get("poste_id"));
   const typeHoraireFilter = parsePositiveIntParam(searchParams.get("type_horaire_id"));
+
+  const rangeDays = countRangeDays(startDate, endDate);
+  const isRangeTooLong = rangeDays !== null && rangeDays > MAX_PLANNING_SPAN_DAYS;
+  const isRangeInvalid = rangeDays === null || isRangeTooLong;
 
   const [viewMode, setViewMode] = useState<PlanningViewMode>("planning");
   const [meta, setMeta] = useState<PlanningMeta | null>(null);
@@ -199,8 +201,8 @@ export default function PlanningPage() {
     try {
       await downloadPdfExport({
         type,
-        start_date: grid?.period_start,
-        end_date: grid?.period_end,
+        start_date: !isRangeInvalid ? startDate : grid?.period_start,
+        end_date: !isRangeInvalid ? endDate : grid?.period_end,
         service_id: serviceFilter,
         departement_id: departementFilter,
         equipe_id: equipeFilter,
@@ -246,11 +248,35 @@ export default function PlanningPage() {
     let active = true;
 
     async function loadGrid() {
+      if (!startDate || !endDate) {
+        setIsLoading(false);
+        return;
+      }
+      if (parseIsoDateLocal(startDate) === null || parseIsoDateLocal(endDate) === null) {
+        setError("Veuillez saisir des dates de période valides.");
+        setIsLoading(false);
+        return;
+      }
+      if (endDate < startDate) {
+        setError("La date de fin doit être postérieure ou égale à la date de début.");
+        setIsLoading(false);
+        return;
+      }
+      if (isRangeTooLong) {
+        setError(`La période affichée ne peut pas dépasser ${MAX_PLANNING_SPAN_DAYS} jours.`);
+        setIsLoading(false);
+        return;
+      }
+
       setIsLoading(true);
       setError(null);
       try {
-        const params: GetPlanningGridParams = { period, include_deviations: false };
-        if (dateParam !== null) params.date = dateParam;
+        const params: GetPlanningGridParams = {
+          period: PRESET_TO_API_PERIOD[periodPreset],
+          start_date: startDate,
+          end_date: endDate,
+          include_deviations: false,
+        };
         if (serviceFilter !== null) params.service_id = serviceFilter;
         if (departementFilter !== null) params.departement_id = departementFilter;
         if (equipeFilter !== null) params.equipe_id = equipeFilter;
@@ -280,8 +306,10 @@ export default function PlanningPage() {
       active = false;
     };
   }, [
-    period,
-    dateParam,
+    periodPreset,
+    startDate,
+    endDate,
+    isRangeTooLong,
     serviceFilter,
     departementFilter,
     equipeFilter,
@@ -302,14 +330,66 @@ export default function PlanningPage() {
     setSearchParams(next, { replace: false });
   };
 
-  const handlePeriodChange = (nextPeriod: PlanningPeriod) => {
-    updateParams({ period: nextPeriod });
+  const applyPeriodState = (
+    nextPreset: PeriodPreset,
+    nextStart: string,
+    nextEnd: string,
+  ) => {
+    setPeriodPreset(nextPreset);
+    setStartDate(nextStart);
+    setEndDate(nextEnd);
+    updateParams({
+      period: PRESET_TO_API_PERIOD[nextPreset],
+      start_date: nextStart,
+      end_date: nextEnd,
+      date: null,
+    });
+  };
+
+  const handleSelectPreset = (preset: Exclude<PeriodPreset, "custom">) => {
+    const today = getTodayLocal();
+    const todayIso = formatDateIsoLocal(today);
+    const baseDate =
+      startDate && endDate && startDate <= todayIso && todayIso <= endDate
+        ? today
+        : (parseIsoDateLocal(startDate) ?? today);
+    const range = getRangeForPreset(preset, baseDate);
+    applyPeriodState(preset, range.start, range.end);
   };
 
   const handleNavigatePeriod = (direction: -1 | 1) => {
-    const baseDate = dateParam ?? grid?.reference_date ?? getTodayIsoLocal();
-    const nextDate = shiftReferenceDate(baseDate, period, direction);
-    updateParams({ period, date: nextDate });
+    if (isRangeInvalid) return;
+    const shifted = shiftRange(periodPreset, startDate, endDate, direction);
+    if (!shifted) return;
+    applyPeriodState(periodPreset, shifted.start, shifted.end);
+  };
+
+  const handleStartDateChange = (value: string) => {
+    setPeriodPreset("custom");
+    setStartDate(value);
+    const days = countRangeDays(value, endDate);
+    if (days !== null && days <= MAX_PLANNING_SPAN_DAYS) {
+      updateParams({
+        period: "custom",
+        start_date: value,
+        end_date: endDate,
+        date: null,
+      });
+    }
+  };
+
+  const handleEndDateChange = (value: string) => {
+    setPeriodPreset("custom");
+    setEndDate(value);
+    const days = countRangeDays(startDate, value);
+    if (days !== null && days <= MAX_PLANNING_SPAN_DAYS) {
+      updateParams({
+        period: "custom",
+        start_date: startDate,
+        end_date: value,
+        date: null,
+      });
+    }
   };
 
   const handleServiceChange = (nextServiceId: number | null) => {
@@ -523,6 +603,20 @@ export default function PlanningPage() {
 
   const canAddSlot = user ? user.role !== "agent" : false;
 
+  const todayIso = formatDateIsoLocal(getTodayLocal());
+  const viewStartDate = !isRangeInvalid
+    ? startDate
+    : (grid?.period_start ?? todayIso);
+  const viewEndDate = !isRangeInvalid
+    ? endDate
+    : (grid?.period_end ?? todayIso);
+  const addSlotDefaultDate =
+    !isRangeInvalid && startDate <= todayIso && todayIso <= endDate
+      ? todayIso
+      : !isRangeInvalid
+        ? startDate
+        : (grid?.reference_date ?? null);
+
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
       <header className="h-16 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4">
@@ -688,9 +782,10 @@ export default function PlanningPage() {
         )}
 
         <PlanningToolbar
-          period={period}
-          periodStart={grid?.period_start ?? null}
-          periodEnd={grid?.period_end ?? null}
+          periodPreset={periodPreset}
+          startDate={startDate}
+          endDate={endDate}
+          isRangeInvalid={isRangeInvalid}
           viewMode={viewMode}
           isAdmin={user?.role === "admin"}
           canAddSlot={canAddSlot}
@@ -701,7 +796,9 @@ export default function PlanningPage() {
           equipeId={equipeFilter}
           posteId={posteFilter}
           typeHoraireId={typeHoraireFilter}
-          onPeriodChange={handlePeriodChange}
+          onSelectPreset={handleSelectPreset}
+          onStartDateChange={handleStartDateChange}
+          onEndDateChange={handleEndDateChange}
           onViewModeChange={setViewMode}
           onPrev={() => handleNavigatePeriod(-1)}
           onNext={() => handleNavigatePeriod(1)}
@@ -719,8 +816,8 @@ export default function PlanningPage() {
             serviceId={serviceFilter ?? grid?.service?.id ?? null}
             departementId={departementFilter}
             equipeId={equipeFilter}
-            startDate={grid?.period_start ?? dateParam ?? getTodayIsoLocal()}
-            endDate={grid?.period_end ?? dateParam ?? getTodayIsoLocal()}
+            startDate={viewStartDate}
+            endDate={viewEndDate}
             canEdit={canAddSlot}
             onExportPdf={() => void handleExportPdf("transport")}
           />
@@ -730,8 +827,8 @@ export default function PlanningPage() {
             serviceId={serviceFilter ?? grid?.service?.id ?? null}
             departementId={departementFilter}
             equipeId={equipeFilter}
-            startDate={grid?.period_start ?? dateParam ?? getTodayIsoLocal()}
-            endDate={grid?.period_end ?? dateParam ?? getTodayIsoLocal()}
+            startDate={viewStartDate}
+            endDate={viewEndDate}
             canEdit={canAddSlot}
             onExportPdf={() => void handleExportPdf("base-vie")}
           />
@@ -790,7 +887,7 @@ export default function PlanningPage() {
         shiftTypes={meta?.shift_types ?? []}
         plansJournalier={meta?.plans_journalier ?? []}
         serviceId={serviceFilter}
-        defaultDate={grid?.reference_date ?? null}
+        defaultDate={addSlotDefaultDate}
         onClose={() => setIsAddSlotOpen(false)}
         onAdded={() => setRefreshTick((tick) => tick + 1)}
       />

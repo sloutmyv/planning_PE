@@ -26,10 +26,10 @@
 [Dashboard /planning]
   → Vue service/département compacte par défaut : toutes les équipes, mois calendaire complet (centrage horizontal automatique sur le jour J s'il est dans la période affichée)
   → En-tête (`<header>`) : sélecteur de service réservé à l'admin (`‹` / `›` + dropdown) affiché à côté de « Planning »
-  → Barre d'outils : indicateur de service en lecture seule à gauche du sélecteur de période (`1j` / `1 sem.` / `1 mois` / `3 mois`)
+  → Barre d'outils compacte (`h-8` sur une seule ligne) : indicateur de service en lecture seule à gauche du sélecteur de période identique au suivi des heures (`‹` | `Jour` / `Semaine` / `Mois` / `Trimestre` / `Année` | `›` + champs manuels `Du` / `Au` inline et badge `Personnalisée`)
   → Filtres masqués par défaut, affichés sur UNE SEULE ligne avec en tête le sélecteur de vue (`Planning` / `Planning transport` / `Planning mise à blanc`)
-  → Période : 1j / 1 sem. / 1 mois (mois calendaire complet) / 3 mois (3 mois calendaires complets)
-  → Navigation : Précédent / Suivant ; bouton `Ajouter un créneau` (remplace `Aujourd'hui`, ouvre `AddSlotModal` avec saisie d'intervalle continu ou répété par période et option `Écraser les créneaux planifiés sur la période`)
+  → Période : Jour / Semaine / Mois (calendaire complet) / Trimestre / Année / Personnalisée (max 366 jours inclus)
+  → Navigation : Précédent / Suivant (décale la fenêtre exacte en mode `Personnalisée`) ; bouton `Ajouter un créneau` (remplace `Aujourd'hui`, ouvre `AddSlotModal` avec saisie d'intervalle continu ou répété par période et option `Écraser les créneaux planifiés sur la période`)
   → Filtres en cascade : Service → Département → Équipe, plus Poste et Type horaire
       • Le filtre Type horaire met visuellement en valeur les créneaux correspondants
   → Deep link URL : période et filtres synchronisés dans l'URL

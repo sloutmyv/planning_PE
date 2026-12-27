@@ -1,7 +1,7 @@
 import { apiFetch } from "./api";
 import type { TransportStatut, TypeTransport } from "./transportApi";
 
-export type PlanningPeriod = "1j" | "1w" | "1m" | "3m";
+export type PlanningPeriod = "1j" | "1w" | "1m" | "3m" | "1y" | "custom";
 export type PlanningViewMode = "planning" | "transport" | "base_vie";
 export type DemiJournee = "07-19" | "19-07";
 export type AssignmentStatut = "planifie" | "confirme" | "realise" | "annule" | "absent";
@@ -169,6 +169,8 @@ export interface PlanningGrid {
 export interface GetPlanningGridParams {
   date?: string;
   period?: PlanningPeriod;
+  start_date?: string;
+  end_date?: string;
   service_id?: number;
   departement_id?: number;
   equipe_id?: number;
@@ -272,6 +274,8 @@ export async function getPlanningGrid(
 
   if (params.date !== undefined) query.set("date", params.date);
   if (params.period !== undefined) query.set("period", params.period);
+  if (params.start_date !== undefined) query.set("start_date", params.start_date);
+  if (params.end_date !== undefined) query.set("end_date", params.end_date);
   if (params.service_id !== undefined) query.set("service_id", String(params.service_id));
   if (params.departement_id !== undefined) {
     query.set("departement_id", String(params.departement_id));

@@ -29,6 +29,7 @@ from app.services.time_utils import (
 )
 
 _MISSING_POSTE_ORDER = 999999
+_MAX_GRID_SPAN_DAYS = 366
 
 
 def compute_period_bounds(reference_date: date, period: str) -> tuple[date, date]:
@@ -49,6 +50,8 @@ def compute_period_bounds(reference_date: date, period: str) -> tuple[date, date
         end_month = end_month_zero + 1
         last_day = calendar.monthrange(end_year, end_month)[1]
         return start, date(end_year, end_month, last_day)
+    if period == "1y":
+        return date(reference_date.year, 1, 1), date(reference_date.year, 12, 31)
     raise ValueError(f"Période invalide : {period}")
 
 
@@ -367,6 +370,8 @@ async def get_planning_grid(
     *,
     reference_date: date,
     period: str = "1m",
+    start_date: date | None = None,
+    end_date: date | None = None,
     service_id: int | None = None,
     departement_id: int | None = None,
     equipe_id: int | None = None,
@@ -375,7 +380,38 @@ async def get_planning_grid(
     include_deviations: bool = True,
 ) -> dict[str, Any]:
     """Construit la grille planning pour la période et les filtres demandés."""
-    period_start, period_end = compute_period_bounds(reference_date, period)
+    if start_date is not None or end_date is not None:
+        if start_date is None or end_date is None:
+            raise AppError(
+                422,
+                "Veuillez renseigner à la fois start_date et end_date",
+                "VALIDATION_ERROR",
+                field="start_date" if start_date is None else "end_date",
+            )
+        if end_date < start_date:
+            raise AppError(
+                422,
+                "La date de fin doit être postérieure ou égale à la date de début",
+                "VALIDATION_ERROR",
+                field="end_date",
+            )
+        if (end_date - start_date).days + 1 > _MAX_GRID_SPAN_DAYS:
+            raise AppError(
+                422,
+                f"La période affichée ne peut pas dépasser {_MAX_GRID_SPAN_DAYS} jours",
+                "VALIDATION_ERROR",
+                field="end_date",
+            )
+        period_start, period_end = start_date, end_date
+    else:
+        if period == "custom":
+            raise AppError(
+                422,
+                "start_date et end_date sont requis pour la période custom",
+                "VALIDATION_ERROR",
+                field="start_date",
+            )
+        period_start, period_end = compute_period_bounds(reference_date, period)
 
     resolved_service, resolved_dept, effective_service_id, is_empty = (
         await _resolve_grid_scope(

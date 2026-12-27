@@ -292,7 +292,9 @@ async def get_planning_metadata(
 @router.get("/departement", response_model=PlanningGridOut)
 async def get_planning_departement_grid(
     date_ref: datetime.date | None = Query(None, alias="date"),
-    period: PlanningPeriod = Query("1m"),
+    period: PlanningPeriod | None = Query(None),
+    start_date: datetime.date | None = Query(None),
+    end_date: datetime.date | None = Query(None),
     service_id: int | None = Query(None),
     departement_id: int | None = Query(None),
     equipe_id: int | None = Query(None),
@@ -303,12 +305,23 @@ async def get_planning_departement_grid(
     db: AsyncSession = Depends(get_db),
 ) -> PlanningGridOut:
     """Retourne la grille planning sur la période demandée pour le périmètre filtré."""
-    ref_date = date_ref if date_ref is not None else datetime.date.today()
+    resolved_period: PlanningPeriod = (
+        period
+        if period is not None
+        else ("custom" if (start_date is not None or end_date is not None) else "1m")
+    )
+    ref_date = (
+        date_ref
+        if date_ref is not None
+        else (start_date if start_date is not None else datetime.date.today())
+    )
     result = await get_planning_grid(
         db=db,
         current_user=current_user,
         reference_date=ref_date,
-        period=period,
+        period=resolved_period,
+        start_date=start_date,
+        end_date=end_date,
         service_id=service_id,
         departement_id=departement_id,
         equipe_id=equipe_id,

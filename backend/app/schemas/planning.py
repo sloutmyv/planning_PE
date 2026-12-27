@@ -175,7 +175,7 @@ class AssignmentOut(BaseModel):
 AssignmentOut.model_rebuild()
 
 
-PlanningPeriod = Literal["1j", "1w", "1m", "3m"]
+PlanningPeriod = Literal["1j", "1w", "1m", "3m", "1y", "custom"]
 
 
 class PlanningMetaServiceOut(BaseModel):
