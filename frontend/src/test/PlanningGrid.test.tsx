@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppRoutes } from "../App";
 import { AuthProvider } from "../context/AuthContext";
 import CalendarGrid from "../components/planning/CalendarGrid";
+import { computeHalfDayGeometry } from "../components/planning/slotGeometry";
 import type { AuthUser, TokenResponse } from "../lib/api";
 import type { PlanningGrid, PlanningMeta } from "../lib/planningApi";
 
@@ -1902,5 +1903,174 @@ describe("Planning PE — Grille planning basique", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("calcule correctement la géométrie des créneaux de nuit débordant avant 19h ou après 7h et des demi-journées partielles", () => {
+    // Créneaux de nuit du plan 4/3 LU-JE AM MOP débordant avant 19:00 / après 07:00
+    expect(computeHalfDayGeometry("19-07", "18:45:00", "07:00:00")).toEqual({
+      leftPercent: 0,
+      widthPercent: 100,
+      durationMinutes: 720,
+      startOffsetMin: 0,
+      endOffsetMin: 720,
+    });
+    expect(computeHalfDayGeometry("19-07", "18:15:00", "07:00:00")).toEqual({
+      leftPercent: 0,
+      widthPercent: 100,
+      durationMinutes: 720,
+      startOffsetMin: 0,
+      endOffsetMin: 720,
+    });
+    expect(computeHalfDayGeometry("19-07", "16:15:00", "07:45:00")).toEqual({
+      leftPercent: 0,
+      widthPercent: 100,
+      durationMinutes: 720,
+      startOffsetMin: 0,
+      endOffsetMin: 720,
+    });
+    expect(computeHalfDayGeometry("19-07", "19:00:00", "07:00:00")).toEqual({
+      leftPercent: 0,
+      widthPercent: 100,
+      durationMinutes: 720,
+      startOffsetMin: 0,
+      endOffsetMin: 720,
+    });
+
+    // Nuits partielles soir / minuit / après minuit
+    const evening = computeHalfDayGeometry("19-07", "19:00", "23:00");
+    expect(evening.leftPercent).toBeCloseTo(0, 5);
+    expect(evening.widthPercent).toBeCloseTo((240 / 720) * 100, 5);
+    expect(evening.durationMinutes).toBe(240);
+
+    const untilMidnight = computeHalfDayGeometry("19-07", "19:00", "00:00");
+    expect(untilMidnight.leftPercent).toBeCloseTo(0, 5);
+    expect(untilMidnight.widthPercent).toBeCloseTo((300 / 720) * 100, 5);
+    expect(untilMidnight.durationMinutes).toBe(300);
+
+    const afterMidnight = computeHalfDayGeometry("19-07", "00:00", "07:00");
+    expect(afterMidnight.leftPercent).toBeCloseTo((300 / 720) * 100, 5);
+    expect(afterMidnight.widthPercent).toBeCloseTo((420 / 720) * 100, 5);
+    expect(afterMidnight.durationMinutes).toBe(420);
+
+    const crossMidnight = computeHalfDayGeometry("19-07", "22:00", "02:00");
+    expect(crossMidnight.leftPercent).toBeCloseTo((180 / 720) * 100, 5);
+    expect(crossMidnight.widthPercent).toBeCloseTo((240 / 720) * 100, 5);
+    expect(crossMidnight.durationMinutes).toBe(240);
+
+    const lateNight = computeHalfDayGeometry("19-07", "02:00", "05:00");
+    expect(lateNight.leftPercent).toBeCloseTo((420 / 720) * 100, 5);
+    expect(lateNight.widthPercent).toBeCloseTo((180 / 720) * 100, 5);
+    expect(lateNight.durationMinutes).toBe(180);
+
+    // Créneaux de jour partiels (JT01 / JT03)
+    const jt01 = computeHalfDayGeometry("07-19", "07:45:00", "18:45:00");
+    expect(jt01.leftPercent).toBeCloseTo((45 / 720) * 100, 5);
+    expect(jt01.widthPercent).toBeCloseTo((660 / 720) * 100, 5);
+    expect(jt01.durationMinutes).toBe(660);
+
+    const jt03 = computeHalfDayGeometry("07-19", "07:00:00", "16:15:00");
+    expect(jt03.leftPercent).toBeCloseTo(0, 5);
+    expect(jt03.widthPercent).toBeCloseTo((555 / 720) * 100, 5);
+    expect(jt03.durationMinutes).toBe(555);
+
+    // Cas dégénéré sans intersection -> repli plein cadre (jamais à left: 100%)
+    expect(computeHalfDayGeometry("19-07", "08:00", "12:00")).toEqual({
+      leftPercent: 0,
+      widthPercent: 100,
+      durationMinutes: 720,
+      startOffsetMin: 0,
+      endOffsetMin: 720,
+    });
+  });
+
+  it("affiche AS (18:45–07:00) et AD (16:15–07:45) en plein cadre dans la case N et rogne un libellé de département très long sans agrandir la ligne", () => {
+    const longDeptName =
+      "Département Maintenance Opérationnelle et Conduite Très Longue Désignation";
+    const grid = makeGrid({
+      period: "1w",
+      reference_date: "2026-01-05",
+      period_start: "2026-01-05",
+      period_end: "2026-01-07",
+      rows: [
+        {
+          user_id: 9,
+          matricule: "E1009",
+          nom: "Durand",
+          prenom: "Marc",
+          departement_id: 1,
+          departement_nom: longDeptName,
+          equipe_id: 1,
+          equipe_nom: "AM MOP",
+          equipe_couleur: "#2563eb",
+          poste_id: 1,
+          poste_nom: "Tech",
+          poste_ordre: 1,
+          can_edit: true,
+          n_chambre: null,
+          arret_navette: null,
+          assignments: [
+            {
+              id: 301,
+              date: "2026-01-05",
+              demi_journee: "19-07",
+              type_horaire_id: 10,
+              type_horaire_code: "AS",
+              type_horaire_nom: "Astreinte Semaine",
+              type_horaire_couleur: "#7c3aed",
+              heure_debut: "18:45:00",
+              heure_fin: "07:00:00",
+              statut: "planifie",
+              is_manual: false,
+              override_reason: null,
+              poste_id: 1,
+              equipe_id: 1,
+            },
+            {
+              id: 302,
+              date: "2026-01-06",
+              demi_journee: "19-07",
+              type_horaire_id: 11,
+              type_horaire_code: "AD",
+              type_horaire_nom: "Astreinte Dimanche",
+              type_horaire_couleur: "#db2777",
+              heure_debut: "16:15:00",
+              heure_fin: "07:45:00",
+              statut: "planifie",
+              is_manual: false,
+              override_reason: null,
+              poste_id: 1,
+              equipe_id: 1,
+            },
+          ],
+        },
+      ],
+    });
+
+    render(<CalendarGrid grid={grid} onCellClick={vi.fn()} />);
+
+    const asBtn = screen.getByRole("button", { name: "Marc Durand - 05/01/2026 - 19-07 - AS" });
+    expect(asBtn.style.left).toBe("0%");
+    expect(asBtn.style.width).toBe("100%");
+    expect(within(asBtn).getByText("AS")).toBeInTheDocument();
+
+    const adBtn = screen.getByRole("button", { name: "Marc Durand - 06/01/2026 - 19-07 - AD" });
+    expect(adBtn.style.left).toBe("0%");
+    expect(adBtn.style.width).toBe("100%");
+    expect(within(adBtn).getByText("AD")).toBeInTheDocument();
+
+    const deptLabel = screen.getByText(longDeptName);
+    const deptTd = deptLabel.closest("td")!;
+    expect(deptTd).toHaveAttribute("title", longDeptName);
+    expect(deptTd.className).toContain("overflow-hidden");
+
+    const deptOverlay = deptLabel.parentElement!;
+    expect(deptOverlay.className).toContain("absolute");
+    expect(deptOverlay.className).toContain("inset-0");
+    expect(deptOverlay.className).toContain("overflow-hidden");
+
+    expect(deptLabel.className).toContain("max-h-full");
+    expect(deptLabel.className).toContain("overflow-hidden");
+    expect(deptLabel.className).toContain("text-ellipsis");
+    expect(deptLabel.className).toContain("whitespace-nowrap");
   });
 });

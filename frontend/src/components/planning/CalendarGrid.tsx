@@ -1060,10 +1060,12 @@ export default function CalendarGrid({
                   <td
                     rowSpan={deptSpan.rowSpan}
                     title={row.departement_nom ?? undefined}
-                    className={`sticky left-0 z-20 w-[26px] min-w-[26px] max-w-[26px] ${deptBottomBorder} border-r border-r-slate-200 bg-slate-50 px-0 py-1 text-center align-middle`}
+                    className={`sticky left-0 z-20 w-[26px] min-w-[26px] max-w-[26px] ${deptBottomBorder} border-r border-r-slate-200 bg-slate-50 p-0 text-center align-middle overflow-hidden`}
                   >
-                    <div className="mx-auto flex items-center justify-center [writing-mode:vertical-rl] rotate-180 text-[10px] font-semibold uppercase tracking-wider text-slate-400 select-none whitespace-nowrap">
-                      {deptSpan.label}
+                    <div className="absolute inset-0 flex items-center justify-center overflow-hidden py-0.5">
+                      <span className="block max-h-full overflow-hidden text-ellipsis whitespace-nowrap [writing-mode:vertical-rl] rotate-180 text-[10px] font-semibold uppercase tracking-wider text-slate-400 select-none leading-none">
+                        {deptSpan.label}
+                      </span>
                     </div>
                   </td>
                 )}

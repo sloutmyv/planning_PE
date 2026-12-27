@@ -46,60 +46,46 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
-function toHalfDayOffset(demiJournee: DemiJournee, minutes: number, isEnd: boolean): number {
-  if (demiJournee === "07-19") {
-    return minutes - 420;
-  }
-  // 19-07 : 19:00..23:59 -> 0..299, 00:00..07:00 -> 300..720
-  if (minutes >= 1140) {
-    return minutes - 1140;
-  }
-  if (isEnd && minutes === 0) {
-    return 300;
-  }
-  return minutes + 300;
-}
-
 export function computeHalfDayGeometry(
   demiJournee: DemiJournee,
   heureDebut: string | null,
   heureFin: string | null,
 ): HalfDayGeometry {
+  const fullCell: HalfDayGeometry = {
+    leftPercent: 0,
+    widthPercent: 100,
+    durationMinutes: HALF_DAY_MINUTES,
+    startOffsetMin: 0,
+    endOffsetMin: HALF_DAY_MINUTES,
+  };
+
   if (!heureDebut || !heureFin) {
-    return {
-      leftPercent: 0,
-      widthPercent: 100,
-      durationMinutes: HALF_DAY_MINUTES,
-      startOffsetMin: 0,
-      endOffsetMin: HALF_DAY_MINUTES,
-    };
+    return fullCell;
   }
 
   const startMin = parseTimeToMinutes(heureDebut);
   const endMin = parseTimeToMinutes(heureFin);
   if (startMin === null || endMin === null) {
-    return {
-      leftPercent: 0,
-      widthPercent: 100,
-      durationMinutes: HALF_DAY_MINUTES,
-      startOffsetMin: 0,
-      endOffsetMin: HALF_DAY_MINUTES,
-    };
+    return fullCell;
   }
 
-  let startOffset = toHalfDayOffset(demiJournee, startMin, false);
-  let endOffset = toHalfDayOffset(demiJournee, endMin, true);
+  // Fenêtre absolue en minutes cohérente avec shift_interval (backend)
+  // 07-19 : [07:00, 19:00] = [420, 1140]
+  // 19-07 : [19:00, J+1 07:00] = [1140, 1860] (débuts avant 07:00 basculés sur J+1 ; débuts 16:00–18:59 restent sur J)
+  const winStart = demiJournee === "07-19" ? 420 : 1140;
+  const startAbs =
+    demiJournee === "19-07" && startMin < 420 ? startMin + 1440 : startMin;
+  const shiftDuration =
+    endMin <= startMin ? endMin + 1440 - startMin : endMin - startMin;
+  const endAbs = startAbs + shiftDuration;
 
-  const isExactEndBound =
-    (demiJournee === "07-19" && endMin === 1140) ||
-    (demiJournee === "19-07" && endMin === 420);
-  if (isExactEndBound && endOffset === 0 && startOffset >= 0) {
-    endOffset = HALF_DAY_MINUTES;
-  }
-
-  const clampedStart = clamp(startOffset, 0, HALF_DAY_MINUTES);
-  const clampedEnd = clamp(endOffset, clampedStart, HALF_DAY_MINUTES);
+  const clampedStart = clamp(startAbs - winStart, 0, HALF_DAY_MINUTES);
+  const clampedEnd = clamp(endAbs - winStart, clampedStart, HALF_DAY_MINUTES);
   const durationMinutes = clampedEnd - clampedStart;
+
+  if (durationMinutes === 0) {
+    return fullCell;
+  }
 
   return {
     leftPercent: (clampedStart / HALF_DAY_MINUTES) * 100,
