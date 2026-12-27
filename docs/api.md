@@ -1117,7 +1117,7 @@ Exporte le planning, le listing transport, le listing base vie ou le suivi d'heu
 - `type` : `"planning"` (défaut) | `"transport"` | `"base-vie"` | `"suivi"`
 - `start_date` (`YYYY-MM-DD`, défaut : 1er jour du mois courant)
 - `end_date` (`YYYY-MM-DD`, défaut : dernier jour du mois courant ; max **93 jours** pour `planning`, **366 jours** pour les autres types)
-- Filtres de périmètre : `service_id`, `departement_id`, `equipe_id`, `poste_id`, `user_id`
+- Filtres de périmètre : `service_id`, `departement_id`, `equipe_id`, `poste_id`, `user_id`, `user_ids` (paramètre répétable pour `type=suivi`)
 
 **RBAC** : authentification obligatoire (`401`). Périmètre strict appliqué selon le rôle : `admin` (global), `cadre` (son service), `manager` (ses équipes), `agent` (ses propres données uniquement pour `planning` / `transport` / `base-vie` ; **`403 SUIVI_ACCESS_DENIED`** pour `type=suivi`). Tout filtre hors périmètre renvoie `403`.
 
@@ -1171,7 +1171,7 @@ Restaure ou fusionne un dump JSON `v1.0` dans la base de données de façon atom
 
 Compteurs d'heures et de créneaux par agent, par équipe et par type d'horaire (les heures supplémentaires sont comptabilisées directement sous le type d'horaire `HS`, sans seuil hebdomadaire ni calcul de dépassement).
 
-**Query params** : `start_date` (défaut : 1er du mois courant), `end_date` (défaut : dernier jour du mois courant, max 366j), `service_id`, `departement_id`, `equipe_id`, `user_id`, `type_horaire_id`.
+**Query params** : `start_date` (défaut : 1er du mois courant), `end_date` (défaut : dernier jour du mois courant, max 366j), `service_id`, `departement_id`, `equipe_id`, `user_id`, `user_ids` (paramètre répétable pour filtrer plusieurs agents), `type_horaire_id`.
 
 **RBAC** : **`manager`**, **`cadre`**, **`admin`** uniquement (`require_suivi_access`). `agent` reçoit **`403 SUIVI_ACCESS_DENIED`**. Exclut `POSTE_VACANT` et les statuts `annule` / `absent`.
 

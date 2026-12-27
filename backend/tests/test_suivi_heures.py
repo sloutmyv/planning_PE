@@ -1153,3 +1153,154 @@ async def test_suivi_custom_rest_fallback_without_active_plan(
     assert ag["compteurs"][0]["heures"] == 12.0
     assert ag["compteurs"][0]["jours"] == 1
     assert ag["compteurs"][0]["creneaux"] == 1
+
+
+@pytest.mark.asyncio
+async def test_suivi_multi_agents_filter_rbac_and_pdf(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Vérifie le filtre multi-agents user_ids (suivi, déduplication, RBAC, export PDF)."""
+    env = await _seed_suivi_env(db_session)
+    db_session.add_all(
+        [
+            Assignment(
+                user_id=env["agent_a1"].id,
+                equipe_id=env["t1_a"].id,
+                date=date(2026, 12, 10),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=env["st_jt"].id,
+                heure_debut=time(7, 0),
+                heure_fin=time(19, 0),
+                statut=AssignmentStatut.confirme,
+            ),
+            Assignment(
+                user_id=env["agent_b1"].id,
+                equipe_id=env["t1_b"].id,
+                date=date(2026, 12, 10),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=env["st_jt"].id,
+                heure_debut=time(7, 0),
+                heure_fin=time(19, 0),
+                statut=AssignmentStatut.confirme,
+            ),
+            Assignment(
+                user_id=env["agent_c1"].id,
+                equipe_id=env["t1_c"].id,
+                date=date(2026, 12, 10),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=env["st_hs"].id,
+                heure_debut=time(19, 0),
+                heure_fin=time(21, 0),
+                statut=AssignmentStatut.confirme,
+            ),
+            Assignment(
+                user_id=env["agent_s2"].id,
+                equipe_id=env["t2"].id,
+                date=date(2026, 12, 10),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=env["st_jt"].id,
+                heure_debut=time(7, 0),
+                heure_fin=time(19, 0),
+                statut=AssignmentStatut.confirme,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    base_params = [("start_date", "2026-12-01"), ("end_date", "2026-12-31")]
+
+    # 1. Admin : user_ids=[agent_a1, agent_c1] filtre exactement ces 2 agents
+    r_multi = await api_client.get(
+        "/api/v1/suivi/heures",
+        params=[
+            *base_params,
+            ("user_ids", str(env["agent_a1"].id)),
+            ("user_ids", str(env["agent_c1"].id)),
+        ],
+        headers=_auth_headers(env["admin"]),
+    )
+    assert r_multi.status_code == 200
+    body = r_multi.json()
+    assert {a["user_id"] for a in body["agents"]} == {
+        env["agent_a1"].id,
+        env["agent_c1"].id,
+    }
+    assert {e["equipe_id"] for e in body["par_equipe"]} == {
+        env["t1_a"].id,
+        env["t1_c"].id,
+    }
+    assert {t["type_horaire_code"] for t in body["par_type_horaire"]} == {"HS", "JT"}
+    assert body["totaux"]["nb_agents"] == 2
+    assert body["totaux"]["heures_travaillees"] == 14.0
+
+    # 2. Combinaison user_id + user_ids avec doublon -> déduplication propre
+    r_combined = await api_client.get(
+        "/api/v1/suivi/heures",
+        params=[
+            *base_params,
+            ("user_id", str(env["agent_a1"].id)),
+            ("user_ids", str(env["agent_a1"].id)),
+            ("user_ids", str(env["agent_b1"].id)),
+        ],
+        headers=_auth_headers(env["mgr_a"]),
+    )
+    assert r_combined.status_code == 200
+    assert {a["user_id"] for a in r_combined.json()["agents"]} == {
+        env["agent_a1"].id,
+        env["agent_b1"].id,
+    }
+    assert r_combined.json()["totaux"]["nb_agents"] == 2
+
+    # 3. RBAC strict : manager hors équipe -> 403 ACCESS_DENIED
+    r_mgr_denied = await api_client.get(
+        "/api/v1/suivi/heures",
+        params=[
+            *base_params,
+            ("user_ids", str(env["agent_a1"].id)),
+            ("user_ids", str(env["agent_c1"].id)),
+        ],
+        headers=_auth_headers(env["mgr_a"]),
+    )
+    assert r_mgr_denied.status_code == 403
+    assert r_mgr_denied.json()["code"] == "ACCESS_DENIED"
+
+    # 4. RBAC strict : cadre hors service -> 403 SERVICE_ACCESS_DENIED
+    r_cadre_denied = await api_client.get(
+        "/api/v1/suivi/heures",
+        params=[
+            *base_params,
+            ("user_ids", str(env["agent_a1"].id)),
+            ("user_ids", str(env["agent_s2"].id)),
+        ],
+        headers=_auth_headers(env["cadre_s1"]),
+    )
+    assert r_cadre_denied.status_code == 403
+    assert r_cadre_denied.json()["code"] == "SERVICE_ACCESS_DENIED"
+
+    # 5. Export PDF suivi avec user_ids : 200 dans le périmètre, 403 hors périmètre
+    r_pdf_ok = await api_client.get(
+        "/api/v1/export/pdf",
+        params=[
+            ("type", "suivi"),
+            *base_params,
+            ("user_ids", str(env["agent_a1"].id)),
+            ("user_ids", str(env["agent_b1"].id)),
+        ],
+        headers=_auth_headers(env["mgr_a"]),
+    )
+    assert r_pdf_ok.status_code == 200
+    assert r_pdf_ok.headers["content-type"] == "application/pdf"
+    assert r_pdf_ok.content.startswith(b"%PDF")
+
+    r_pdf_denied = await api_client.get(
+        "/api/v1/export/pdf",
+        params=[
+            ("type", "suivi"),
+            *base_params,
+            ("user_ids", str(env["agent_a1"].id)),
+            ("user_ids", str(env["agent_s2"].id)),
+        ],
+        headers=_auth_headers(env["cadre_s1"]),
+    )
+    assert r_pdf_denied.status_code == 403
+    assert r_pdf_denied.json()["code"] == "SERVICE_ACCESS_DENIED"

@@ -22,6 +22,7 @@ async def get_suivi_heures(
     departement_id: int | None = Query(None),
     equipe_id: int | None = Query(None),
     user_id: int | None = Query(None),
+    user_ids: list[int] | None = Query(None),
     type_horaire_id: int | None = Query(None),
     current_user: User = Depends(require_suivi_access),
     db: AsyncSession = Depends(get_db),
@@ -44,6 +45,7 @@ async def get_suivi_heures(
         departement_id=departement_id,
         equipe_id=equipe_id,
         user_id=user_id,
+        user_ids=user_ids,
         type_horaire_id=type_horaire_id,
     )
     return SuiviHeuresOut(**result)

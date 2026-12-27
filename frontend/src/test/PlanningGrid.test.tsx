@@ -737,7 +737,7 @@ describe("Planning PE — Grille planning basique", () => {
 
     const holidayHeader = await screen.findByText("Ven 25/12/26");
     expect(holidayHeader).toHaveAttribute("title", "Jour férié : Noël");
-    expect(holidayHeader.className).toContain("bg-amber-100/80");
+    expect(holidayHeader.className).toContain("bg-amber-200/85");
 
     const deptLabel = screen.getByText("Centrale");
     const deptTd = deptLabel.closest("td");
@@ -1774,6 +1774,133 @@ describe("Planning PE — Grille planning basique", () => {
       clientWidthSpy.mockRestore();
       offsetLeftSpy.mockRestore();
       offsetWidthSpy.mockRestore();
+    }
+  });
+
+  it("applique rounded-sm, la limite entre équipes, les bordures J/N harmonisées et les tons distincts week-end / férié / jour J", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 2, 10, 0, 0)); // Mer 02/12/2026 = Jour J
+
+    try {
+      const grid = makeGrid({
+        period: "1w",
+        reference_date: "2026-12-02",
+        period_start: "2026-12-01",
+        period_end: "2026-12-06", // Mar(ouvré), Mer(Jour J), Jeu(férié), Ven(ouvré), Sam(WE), Dim(WE)
+        holidays: [{ date: "2026-12-03", nom: "Fête locale" }],
+        rows: [
+          {
+            user_id: 1,
+            matricule: "E1001",
+            nom: "Dupont",
+            prenom: "Jean",
+            departement_id: 1,
+            departement_nom: "Centrale",
+            equipe_id: 1,
+            equipe_nom: "Équipe A",
+            equipe_couleur: "#2563eb",
+            poste_id: 1,
+            poste_nom: "Chef de quart",
+            poste_ordre: 1,
+            can_edit: true,
+            n_chambre: null,
+            arret_navette: null,
+            assignments: [
+              {
+                id: 201,
+                date: "2026-12-01",
+                demi_journee: "07-19",
+                type_horaire_id: 1,
+                type_horaire_code: "JT",
+                type_horaire_nom: "Jour Terrain",
+                type_horaire_couleur: "#0ea5e9",
+                heure_debut: "07:00",
+                heure_fin: "19:00",
+                statut: "planifie",
+                is_manual: false,
+                override_reason: null,
+                poste_id: 1,
+                equipe_id: 1,
+              },
+            ],
+          },
+          {
+            user_id: 2,
+            matricule: "E1002",
+            nom: "Martin",
+            prenom: "Claire",
+            departement_id: 1,
+            departement_nom: "Centrale",
+            equipe_id: 1,
+            equipe_nom: "Équipe A",
+            equipe_couleur: "#2563eb",
+            poste_id: 2,
+            poste_nom: "Rondier",
+            poste_ordre: 2,
+            can_edit: true,
+            n_chambre: null,
+            arret_navette: null,
+            assignments: [],
+          },
+          {
+            user_id: 3,
+            matricule: "E1003",
+            nom: "Durand",
+            prenom: "Paul",
+            departement_id: 1,
+            departement_nom: "Centrale",
+            equipe_id: 2,
+            equipe_nom: "Équipe B",
+            equipe_couleur: "#16a34a",
+            poste_id: 1,
+            poste_nom: "Chef de quart",
+            poste_ordre: 1,
+            can_edit: true,
+            n_chambre: null,
+            arret_navette: null,
+            assignments: [],
+          },
+        ],
+      });
+
+      const { container } = render(<CalendarGrid grid={grid} />);
+
+      // 1. ShiftBadge : rounded-sm (et non rounded seule)
+      const jtBadge = screen.getByText("JT").closest("span[style]")!;
+      expect(jtBadge.className.split(/\s+/)).toContain("rounded-sm");
+      expect(jtBadge.className.split(/\s+/)).not.toContain("rounded");
+
+      // 2. Limite entre équipes uniquement sur la dernière ligne de l'équipe A
+      const bodyRows = container.querySelectorAll("tbody tr");
+      expect(bodyRows).toHaveLength(3);
+      expect(bodyRows[0]).not.toHaveAttribute("data-team-boundary");
+      expect(bodyRows[1]).toHaveAttribute("data-team-boundary", "true");
+      expect(bodyRows[2]).not.toHaveAttribute("data-team-boundary");
+
+      const row0Cells = bodyRows[0].querySelectorAll("td");
+      // row0 a Département(0), Équipe(1), Poste(2), Agent(3), Mar J(4), Mar N(5), ...
+      expect(row0Cells[4].className).toContain("border-b-slate-200");
+      expect(row0Cells[5].className).toContain("border-b-slate-200");
+      expect(row0Cells[4].className).not.toContain("border-slate-100");
+      expect(row0Cells[5].className).not.toContain("border-slate-100");
+
+      const row1Cells = bodyRows[1].querySelectorAll("td");
+      expect(row1Cells[0].className).toContain("border-b-2");
+      expect(row1Cells[0].className).toContain("border-b-slate-300");
+      expect(row1Cells[3].className).toContain("border-b-2");
+      expect(row1Cells[3].className).toContain("border-b-slate-300");
+
+      // 3. Tons distincts Jour J (teal), Jour férié (amber), Week-end (slate-200)
+      expect(screen.getByText("Mer 02/12/26").className).toContain("bg-teal-600");
+      expect(screen.getByText("Jeu 03/12/26").className).toContain("bg-amber-200/85");
+      expect(screen.getByText("Sam 05/12/26").className).toContain("bg-slate-200/80");
+
+      // Cellules corps sur row0 : Mar J(4), Mar N(5), Mer J(6), Mer N(7), Jeu J(8), Jeu N(9), Ven J(10), Ven N(11), Sam J(12)
+      expect(row0Cells[6].className).toContain("bg-teal-100/55");
+      expect(row0Cells[8].className).toContain("bg-amber-100/75");
+      expect(row0Cells[12].className).toContain("bg-slate-200/50");
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

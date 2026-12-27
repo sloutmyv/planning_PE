@@ -64,6 +64,7 @@ export interface GetSuiviHeuresParams {
   departement_id?: number;
   equipe_id?: number;
   user_id?: number;
+  user_ids?: number[];
   type_horaire_id?: number;
 }
 
@@ -80,6 +81,11 @@ export async function getSuiviHeures(
   }
   if (params.equipe_id !== undefined) query.set("equipe_id", String(params.equipe_id));
   if (params.user_id !== undefined) query.set("user_id", String(params.user_id));
+  if (params.user_ids && params.user_ids.length > 0) {
+    for (const id of params.user_ids) {
+      query.append("user_ids", String(id));
+    }
+  }
   if (params.type_horaire_id !== undefined) {
     query.set("type_horaire_id", String(params.type_horaire_id));
   }

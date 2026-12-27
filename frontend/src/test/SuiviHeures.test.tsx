@@ -946,3 +946,120 @@ describe("SuiviHeuresPage — sélecteur de période", () => {
     }
   });
 });
+
+describe("SuiviHeuresPage — filtre multi-agents", () => {
+  it("permet de sélectionner plusieurs agents, rechercher, retirer des puces, effacer et exporter en PDF", async () => {
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    Object.defineProperty(URL, "createObjectURL", {
+      value: vi.fn(() => "blob:mock-multi-pdf"),
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(URL, "revokeObjectURL", {
+      value: vi.fn(),
+      configurable: true,
+      writable: true,
+    });
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    const { fetchMock, suiviUrls } = setupFetchMock(makeUser(), makeMultiAgentSuiviResponse());
+    const baseImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/v1/export/pdf")) {
+        return new Response(new Blob(["%PDF-1.4"], { type: "application/pdf" }), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/pdf",
+            "Content-Disposition": 'attachment; filename="suivi_multi.pdf"',
+          },
+        });
+      }
+      return baseImpl(input);
+    });
+
+    try {
+      renderRoute("/suivi");
+      await screen.findByRole("tabpanel", { name: "Par agent" });
+
+      const trigger = screen.getByRole("button", { name: "Agent" });
+      expect(trigger).toHaveTextContent("Tous les agents");
+      fireEvent.click(trigger);
+
+      const listbox = screen.getByRole("listbox");
+      fireEvent.click(within(listbox).getByLabelText("Dupont Jean (E1001)"));
+      fireEvent.click(within(listbox).getByLabelText("Martin Claire (E1002)"));
+
+      expect(trigger).toHaveTextContent("2 agents sélectionnés");
+      await waitFor(() => {
+        const lastUrl = new URL(suiviUrls[suiviUrls.length - 1], "http://localhost");
+        expect(lastUrl.searchParams.getAll("user_ids")).toEqual(["1", "2"]);
+      });
+
+      const chips = screen.getByLabelText("Agents sélectionnés");
+      expect(within(chips).getByText("Dupont Jean")).toBeInTheDocument();
+      expect(within(chips).getByText("Martin Claire")).toBeInTheDocument();
+
+      // Recherche dans le dropdown
+      const searchInput = screen.getByRole("searchbox", { name: "Rechercher un agent" });
+      fireEvent.change(searchInput, { target: { value: "E1002" } });
+      expect(within(listbox).queryByLabelText("Dupont Jean (E1001)")).not.toBeInTheDocument();
+      expect(within(listbox).getByLabelText("Martin Claire (E1002)")).toBeInTheDocument();
+      fireEvent.change(searchInput, { target: { value: "" } });
+
+      // Export PDF transmet user_ids=1&user_ids=2
+      fireEvent.click(screen.getByRole("button", { name: /Exporter PDF/i }));
+      await waitFor(() => {
+        const calledUrls = fetchMock.mock.calls.map(([input]) =>
+          typeof input === "string" ? input : input.toString(),
+        );
+        const exportUrl = calledUrls.find((u) => u.includes("/api/v1/export/pdf"));
+        expect(exportUrl).toBeDefined();
+        const parsed = new URL(exportUrl!, "http://localhost");
+        expect(parsed.searchParams.getAll("user_ids")).toEqual(["1", "2"]);
+      });
+
+      // Retirer une puce -> envoie uniquement user_ids=2
+      fireEvent.click(within(chips).getByRole("button", { name: "Retirer Dupont Jean" }));
+      expect(trigger).toHaveTextContent("Martin Claire");
+      await waitFor(() => {
+        const lastUrl = new URL(suiviUrls[suiviUrls.length - 1], "http://localhost");
+        expect(lastUrl.searchParams.getAll("user_ids")).toEqual(["2"]);
+      });
+
+      // Effacer via le dropdown -> aucun user_ids
+      fireEvent.click(screen.getByRole("button", { name: "Effacer" }));
+      expect(trigger).toHaveTextContent("Tous les agents");
+      await waitFor(() => {
+        const lastUrl = new URL(suiviUrls[suiviUrls.length - 1], "http://localhost");
+        expect(lastUrl.searchParams.getAll("user_ids")).toEqual([]);
+      });
+
+      // Sélectionner puis changer d'équipe -> réinitialise la sélection d'agents
+      fireEvent.click(within(listbox).getByLabelText("Dupont Jean (E1001)"));
+      await waitFor(() => {
+        expect(trigger).toHaveTextContent("Dupont Jean");
+      });
+      fireEvent.change(screen.getByLabelText("Équipe"), { target: { value: "2" } });
+      await waitFor(() => {
+        expect(trigger).toHaveTextContent("Tous les agents");
+        const lastUrl = new URL(suiviUrls[suiviUrls.length - 1], "http://localhost");
+        expect(lastUrl.searchParams.getAll("user_ids")).toEqual([]);
+        expect(lastUrl.searchParams.get("equipe_id")).toBe("2");
+      });
+    } finally {
+      Object.defineProperty(URL, "createObjectURL", {
+        value: originalCreateObjectURL,
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(URL, "revokeObjectURL", {
+        value: originalRevokeObjectURL,
+        configurable: true,
+        writable: true,
+      });
+      clickSpy.mockRestore();
+    }
+  });
+});

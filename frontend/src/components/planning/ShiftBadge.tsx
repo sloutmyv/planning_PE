@@ -149,7 +149,7 @@ export default function ShiftBadge({
       data-label-hidden={showLabel ? undefined : "true"}
       style={style}
       className={[
-        "relative flex h-full w-full items-center justify-center rounded px-0.5 text-[10px] font-semibold leading-none tracking-tight select-none transition-opacity overflow-hidden",
+        "relative flex h-full w-full items-center justify-center rounded-sm px-0.5 text-[10px] font-semibold leading-none tracking-tight select-none transition-opacity overflow-hidden",
         getStatutClasses(assignment.statut),
         dimmed ? "opacity-25" : "",
       ]

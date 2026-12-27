@@ -318,6 +318,24 @@ def _ensure_agent_and_compteur(
     return acc, c_acc
 
 
+def _normalize_user_ids(
+    user_id: int | None,
+    user_ids: list[int] | None,
+) -> list[int] | None:
+    """Fusionne et déduplique user_id et user_ids en conservant l'ordre."""
+    merged: list[int] = []
+    seen: set[int] = set()
+    if user_id is not None and user_id not in seen:
+        seen.add(user_id)
+        merged.append(user_id)
+    if user_ids:
+        for uid in user_ids:
+            if uid not in seen:
+                seen.add(uid)
+                merged.append(uid)
+    return merged or None
+
+
 async def _resolve_rbac_scope(
     db: AsyncSession,
     current_user: User,
@@ -325,7 +343,7 @@ async def _resolve_rbac_scope(
     service_id: int | None,
     departement_id: int | None,
     equipe_id: int | None,
-    user_id: int | None,
+    user_ids: list[int] | None,
 ) -> tuple[bool, set[int] | None, int | None]:
     """Vérifie le RBAC sur les filtres et retourne (is_empty, allowed_team_ids, scoped_service_id)."""
     if current_user.role == UserRole.agent:
@@ -344,7 +362,7 @@ async def _resolve_rbac_scope(
                 service_id is not None
                 or departement_id is not None
                 or equipe_id is not None
-                or user_id is not None
+                or bool(user_ids)
             ):
                 raise AppError(
                     403,
@@ -384,9 +402,11 @@ async def _resolve_rbac_scope(
                     "SERVICE_ACCESS_DENIED",
                     field="equipe_id",
                 )
-        if user_id is not None:
-            target_user = await db.get(User, user_id)
-            if target_user is not None and target_user.service_id != current_user.service_id:
+        if user_ids:
+            target_users = (
+                await db.execute(select(User).where(User.id.in_(user_ids)))
+            ).scalars().all()
+            if any(u.service_id != current_user.service_id for u in target_users):
                 raise AppError(
                     403,
                     "Accès limité à votre service de rattachement",
@@ -431,10 +451,12 @@ async def _resolve_rbac_scope(
             "TEAM_ACCESS_DENIED",
             field="equipe_id",
         )
-    if user_id is not None:
-        target_user = await db.get(User, user_id)
-        if not allowed_team_ids or (
-            target_user is not None and target_user.equipe_id not in allowed_team_ids
+    if user_ids:
+        target_users = (
+            await db.execute(select(User).where(User.id.in_(user_ids)))
+        ).scalars().all()
+        if not allowed_team_ids or any(
+            u.equipe_id not in allowed_team_ids for u in target_users
         ):
             raise AppError(
                 403,
@@ -458,6 +480,7 @@ async def compute_suivi_heures(
     departement_id: int | None = None,
     equipe_id: int | None = None,
     user_id: int | None = None,
+    user_ids: list[int] | None = None,
     type_horaire_id: int | None = None,
 ) -> dict[str, Any]:
     """Calcule les compteurs d'heures par agent, par équipe et par type horaire sur une période."""
@@ -476,13 +499,14 @@ async def compute_suivi_heures(
             field="end_date",
         )
 
+    target_user_ids = _normalize_user_ids(user_id, user_ids)
     is_empty, allowed_team_ids, scoped_service_id = await _resolve_rbac_scope(
         db,
         current_user,
         service_id=service_id,
         departement_id=departement_id,
         equipe_id=equipe_id,
-        user_id=user_id,
+        user_ids=target_user_ids,
     )
     if is_empty:
         return _empty_suivi_response(start_date, end_date)
@@ -534,8 +558,8 @@ async def compute_suivi_heures(
         stmt = stmt.where(Departement.id == departement_id)
     if equipe_id is not None:
         stmt = stmt.where(User.equipe_id == equipe_id)
-    if user_id is not None:
-        stmt = stmt.where(User.id == user_id)
+    if target_user_ids:
+        stmt = stmt.where(User.id.in_(target_user_ids))
     if type_horaire_id is not None:
         stmt = stmt.where(Assignment.type_horaire_id == type_horaire_id)
 

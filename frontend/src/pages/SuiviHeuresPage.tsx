@@ -10,7 +10,9 @@ import {
   Loader2,
   LogOut,
   ShieldCheck,
+  X,
 } from "lucide-react";
+import AgentMultiSelect from "../components/AgentMultiSelect";
 import SuiviHistogram from "../components/SuiviHistogram";
 import { useAuth } from "../context/AuthContext";
 import { ApiError, type UserRole } from "../lib/api";
@@ -71,7 +73,7 @@ export default function SuiviHeuresPage() {
   const [serviceId, setServiceId] = useState<string>("");
   const [departementId, setDepartementId] = useState<string>("");
   const [equipeId, setEquipeId] = useState<string>("");
-  const [agentId, setAgentId] = useState<string>("");
+  const [selectedAgentIds, setSelectedAgentIds] = useState<number[]>([]);
   const [typeHoraireId, setTypeHoraireId] = useState<string>("");
 
   const [meta, setMeta] = useState<PlanningMeta | null>(null);
@@ -124,13 +126,12 @@ export default function SuiviHeuresPage() {
         const parsedServiceId = parseOptionalPositiveInt(serviceId);
         const parsedDepartementId = parseOptionalPositiveInt(departementId);
         const parsedEquipeId = parseOptionalPositiveInt(equipeId);
-        const parsedAgentId = parseOptionalPositiveInt(agentId);
         const parsedTypeHoraireId = parseOptionalPositiveInt(typeHoraireId);
 
         if (isAdmin && parsedServiceId !== undefined) params.service_id = parsedServiceId;
         if (parsedDepartementId !== undefined) params.departement_id = parsedDepartementId;
         if (parsedEquipeId !== undefined) params.equipe_id = parsedEquipeId;
-        if (parsedAgentId !== undefined) params.user_id = parsedAgentId;
+        if (selectedAgentIds.length > 0) params.user_ids = selectedAgentIds;
         if (parsedTypeHoraireId !== undefined) params.type_horaire_id = parsedTypeHoraireId;
 
         const response = await getSuiviHeures(params);
@@ -161,7 +162,7 @@ export default function SuiviHeuresPage() {
     serviceId,
     departementId,
     equipeId,
-    agentId,
+    selectedAgentIds,
     typeHoraireId,
     isAdmin,
   ]);
@@ -231,7 +232,7 @@ export default function SuiviHeuresPage() {
         service_id: isAdmin ? parseOptionalPositiveInt(serviceId) : undefined,
         departement_id: parseOptionalPositiveInt(departementId),
         equipe_id: parseOptionalPositiveInt(equipeId),
-        user_id: parseOptionalPositiveInt(agentId),
+        user_ids: selectedAgentIds.length > 0 ? selectedAgentIds : undefined,
       });
     } catch (err) {
       if (err instanceof ApiError) {
@@ -471,7 +472,7 @@ export default function SuiviHeuresPage() {
                     setServiceId(e.target.value);
                     setDepartementId("");
                     setEquipeId("");
-                    setAgentId("");
+                    setSelectedAgentIds([]);
                   }}
                   className="h-9 rounded-md border border-slate-300 bg-white px-2.5 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
                 >
@@ -495,7 +496,7 @@ export default function SuiviHeuresPage() {
                 onChange={(e) => {
                   setDepartementId(e.target.value);
                   setEquipeId("");
-                  setAgentId("");
+                  setSelectedAgentIds([]);
                 }}
                 className="h-9 rounded-md border border-slate-300 bg-white px-2.5 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
               >
@@ -517,7 +518,7 @@ export default function SuiviHeuresPage() {
                 value={equipeId}
                 onChange={(e) => {
                   setEquipeId(e.target.value);
-                  setAgentId("");
+                  setSelectedAgentIds([]);
                 }}
                 className="h-9 rounded-md border border-slate-300 bg-white px-2.5 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
               >
@@ -530,23 +531,16 @@ export default function SuiviHeuresPage() {
               </select>
             </div>
 
-            <div className="flex flex-col gap-1 min-w-[180px]">
+            <div className="flex flex-col gap-1">
               <label htmlFor="suivi-agent" className="text-xs font-medium text-slate-600">
                 Agent
               </label>
-              <select
+              <AgentMultiSelect
                 id="suivi-agent"
-                value={agentId}
-                onChange={(e) => setAgentId(e.target.value)}
-                className="h-9 rounded-md border border-slate-300 bg-white px-2.5 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
-              >
-                <option value="">Tous les agents</option>
-                {filteredAgents.map((a) => (
-                  <option key={a.id} value={String(a.id)}>
-                    {a.nom} {a.prenom} ({a.matricule})
-                  </option>
-                ))}
-              </select>
+                agents={filteredAgents}
+                selectedIds={selectedAgentIds}
+                onChange={setSelectedAgentIds}
+              />
             </div>
 
             <div className="flex flex-col gap-1 min-w-[180px]">
@@ -568,6 +562,44 @@ export default function SuiviHeuresPage() {
               </select>
             </div>
           </div>
+
+          {selectedAgentIds.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5" aria-label="Agents sélectionnés">
+              {selectedAgentIds.map((id) => {
+                const agentObj = filteredAgents.find((a) => a.id === id);
+                const chipLabel = agentObj
+                  ? `${agentObj.nom} ${agentObj.prenom}`
+                  : `Agent #${id}`;
+                return (
+                  <span
+                    key={id}
+                    className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700"
+                  >
+                    <span>{chipLabel}</span>
+                    <button
+                      type="button"
+                      aria-label={`Retirer ${chipLabel}`}
+                      onClick={() =>
+                        setSelectedAgentIds((prev) => prev.filter((item) => item !== id))
+                      }
+                      className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full text-slate-500 hover:bg-slate-200 hover:text-slate-900 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                    >
+                      <X className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  </span>
+                );
+              })}
+              {selectedAgentIds.length >= 2 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedAgentIds([])}
+                  className="px-1.5 text-xs font-medium text-slate-600 underline hover:text-slate-900"
+                >
+                  Tout effacer
+                </button>
+              )}
+            </div>
+          )}
         </section>
 
         {isLoading && (

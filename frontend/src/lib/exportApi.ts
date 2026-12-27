@@ -11,6 +11,7 @@ export interface DownloadPdfParams {
   equipe_id?: number | null;
   poste_id?: number | null;
   user_id?: number | null;
+  user_ids?: number[] | null;
 }
 
 const EXPORT_PDF_URL = "/api/v1/export/pdf";
@@ -117,6 +118,11 @@ function buildExportQuery(params: DownloadPdfParams): string {
   if (params.equipe_id != null) searchParams.set("equipe_id", String(params.equipe_id));
   if (params.poste_id != null) searchParams.set("poste_id", String(params.poste_id));
   if (params.user_id != null) searchParams.set("user_id", String(params.user_id));
+  if (params.user_ids && params.user_ids.length > 0) {
+    for (const id of params.user_ids) {
+      searchParams.append("user_ids", String(id));
+    }
+  }
 
   return searchParams.toString();
 }

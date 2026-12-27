@@ -1081,6 +1081,7 @@ async def export_pdf(
     equipe_id: int | None = Query(None),
     poste_id: int | None = Query(None),
     user_id: int | None = Query(None),
+    user_ids: list[int] | None = Query(None),
     start_date: datetime.date | None = Query(None),
     end_date: datetime.date | None = Query(None),
     current_user: User = Depends(get_current_user),
@@ -1166,6 +1167,7 @@ async def export_pdf(
             departement_id=departement_id,
             equipe_id=equipe_id,
             user_id=user_id,
+            user_ids=user_ids,
         )
         pdf_bytes = render_suivi_pdf(suivi_data)
 

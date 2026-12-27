@@ -146,6 +146,35 @@ function getRowKey(row: PlanningGridRow): string {
   return `${row.equipe_id ?? "none"}|${row.is_vacant_placeholder ? (row.equipe_poste_id ?? row.poste_id ?? "none") : "agent"}|${row.user_id}`;
 }
 
+function getTeamGroupKey(row: PlanningGridRow): string {
+  return `${row.departement_id ?? row.departement_nom ?? ""}|${row.equipe_id ?? row.equipe_nom ?? ""}`;
+}
+
+function getDayHeaderTone(day: DayDescriptor, isHoliday: boolean): string {
+  if (day.isToday) {
+    return isHoliday
+      ? "bg-teal-600 text-white ring-2 ring-inset ring-amber-300"
+      : "bg-teal-600 text-white";
+  }
+  if (isHoliday) return "bg-amber-200/85 text-amber-950";
+  if (day.isWeekend) return "bg-slate-200/80 text-slate-700";
+  return "bg-slate-50 text-slate-700";
+}
+
+function getSubHeaderTone(day: DayDescriptor, isHoliday: boolean): string {
+  if (day.isToday) return "bg-teal-100 text-teal-900";
+  if (isHoliday) return "bg-amber-200/70 text-amber-900";
+  if (day.isWeekend) return "bg-slate-200/70 text-slate-600";
+  return "bg-slate-50 text-slate-500";
+}
+
+function getCellTone(day: DayDescriptor, isHoliday: boolean): string {
+  if (day.isToday) return "bg-teal-100/55";
+  if (isHoliday) return "bg-amber-100/75";
+  if (day.isWeekend) return "bg-slate-200/50";
+  return "bg-white";
+}
+
 function formatShortDateDdMm(iso: string): string {
   const parts = iso.split("-");
   if (parts.length !== 3) return iso;
@@ -470,28 +499,28 @@ export default function CalendarGrid({
             <th
               scope="col"
               rowSpan={2}
-              className="sticky left-0 z-30 w-[26px] min-w-[26px] max-w-[26px] border-b border-r border-slate-200 bg-slate-50 px-0 py-1 font-semibold text-slate-700 align-bottom"
+              className="sticky left-0 z-30 w-[26px] min-w-[26px] max-w-[26px] border-b border-b-slate-300 border-r border-r-slate-200 bg-slate-50 px-0 py-1 font-semibold text-slate-700 align-bottom"
             >
               <span className="sr-only">Département</span>
             </th>
             <th
               scope="col"
               rowSpan={2}
-              className="sticky left-[26px] z-30 w-[96px] min-w-[96px] max-w-[96px] border-b border-r border-slate-200 bg-slate-50 px-2 py-1.5 font-semibold text-slate-700 align-bottom"
+              className="sticky left-[26px] z-30 w-[96px] min-w-[96px] max-w-[96px] border-b border-b-slate-300 border-r border-r-slate-200 bg-slate-50 px-2 py-1.5 font-semibold text-slate-700 align-bottom"
             >
               Équipe
             </th>
             <th
               scope="col"
               rowSpan={2}
-              className="sticky left-[122px] z-30 w-[105px] min-w-[105px] max-w-[105px] border-b border-r border-slate-200 bg-slate-50 px-2 py-1.5 font-semibold text-slate-700 align-bottom"
+              className="sticky left-[122px] z-30 w-[105px] min-w-[105px] max-w-[105px] border-b border-b-slate-300 border-r border-r-slate-200 bg-slate-50 px-2 py-1.5 font-semibold text-slate-700 align-bottom"
             >
               Poste
             </th>
             <th
               scope="col"
               rowSpan={2}
-              className="sticky left-[227px] z-30 w-[135px] min-w-[135px] max-w-[135px] border-b border-r-2 border-slate-300 bg-slate-50 px-2 py-1.5 font-semibold text-slate-700 align-bottom"
+              className="sticky left-[227px] z-30 w-[135px] min-w-[135px] max-w-[135px] border-b border-b-slate-300 border-r-2 border-r-slate-300 bg-slate-50 px-2 py-1.5 font-semibold text-slate-700 align-bottom"
             >
               Agent
             </th>
@@ -499,13 +528,7 @@ export default function CalendarGrid({
             {days.map((day) => {
               const holidayNames = holidaysByIso.get(day.iso);
               const isHoliday = Boolean(holidayNames && holidayNames.length > 0);
-              const headerTone = isHoliday
-                ? "bg-amber-100/80 text-amber-900"
-                : day.isToday
-                  ? "bg-blue-50 text-blue-700"
-                  : day.isWeekend
-                    ? "bg-slate-100 text-slate-600"
-                    : "bg-slate-50 text-slate-700";
+              const headerTone = getDayHeaderTone(day, isHoliday);
               const title = isHoliday ? `Jour férié : ${holidayNames?.join(", ")}` : undefined;
 
               return (
@@ -515,7 +538,7 @@ export default function CalendarGrid({
                   scope="colgroup"
                   colSpan={2}
                   title={title}
-                  className={`border-b border-r border-slate-200 px-1 py-1 text-center text-[10px] font-semibold whitespace-nowrap ${headerTone}`}
+                  className={`border-b border-b-slate-200 border-r border-r-slate-300 px-1 py-1 text-center text-[10px] font-semibold whitespace-nowrap ${headerTone}`}
                 >
                   {day.shortHeaderDate}
                 </th>
@@ -532,24 +555,18 @@ export default function CalendarGrid({
                 : undefined;
 
               return DEMI_JOURNEES.map((slot, slotIdx) => {
-                const subTone = isHoliday
-                  ? "bg-amber-100/80 text-amber-900"
-                  : day.isToday
-                    ? "bg-blue-50/70 text-blue-700"
-                    : day.isWeekend
-                      ? "bg-slate-100 text-slate-500"
-                      : "bg-slate-50 text-slate-500";
+                const subTone = getSubHeaderTone(day, isHoliday);
                 const borderClass =
                   slotIdx === 1
-                    ? "border-r border-slate-200"
-                    : "border-r border-slate-200/60";
+                    ? "border-r border-r-slate-300"
+                    : "border-r border-r-slate-200";
 
                 return (
                   <th
                     key={`${day.iso}|${slot.value}`}
                     scope="col"
                     title={holidayTitle ? `${slot.value} — ${holidayTitle}` : slot.value}
-                    className={`w-[44px] min-w-[44px] border-b ${borderClass} px-0.5 py-0.5 text-center text-[10px] font-medium ${subTone}`}
+                    className={`w-[44px] min-w-[44px] border-b border-b-slate-300 ${borderClass} px-0.5 py-0.5 text-center text-[10px] font-medium ${subTone}`}
                   >
                     {slot.label}
                   </th>
@@ -567,6 +584,12 @@ export default function CalendarGrid({
             const transportDayMap = rowTransportDayMaps.get(rowKey);
             const fullName = `${row.prenom} ${row.nom}`;
             const deptSpan = deptRowSpans.get(rowIndex);
+            const isLastOfTeam =
+              rowIndex < grid.rows.length - 1 &&
+              getTeamGroupKey(grid.rows[rowIndex + 1]) !== getTeamGroupKey(row);
+            const rowBottomBorder = isLastOfTeam
+              ? "border-b-2 border-b-slate-300"
+              : "border-b border-b-slate-200";
 
             const renderedCells = [];
             let vsIdx = 0;
@@ -627,16 +650,10 @@ export default function CalendarGrid({
                 const endSlot = visibleSlots[merged.endIdx];
                 const borderClass =
                   endSlot.slot.value === "19-07"
-                    ? "border-r border-slate-200"
-                    : "border-r border-slate-100";
+                    ? "border-r border-r-slate-300"
+                    : "border-r border-r-slate-200";
                 const firstDay = visibleSlots[merged.startIdx].day;
-                const cellTone = holidaysByIso.has(firstDay.iso)
-                  ? "bg-amber-50/40"
-                  : firstDay.isToday
-                    ? "bg-blue-50/30"
-                    : firstDay.isWeekend
-                      ? "bg-slate-50"
-                      : "bg-white";
+                const cellTone = getCellTone(firstDay, holidaysByIso.has(firstDay.iso));
                 const groupAriaLabel = `${fullName} - ${firstDay.displayDate} - ${first.demi_journee} - ${first.type_horaire_code} (${K} demi-journées)`;
                 const groupZClass =
                   first.type_horaire_code.toUpperCase() === "HS" ? "z-[15]" : "z-10";
@@ -701,7 +718,7 @@ export default function CalendarGrid({
                       });
                     }}
                     onMouseLeave={clearTooltip}
-                    className={`group/cell relative border-b ${borderClass} ${cellTone} p-0.5 align-middle`}
+                    className={`group/cell relative ${rowBottomBorder} ${borderClass} ${cellTone} p-0.5 align-middle`}
                   >
                     <div className="relative h-[22px] w-full">
                       {onCellClick && row.can_edit && (
@@ -740,7 +757,7 @@ export default function CalendarGrid({
                               groupAssignments,
                             )
                           }
-                          className={`absolute inset-y-0 ${groupZClass} px-[0.5px] rounded focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-inset`}
+                          className={`absolute inset-y-0 ${groupZClass} px-[0.5px] rounded-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-inset`}
                         >
                           <ShiftBadge
                             assignment={first}
@@ -816,7 +833,7 @@ export default function CalendarGrid({
                                   peerGroup.length >= 2 ? peerGroup : undefined,
                                 );
                               }}
-                              className={`absolute inset-y-0 ${oZClass} px-[0.5px] rounded focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-inset`}
+                              className={`absolute inset-y-0 ${oZClass} px-[0.5px] rounded-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-inset`}
                             >
                               <ShiftBadge
                                 assignment={other}
@@ -867,17 +884,11 @@ export default function CalendarGrid({
               const transportTooltip =
                 dayTransports.length > 0 ? formatTransportTooltip(dayTransports) : "";
 
-              const cellTone = isHoliday
-                ? "bg-amber-50/40"
-                : day.isToday
-                  ? "bg-blue-50/30"
-                  : day.isWeekend
-                    ? "bg-slate-50"
-                    : "bg-white";
+              const cellTone = getCellTone(day, isHoliday);
               const borderClass =
                 slot.value === "19-07"
-                  ? "border-r border-slate-200"
-                  : "border-r border-slate-100";
+                  ? "border-r border-r-slate-300"
+                  : "border-r border-r-slate-200";
 
               renderedCells.push(
                 <td
@@ -899,7 +910,7 @@ export default function CalendarGrid({
                     });
                   }}
                   onMouseLeave={clearTooltip}
-                  className={`group/cell relative w-[44px] min-w-[44px] border-b ${borderClass} ${cellTone} p-0.5 align-middle`}
+                  className={`group/cell relative w-[44px] min-w-[44px] ${rowBottomBorder} ${borderClass} ${cellTone} p-0.5 align-middle`}
                 >
                   {dayTransports.length > 0 && (
                     <span
@@ -981,7 +992,7 @@ export default function CalendarGrid({
                                   peerGroup.length >= 2 ? peerGroup : undefined,
                                 );
                               }}
-                              className={`absolute inset-y-0 ${zClass} px-[0.5px] rounded focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-inset`}
+                              className={`absolute inset-y-0 ${zClass} px-[0.5px] rounded-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-inset`}
                             >
                               <ShiftBadge
                                 assignment={assignment}
@@ -1034,13 +1045,22 @@ export default function CalendarGrid({
               vsIdx += 1;
             }
 
+            const deptBottomBorder =
+              deptSpan?.show && rowIndex + deptSpan.rowSpan < grid.rows.length
+                ? "border-b-2 border-b-slate-300"
+                : "border-b border-b-slate-200";
+
             return (
-              <tr key={rowKey} className="group hover:bg-slate-50/60">
+              <tr
+                key={rowKey}
+                data-team-boundary={isLastOfTeam ? "true" : undefined}
+                className="group hover:bg-slate-50/60"
+              >
                 {deptSpan?.show && (
                   <td
                     rowSpan={deptSpan.rowSpan}
                     title={row.departement_nom ?? undefined}
-                    className="sticky left-0 z-20 w-[26px] min-w-[26px] max-w-[26px] border-b border-r border-slate-200 bg-slate-50 px-0 py-1 text-center align-middle"
+                    className={`sticky left-0 z-20 w-[26px] min-w-[26px] max-w-[26px] ${deptBottomBorder} border-r border-r-slate-200 bg-slate-50 px-0 py-1 text-center align-middle`}
                   >
                     <div className="mx-auto flex items-center justify-center [writing-mode:vertical-rl] rotate-180 text-[10px] font-semibold uppercase tracking-wider text-slate-400 select-none whitespace-nowrap">
                       {deptSpan.label}
@@ -1050,7 +1070,7 @@ export default function CalendarGrid({
 
                 <td
                   title={row.equipe_nom ?? ""}
-                  className="sticky left-[26px] z-20 w-[96px] min-w-[96px] max-w-[96px] border-b border-r border-slate-200 bg-white px-2 py-0.5 text-slate-700"
+                  className={`sticky left-[26px] z-20 w-[96px] min-w-[96px] max-w-[96px] ${rowBottomBorder} border-r border-r-slate-200 bg-white px-2 py-0.5 text-slate-700`}
                 >
                   <div className="flex items-center gap-1 min-w-0">
                     {row.equipe_couleur && (
@@ -1066,14 +1086,14 @@ export default function CalendarGrid({
 
                 <td
                   title={row.poste_nom ?? ""}
-                  className="sticky left-[122px] z-20 w-[105px] min-w-[105px] max-w-[105px] border-b border-r border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-700 truncate"
+                  className={`sticky left-[122px] z-20 w-[105px] min-w-[105px] max-w-[105px] ${rowBottomBorder} border-r border-r-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-700 truncate`}
                 >
                   {row.poste_nom ?? "—"}
                 </td>
 
                 <td
                   title={`${fullName} (${row.matricule})`}
-                  className="sticky left-[227px] z-20 w-[135px] min-w-[135px] max-w-[135px] border-b border-r-2 border-slate-300 bg-white px-2 py-0.5"
+                  className={`sticky left-[227px] z-20 w-[135px] min-w-[135px] max-w-[135px] ${rowBottomBorder} border-r-2 border-r-slate-300 bg-white px-2 py-0.5`}
                 >
                   <div className="flex items-center justify-between gap-1 min-w-0">
                     {row.is_vacant_placeholder ? (
