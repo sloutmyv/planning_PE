@@ -103,6 +103,7 @@ describe("Planning — Jours fériés (2 catégories distinctes)", () => {
       type: "date_annuel",
       service_id: 1,
       service_nom: "Centrale Nouméa",
+      synced_assignments: 5,
       created_at: "2026-01-02T00:00:00Z",
       updated_at: "2026-01-02T00:00:00Z",
     };
@@ -184,6 +185,9 @@ describe("Planning — Jours fériés (2 catégories distinctes)", () => {
     expect(await screen.findByText("Fête de la Citoyenneté")).toBeInTheDocument();
     expect(screen.getByText("24 septembre")).toBeInTheDocument();
     expect(screen.getByText("Centrale Nouméa")).toBeInTheDocument();
+    expect(
+      screen.getByText(/5 créneau\(x\) de planning mis à jour automatiquement/i),
+    ).toBeInTheDocument();
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledWith(

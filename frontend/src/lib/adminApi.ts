@@ -181,6 +181,7 @@ export interface JourFerie {
   type: TypeJourFerie;
   service_id: number | null;
   service_nom: string | null;
+  synced_assignments?: number;
   created_at: string;
   updated_at: string;
 }
@@ -208,11 +209,12 @@ export interface TeamCompositionPoste {
   poste_id: number;
   nom: string;
   ordre: number;
+  appliquer_jours_feries: boolean;
   agents: TeamCompositionAgent[];
   agents_historique: TeamCompositionAgent[];
   plans_roulement: TeamCompositionPlan[];
   plans_roulement_historique: TeamCompositionPlan[];
-  jours_feries: JourFerie[];
+  jours_feries?: JourFerie[];
 }
 
 export interface TeamCompositionUnassignedAgent {
@@ -292,6 +294,7 @@ export interface AgentAffectation {
   departement_nom: string;
   service_id: number;
   service_nom: string;
+  equipe_poste_id: number;
   poste_id: number;
   poste_nom: string;
   date_debut: string;
@@ -303,6 +306,7 @@ export interface AgentTransferPayload {
   service_id: number;
   departement_id: number | null;
   equipe_id: number | null;
+  equipe_poste_id?: number | null;
   poste_id: number | null;
   date_effet: string;
 }
@@ -634,7 +638,7 @@ export async function getTeamComposition(teamId: number): Promise<TeamCompositio
 
 export async function attachPosteToTeam(
   teamId: number,
-  payload: { poste_id: number; ordre: number },
+  payload: { poste_id: number; ordre: number; appliquer_jours_feries?: boolean },
 ): Promise<unknown> {
   return apiFetch<unknown>(`/admin/equipes/${teamId}/postes`, {
     method: "POST",
@@ -642,32 +646,58 @@ export async function attachPosteToTeam(
   });
 }
 
-export async function updateTeamPosteOrder(
-  teamId: number,
-  posteId: number,
-  ordre: number,
-): Promise<unknown> {
-  return apiFetch<unknown>(`/admin/equipes/${teamId}/postes/${posteId}`, {
-    method: "PUT",
-    body: JSON.stringify({ ordre }),
-  });
+export interface UpdateTeamPosteResult {
+  id: number;
+  equipe_id: number;
+  poste_id: number;
+  ordre: number;
+  appliquer_jours_feries: boolean;
+  synced_assignments: number;
 }
 
-export async function detachPosteFromTeam(teamId: number, posteId: number): Promise<void> {
-  return apiFetch<void>(`/admin/equipes/${teamId}/postes/${posteId}`, {
+export async function updateTeamPoste(
+  teamId: number,
+  equipePosteId: number,
+  payload: { ordre?: number; appliquer_jours_feries?: boolean },
+): Promise<UpdateTeamPosteResult> {
+  return apiFetch<UpdateTeamPosteResult>(
+    `/admin/equipes/${teamId}/equipe-postes/${equipePosteId}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function updateTeamPosteOrder(
+  teamId: number,
+  equipePosteId: number,
+  ordre: number,
+): Promise<UpdateTeamPosteResult> {
+  return updateTeamPoste(teamId, equipePosteId, { ordre });
+}
+
+export async function detachPosteFromTeam(
+  teamId: number,
+  equipePosteId: number,
+): Promise<void> {
+  return apiFetch<void>(`/admin/equipes/${teamId}/equipe-postes/${equipePosteId}`, {
     method: "DELETE",
   });
 }
 
 export async function assignAgentToTeamPoste(
   teamId: number,
-  posteId: number,
+  equipePosteId: number,
   payload: AssignAgentPayload,
 ): Promise<unknown> {
-  return apiFetch<unknown>(`/admin/equipes/${teamId}/postes/${posteId}/agents`, {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
+  return apiFetch<unknown>(
+    `/admin/equipes/${teamId}/equipe-postes/${equipePosteId}/agents`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
 }
 
 export async function updateAgentAssignment(
@@ -692,13 +722,16 @@ export async function removeAgentAssignment(
 
 export async function assignPlanToTeamPoste(
   teamId: number,
-  posteId: number,
+  equipePosteId: number,
   payload: AssignPlanPayload,
 ): Promise<unknown> {
-  return apiFetch<unknown>(`/admin/equipes/${teamId}/postes/${posteId}/plans-roulement`, {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
+  return apiFetch<unknown>(
+    `/admin/equipes/${teamId}/equipe-postes/${equipePosteId}/plans-roulement`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
 }
 
 export async function updatePlanAssignment(
@@ -719,30 +752,6 @@ export async function removePlanAssignment(
   return apiFetch<void>(`/admin/equipes/${teamId}/affectations-plan/${affectationId}`, {
     method: "DELETE",
   });
-}
-
-export async function attachJourFerieToTeamPoste(
-  teamId: number,
-  posteId: number,
-  jourFerieId: number,
-): Promise<unknown> {
-  return apiFetch<unknown>(`/admin/equipes/${teamId}/postes/${posteId}/jours-feries`, {
-    method: "POST",
-    body: JSON.stringify({ jour_ferie_id: jourFerieId }),
-  });
-}
-
-export async function detachJourFerieFromTeamPoste(
-  teamId: number,
-  posteId: number,
-  jourFerieId: number,
-): Promise<void> {
-  return apiFetch<void>(
-    `/admin/equipes/${teamId}/postes/${posteId}/jours-feries/${jourFerieId}`,
-    {
-      method: "DELETE",
-    },
-  );
 }
 
 export async function listPostes(
@@ -1019,8 +1028,10 @@ export interface AffectationAgentPoste {
   departement_nom: string;
   equipe_id: number;
   equipe_nom: string;
+  equipe_poste_id: number;
   poste_id: number;
   poste_nom: string;
+  poste_ordre?: number | null;
   date_debut: string;
   date_fin: string | null;
   status: AffectationStatus;
@@ -1040,8 +1051,10 @@ export interface AffectationPlanPoste {
   departement_nom: string;
   equipe_id: number;
   equipe_nom: string;
+  equipe_poste_id: number;
   poste_id: number;
   poste_nom: string;
+  poste_ordre?: number | null;
   date_debut: string;
   date_fin: string | null;
   status: AffectationStatus;
@@ -1072,6 +1085,7 @@ export interface ListAffectationsParams {
 export interface CreateAgentPosteAffectationPayload {
   user_id: number;
   equipe_id: number;
+  equipe_poste_id?: number | null;
   poste_id: number;
   date_debut: string;
   date_fin: string | null;
@@ -1080,6 +1094,7 @@ export interface CreateAgentPosteAffectationPayload {
 export interface CreatePlanPosteAffectationPayload {
   plan_roulement_id: number;
   equipe_id: number;
+  equipe_poste_id?: number | null;
   poste_id: number;
   date_debut: string;
   date_fin: string | null;

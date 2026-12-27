@@ -233,7 +233,7 @@ async def _seed_planning_env(db_session: AsyncSession) -> dict:
     db_session.add_all([jf_14_07, jf_24_09, jf_paques])
     await db_session.flush()
 
-    db_session.add(EquipePosteJourFerie(equipe_poste_id=ep1.id, jour_ferie_id=jf_14_07.id))
+    ep1.appliquer_jours_feries = True
     await db_session.commit()
 
     return {
@@ -282,6 +282,7 @@ async def test_cycle_24h_offset_and_dry_run(
             AffectationAgentPoste(
                 user_id=env["agent1"].id,
                 equipe_id=env["t1"].id,
+                equipe_poste_id=env["ep1"].id,
                 poste_id=env["p1"].id,
                 date_debut=date(2026, 3, 1),
                 date_fin=None,
@@ -289,6 +290,7 @@ async def test_cycle_24h_offset_and_dry_run(
             AffectationPlanPoste(
                 plan_roulement_id=env["plan_2w"].id,
                 equipe_id=env["t1"].id,
+                equipe_poste_id=env["ep1"].id,
                 poste_id=env["p1"].id,
                 date_debut=date(2026, 3, 2),
                 date_fin=None,
@@ -296,6 +298,7 @@ async def test_cycle_24h_offset_and_dry_run(
             AffectationAgentPoste(
                 user_id=env["agent2"].id,
                 equipe_id=env["t1"].id,
+                equipe_poste_id=env["ep2"].id,
                 poste_id=env["p2"].id,
                 date_debut=date(2026, 3, 1),
                 date_fin=None,
@@ -303,6 +306,7 @@ async def test_cycle_24h_offset_and_dry_run(
             AffectationPlanPoste(
                 plan_roulement_id=env["plan_2w"].id,
                 equipe_id=env["t1"].id,
+                equipe_poste_id=env["ep2"].id,
                 poste_id=env["p2"].id,
                 date_debut=date(2026, 3, 9),
                 date_fin=None,
@@ -396,6 +400,7 @@ async def test_midweek_anchor_and_departed_agent(
             AffectationAgentPoste(
                 user_id=env["agent1"].id,
                 equipe_id=env["t1"].id,
+                equipe_poste_id=env["ep1"].id,
                 poste_id=env["p1"].id,
                 date_debut=date(2026, 3, 2),
                 date_fin=None,
@@ -403,6 +408,7 @@ async def test_midweek_anchor_and_departed_agent(
             AffectationPlanPoste(
                 plan_roulement_id=env["plan_2w"].id,
                 equipe_id=env["t1"].id,
+                equipe_poste_id=env["ep1"].id,
                 poste_id=env["p1"].id,
                 date_debut=date(2026, 3, 4),
                 date_fin=None,
@@ -475,6 +481,7 @@ async def test_holidays_modes_poste_tous_aucun_and_no_shift_no_repos(
             AffectationAgentPoste(
                 user_id=env["agent1"].id,
                 equipe_id=env["t1"].id,
+                equipe_poste_id=env["ep1"].id,
                 poste_id=env["p1"].id,
                 date_debut=date(2026, 4, 1),
                 date_fin=None,
@@ -482,6 +489,7 @@ async def test_holidays_modes_poste_tous_aucun_and_no_shift_no_repos(
             AffectationPlanPoste(
                 plan_roulement_id=plan_jf.id,
                 equipe_id=env["t1"].id,
+                equipe_poste_id=env["ep1"].id,
                 poste_id=env["p1"].id,
                 date_debut=date(2026, 4, 6),
                 date_fin=None,
@@ -546,8 +554,8 @@ async def test_holidays_modes_poste_tous_aucun_and_no_shift_no_repos(
     assert r_poste_juillet.status_code == 200
     assert r_poste_juillet.json()["holidays_applied"] == 1
 
-    # 2027-09-24 est un vendredi (jour travaillé JT) : permet de tester la récurrence
-    # annuelle du 24/09 (service s1, non lié à ep1) sans tomber sur le jeudi REPOS de 2026.
+    # 2027-09-24 est un vendredi (jour travaillé JT) : comme ep1.appliquer_jours_feries=True,
+    # le mode "poste" applique automatiquement tous les jours fériés globaux et du service s1.
     r_poste_sept = await api_client.post(
         "/api/v1/planning/generate",
         headers=admin_auth_headers,
@@ -559,7 +567,24 @@ async def test_holidays_modes_poste_tous_aucun_and_no_shift_no_repos(
         },
     )
     assert r_poste_sept.status_code == 200
-    assert r_poste_sept.json()["holidays_applied"] == 0
+    assert r_poste_sept.json()["holidays_applied"] == 1
+
+    # Si appliquer_jours_feries est décoché, mode "poste" n'applique aucun jour férié
+    env["ep1"].appliquer_jours_feries = False
+    await db_session.commit()
+    r_poste_sept_off = await api_client.post(
+        "/api/v1/planning/generate",
+        headers=admin_auth_headers,
+        json={
+            "equipe_id": env["t1"].id,
+            "date_debut": "2027-09-24",
+            "date_fin": "2027-09-24",
+            "jours_feries_mode": "poste",
+            "dry_run": True,
+        },
+    )
+    assert r_poste_sept_off.status_code == 200
+    assert r_poste_sept_off.json()["holidays_applied"] == 0
 
     # Mode "tous" sur 2027-09-24 avec dry_run=True -> 24/09 (service s1) détecté
     r_tous_sept = await api_client.post(
@@ -591,6 +616,7 @@ async def test_no_overwrite_existing_and_validation_errors(
             AffectationAgentPoste(
                 user_id=env["agent1"].id,
                 equipe_id=env["t1"].id,
+                equipe_poste_id=env["ep1"].id,
                 poste_id=env["p1"].id,
                 date_debut=date(2026, 3, 1),
                 date_fin=None,
@@ -598,6 +624,7 @@ async def test_no_overwrite_existing_and_validation_errors(
             AffectationPlanPoste(
                 plan_roulement_id=env["plan_2w"].id,
                 equipe_id=env["t1"].id,
+                equipe_poste_id=env["ep1"].id,
                 poste_id=env["p1"].id,
                 date_debut=date(2026, 3, 2),
                 date_fin=None,
@@ -805,10 +832,10 @@ async def test_duplicate_half_day_and_missing_ferie_shift_type(
     admin_auth_headers: dict[str, str],
     db_session: AsyncSession,
 ) -> None:
-    """Conflits DUPLICATE_HALF_DAY (conserve le premier) et SHIFT_TYPE_FERIE_MISSING (une seule fois)."""
+    """Conflit DUPLICATE_HALF_DAY (conserve le premier) et auto-création de FERIE si absent."""
     env = await _seed_planning_env(db_session)
 
-    # Supprimer FERIE pour tester SHIFT_TYPE_FERIE_MISSING
+    # Supprimer FERIE pour vérifier qu'il est recréé automatiquement lors de la génération
     await db_session.delete(env["st_ferie"])
     await db_session.flush()
 
@@ -857,6 +884,7 @@ async def test_duplicate_half_day_and_missing_ferie_shift_type(
             AffectationAgentPoste(
                 user_id=env["agent1"].id,
                 equipe_id=env["t1"].id,
+                equipe_poste_id=env["ep1"].id,
                 poste_id=env["p1"].id,
                 date_debut=date(2026, 7, 1),
                 date_fin=None,
@@ -864,6 +892,7 @@ async def test_duplicate_half_day_and_missing_ferie_shift_type(
             AffectationPlanPoste(
                 plan_roulement_id=plan_dup.id,
                 equipe_id=env["t1"].id,
+                equipe_poste_id=env["ep1"].id,
                 poste_id=env["p1"].id,
                 date_debut=date(2026, 7, 13),
                 date_fin=None,
@@ -885,13 +914,19 @@ async def test_duplicate_half_day_and_missing_ferie_shift_type(
     assert resp.status_code == 200
     body = resp.json()
     assert body["generated"] == 2
-    assert body["holidays_applied"] == 0
+    assert body["holidays_applied"] == 2
 
     codes = [c["code"] for c in body["conflicts"]]
     assert codes.count("DUPLICATE_HALF_DAY") == 1
-    assert codes.count("SHIFT_TYPE_FERIE_MISSING") == 1
+    assert "SHIFT_TYPE_FERIE_MISSING" not in codes
 
-    # Le premier créneau (pj_jour -> st_jt) a été conservé
+    # Le type d'horaire FERIE a été recréé automatiquement et appliqué
+    ferie_st = (
+        await db_session.execute(select(ShiftType).where(ShiftType.code == "FERIE"))
+    ).scalar_one()
+    assert ferie_st.est_heure_repos is True
+    assert ferie_st.utilisable_dans_roulement is False
+
     mon_assign = (
         await db_session.execute(
             select(Assignment).where(
@@ -900,7 +935,7 @@ async def test_duplicate_half_day_and_missing_ferie_shift_type(
             )
         )
     ).scalar_one()
-    assert mon_assign.type_horaire_id == env["st_jt"].id
+    assert mon_assign.type_horaire_id == ferie_st.id
     assert mon_assign.plan_journalier_id == env["pj_jour"].id
 
 
@@ -995,6 +1030,7 @@ async def test_regenerate_preserves_past_and_manual_when_conserver_true(
             AffectationAgentPoste(
                 user_id=env["agent1"].id,
                 equipe_id=env["t1"].id,
+                equipe_poste_id=env["ep1"].id,
                 poste_id=env["p1"].id,
                 date_debut=date(2026, 3, 1),
                 date_fin=None,
@@ -1002,6 +1038,7 @@ async def test_regenerate_preserves_past_and_manual_when_conserver_true(
             AffectationPlanPoste(
                 plan_roulement_id=env["plan_2w"].id,
                 equipe_id=env["t1"].id,
+                equipe_poste_id=env["ep1"].id,
                 poste_id=env["p1"].id,
                 date_debut=date(2026, 3, 2),
                 date_fin=None,
@@ -1009,6 +1046,7 @@ async def test_regenerate_preserves_past_and_manual_when_conserver_true(
             AffectationAgentPoste(
                 user_id=env["agent2"].id,
                 equipe_id=env["t1"].id,
+                equipe_poste_id=env["ep2"].id,
                 poste_id=env["p2"].id,
                 date_debut=date(2026, 3, 1),
                 date_fin=None,
@@ -1016,6 +1054,7 @@ async def test_regenerate_preserves_past_and_manual_when_conserver_true(
             AffectationPlanPoste(
                 plan_roulement_id=env["plan_2w"].id,
                 equipe_id=env["t1"].id,
+                equipe_poste_id=env["ep2"].id,
                 poste_id=env["p2"].id,
                 date_debut=date(2026, 3, 9),
                 date_fin=None,
@@ -1199,6 +1238,7 @@ async def test_regenerate_overwrites_and_deletes_manual_when_conserver_false(
             AffectationAgentPoste(
                 user_id=env["agent1"].id,
                 equipe_id=env["t1"].id,
+                equipe_poste_id=env["ep1"].id,
                 poste_id=env["p1"].id,
                 date_debut=date(2026, 3, 1),
                 date_fin=None,
@@ -1206,6 +1246,7 @@ async def test_regenerate_overwrites_and_deletes_manual_when_conserver_false(
             AffectationPlanPoste(
                 plan_roulement_id=env["plan_2w"].id,
                 equipe_id=env["t1"].id,
+                equipe_poste_id=env["ep1"].id,
                 poste_id=env["p1"].id,
                 date_debut=date(2026, 3, 2),
                 date_fin=None,
@@ -1320,6 +1361,7 @@ async def test_regenerate_dry_run_matches_real_execution_and_holidays(
             AffectationAgentPoste(
                 user_id=env["agent1"].id,
                 equipe_id=env["t1"].id,
+                equipe_poste_id=env["ep1"].id,
                 poste_id=env["p1"].id,
                 date_debut=date(2026, 4, 1),
                 date_fin=None,
@@ -1327,6 +1369,7 @@ async def test_regenerate_dry_run_matches_real_execution_and_holidays(
             AffectationPlanPoste(
                 plan_roulement_id=env["plan_2w"].id,
                 equipe_id=env["t1"].id,
+                equipe_poste_id=env["ep1"].id,
                 poste_id=env["p1"].id,
                 date_debut=date(2026, 4, 6),
                 date_fin=None,
@@ -1546,6 +1589,7 @@ async def test_regenerate_other_team_assignment_conflict(
             AffectationAgentPoste(
                 user_id=env["agent1"].id,
                 equipe_id=env["t1"].id,
+                equipe_poste_id=env["ep1"].id,
                 poste_id=env["p1"].id,
                 date_debut=date(2026, 3, 1),
                 date_fin=None,
@@ -1553,6 +1597,7 @@ async def test_regenerate_other_team_assignment_conflict(
             AffectationPlanPoste(
                 plan_roulement_id=env["plan_2w"].id,
                 equipe_id=env["t1"].id,
+                equipe_poste_id=env["ep1"].id,
                 poste_id=env["p1"].id,
                 date_debut=date(2026, 3, 2),
                 date_fin=None,
@@ -1729,6 +1774,7 @@ async def test_multi_team_generate_dry_run_and_real(
         [
             AffectationAgentPoste(
                 user_id=env["agent1"].id,
+                equipe_poste_id=env["ep1"].id,
                 equipe_id=env["t1"].id,
                 poste_id=env["p1"].id,
                 date_debut=date(2026, 3, 1),
@@ -1736,6 +1782,7 @@ async def test_multi_team_generate_dry_run_and_real(
             ),
             AffectationPlanPoste(
                 plan_roulement_id=env["plan_2w"].id,
+                equipe_poste_id=env["ep1"].id,
                 equipe_id=env["t1"].id,
                 poste_id=env["p1"].id,
                 date_debut=date(2026, 3, 2),
@@ -1743,6 +1790,7 @@ async def test_multi_team_generate_dry_run_and_real(
             ),
             AffectationAgentPoste(
                 user_id=env["agent2"].id,
+                equipe_poste_id=ep_other.id,
                 equipe_id=env["t1_other"].id,
                 poste_id=env["p2"].id,
                 date_debut=date(2026, 3, 1),
@@ -1750,6 +1798,7 @@ async def test_multi_team_generate_dry_run_and_real(
             ),
             AffectationPlanPoste(
                 plan_roulement_id=env["plan_2w"].id,
+                equipe_poste_id=ep_other.id,
                 equipe_id=env["t1_other"].id,
                 poste_id=env["p2"].id,
                 date_debut=date(2026, 3, 9),
@@ -1852,7 +1901,8 @@ async def test_multi_team_regenerate_reverse_order_agent_transfer(
     team1 = env["t1"]
     team2 = env["t1_other"]
 
-    db_session.add(EquipePoste(equipe_id=team2.id, poste_id=env["p2"].id, ordre=1))
+    ep_t2 = EquipePoste(equipe_id=team2.id, poste_id=env["p2"].id, ordre=1)
+    db_session.add(ep_t2)
     await db_session.flush()
 
     # agent1 muté de team1 vers team2 le 2026-03-09 :
@@ -1862,6 +1912,7 @@ async def test_multi_team_regenerate_reverse_order_agent_transfer(
         [
             AffectationAgentPoste(
                 user_id=env["agent1"].id,
+                equipe_poste_id=env["ep1"].id,
                 equipe_id=team1.id,
                 poste_id=env["p1"].id,
                 date_debut=date(2026, 3, 1),
@@ -1869,6 +1920,7 @@ async def test_multi_team_regenerate_reverse_order_agent_transfer(
             ),
             AffectationPlanPoste(
                 plan_roulement_id=env["plan_2w"].id,
+                equipe_poste_id=env["ep1"].id,
                 equipe_id=team1.id,
                 poste_id=env["p1"].id,
                 date_debut=date(2026, 3, 2),
@@ -1876,6 +1928,7 @@ async def test_multi_team_regenerate_reverse_order_agent_transfer(
             ),
             AffectationAgentPoste(
                 user_id=env["agent1"].id,
+                equipe_poste_id=ep_t2.id,
                 equipe_id=team2.id,
                 poste_id=env["p2"].id,
                 date_debut=date(2026, 3, 9),
@@ -1883,6 +1936,7 @@ async def test_multi_team_regenerate_reverse_order_agent_transfer(
             ),
             AffectationPlanPoste(
                 plan_roulement_id=env["plan_2w"].id,
+                equipe_poste_id=ep_t2.id,
                 equipe_id=team2.id,
                 poste_id=env["p2"].id,
                 date_debut=date(2026, 3, 9),
@@ -2102,6 +2156,7 @@ async def test_multi_team_atomic_rbac_403(
             AffectationAgentPoste(
                 user_id=env["agent1"].id,
                 equipe_id=env["t1"].id,
+                equipe_poste_id=env["ep1"].id,
                 poste_id=env["p1"].id,
                 date_debut=date(2026, 3, 1),
                 date_fin=None,
@@ -2109,6 +2164,7 @@ async def test_multi_team_atomic_rbac_403(
             AffectationPlanPoste(
                 plan_roulement_id=env["plan_2w"].id,
                 equipe_id=env["t1"].id,
+                equipe_poste_id=env["ep1"].id,
                 poste_id=env["p1"].id,
                 date_debut=date(2026, 3, 2),
                 date_fin=None,
@@ -2166,6 +2222,7 @@ async def test_regenerate_preserves_and_replaces_manual_multi_slot_split(
             AffectationAgentPoste(
                 user_id=env["agent1"].id,
                 equipe_id=env["t1"].id,
+                equipe_poste_id=env["ep1"].id,
                 poste_id=env["p1"].id,
                 date_debut=date(2026, 3, 1),
                 date_fin=None,
@@ -2173,6 +2230,7 @@ async def test_regenerate_preserves_and_replaces_manual_multi_slot_split(
             AffectationPlanPoste(
                 plan_roulement_id=env["plan_2w"].id,
                 equipe_id=env["t1"].id,
+                equipe_poste_id=env["ep1"].id,
                 poste_id=env["p1"].id,
                 date_debut=date(2026, 3, 2),
                 date_fin=None,
@@ -2309,6 +2367,7 @@ async def test_generate_and_regenerate_vacant_placeholder_multi_postes(
             AffectationAgentPoste(
                 user_id=vacant.id,
                 equipe_id=env["t1"].id,
+                equipe_poste_id=env["ep1"].id,
                 poste_id=env["p1"].id,
                 date_debut=date(2026, 7, 1),
                 date_fin=None,
@@ -2317,6 +2376,7 @@ async def test_generate_and_regenerate_vacant_placeholder_multi_postes(
             AffectationAgentPoste(
                 user_id=vacant.id,
                 equipe_id=env["t1"].id,
+                equipe_poste_id=env["ep2"].id,
                 poste_id=env["p2"].id,
                 date_debut=date(2026, 7, 1),
                 date_fin=None,
@@ -2325,6 +2385,7 @@ async def test_generate_and_regenerate_vacant_placeholder_multi_postes(
             AffectationPlanPoste(
                 plan_roulement_id=env["plan_2w"].id,
                 equipe_id=env["t1"].id,
+                equipe_poste_id=env["ep1"].id,
                 poste_id=env["p1"].id,
                 date_debut=date(2026, 7, 13),
                 date_fin=None,
@@ -2332,6 +2393,7 @@ async def test_generate_and_regenerate_vacant_placeholder_multi_postes(
             AffectationPlanPoste(
                 plan_roulement_id=env["plan_2w"].id,
                 equipe_id=env["t1"].id,
+                equipe_poste_id=env["ep2"].id,
                 poste_id=env["p2"].id,
                 date_debut=date(2026, 7, 13),
                 date_fin=None,
@@ -2438,3 +2500,140 @@ async def test_generate_and_regenerate_vacant_placeholder_multi_postes(
     ).scalars().all()
     assert len(fallback_rows) == 2
     assert all(r.type_horaire_id == st_vacant.id for r in fallback_rows)
+
+
+async def test_duplicate_poste_same_team_isolation_generation_and_view(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+    db_session: AsyncSession,
+) -> None:
+    """Deux instances du même poste dans une équipe restent isolées (affectations, génération, vue)."""
+    env = await _seed_planning_env(db_session)
+    vacant = await seed_vacant_agent(db_session)
+    st_pv = ShiftType(
+        code="PV",
+        nom="Poste Vacant",
+        couleur="#E5E7EB",
+        utilisable_dans_roulement=False,
+        est_heure_repos=True,
+    )
+    db_session.add(st_pv)
+    await db_session.commit()
+
+    # Attacher une 2e instance du poste p1 à l'équipe t1 (ep1 existe déjà à ordre=1)
+    r_dup_ep = await api_client.post(
+        f"/api/v1/admin/equipes/{env['t1'].id}/postes",
+        headers=admin_auth_headers,
+        json={"poste_id": env["p1"].id, "ordre": 20, "appliquer_jours_feries": False},
+    )
+    assert r_dup_ep.status_code == 201
+    ep1_b_id = r_dup_ep.json()["id"]
+    assert ep1_b_id != env["ep1"].id
+
+    # L'endpoint legacy /postes/{poste_id} refuse de deviner l'instance -> 409 AMBIGUOUS_POSTE
+    r_amb = await api_client.put(
+        f"/api/v1/admin/equipes/{env['t1'].id}/postes/{env['p1'].id}",
+        headers=admin_auth_headers,
+        json={"ordre": 99},
+    )
+    assert r_amb.status_code == 409
+    assert r_amb.json()["code"] == "AMBIGUOUS_POSTE"
+
+    # Affecter Poste Vacant sur ep1 ET sur ep1_b (même poste_id !) + un plan chacun
+    r_ag1 = await api_client.post(
+        f"/api/v1/admin/equipes/{env['t1'].id}/equipe-postes/{env['ep1'].id}/agents",
+        headers=admin_auth_headers,
+        json={"user_id": vacant.id, "date_debut": "2026-07-01"},
+    )
+    assert r_ag1.status_code == 201
+    r_ag2 = await api_client.post(
+        f"/api/v1/admin/equipes/{env['t1'].id}/equipe-postes/{ep1_b_id}/agents",
+        headers=admin_auth_headers,
+        json={"user_id": vacant.id, "date_debut": "2026-07-01"},
+    )
+    assert r_ag2.status_code == 201
+
+    # Chevauchement sur la même instance ep1 -> 409
+    r_overlap = await api_client.post(
+        f"/api/v1/admin/equipes/{env['t1'].id}/equipe-postes/{env['ep1'].id}/agents",
+        headers=admin_auth_headers,
+        json={"user_id": env["agent1"].id, "date_debut": "2026-07-05"},
+    )
+    assert r_overlap.status_code == 409
+
+    # Plans indépendants via /admin/affectations/plan-poste avec equipe_poste_id
+    r_pl1 = await api_client.post(
+        "/api/v1/admin/affectations/plan-poste",
+        headers=admin_auth_headers,
+        json={
+            "plan_roulement_id": env["plan_2w"].id,
+            "equipe_id": env["t1"].id,
+            "equipe_poste_id": env["ep1"].id,
+            "date_debut": "2026-07-13",
+        },
+    )
+    assert r_pl1.status_code == 201
+    r_pl2 = await api_client.post(
+        "/api/v1/admin/affectations/plan-poste",
+        headers=admin_auth_headers,
+        json={
+            "plan_roulement_id": env["plan_2w"].id,
+            "equipe_id": env["t1"].id,
+            "equipe_poste_id": ep1_b_id,
+            "date_debut": "2026-07-13",
+        },
+    )
+    assert r_pl2.status_code == 201
+
+    # Générer le planning : les deux instances génèrent leurs créneaux sans collision
+    r_gen = await api_client.post(
+        "/api/v1/planning/generate",
+        headers=admin_auth_headers,
+        json={
+            "equipe_id": env["t1"].id,
+            "date_debut": "2026-07-13",
+            "date_fin": "2026-07-15",
+        },
+    )
+    assert r_gen.status_code == 200
+    assert r_gen.json()["generated"] == 8
+    assert r_gen.json()["conflicts"] == []
+
+    vacant_assignments = (
+        (
+            await db_session.execute(
+                select(Assignment)
+                .where(Assignment.user_id == vacant.id)
+                .order_by(Assignment.equipe_poste_id.asc(), Assignment.date.asc(), Assignment.demi_journee.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert len(vacant_assignments) == 8
+    by_ep: dict[int | None, list[int]] = {}
+    for a in vacant_assignments:
+        by_ep.setdefault(a.equipe_poste_id, []).append(a.type_horaire_id)
+    assert set(by_ep.keys()) == {env["ep1"].id, ep1_b_id}
+    assert by_ep[env["ep1"].id] == [st_pv.id, st_pv.id, st_pv.id, env["st_repos"].id]
+    assert by_ep[ep1_b_id] == [st_pv.id, st_pv.id, st_pv.id, env["st_repos"].id]
+
+    # La vue planning renvoie 2 lignes distinctes triées par EquipePoste.ordre
+    r_grid = await api_client.get(
+        "/api/v1/planning/departement",
+        headers=admin_auth_headers,
+        params={
+            "period": "custom",
+            "start_date": "2026-07-13",
+            "end_date": "2026-07-15",
+            "service_id": env["s1"].id,
+            "equipe_id": env["t1"].id,
+        },
+    )
+    assert r_grid.status_code == 200
+    rows = r_grid.json()["rows"]
+    assert len(rows) == 2
+    assert [(r["equipe_poste_id"], r["poste_id"], r["poste_ordre"]) for r in rows] == [
+        (env["ep1"].id, env["p1"].id, 1),
+        (ep1_b_id, env["p1"].id, 20),
+    ]

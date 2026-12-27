@@ -208,6 +208,7 @@ class JsonExportEquipePoste(BaseModel):
     equipe_id: int = Field(..., ge=1)
     poste_id: int = Field(..., ge=1)
     ordre: int = Field(default=10, ge=0)
+    appliquer_jours_feries: bool = False
 
 
 class JsonExportEquipePosteJourFerie(BaseModel):
@@ -223,6 +224,7 @@ class JsonExportAffectationAgentPoste(BaseModel):
 
     id: int = Field(..., ge=1)
     user_id: int = Field(..., ge=1)
+    equipe_poste_id: int | None = Field(default=None, ge=1)
     poste_id: int = Field(..., ge=1)
     equipe_id: int = Field(..., ge=1)
     date_debut: datetime.date
@@ -243,6 +245,7 @@ class JsonExportAffectationPlanPoste(BaseModel):
 
     id: int = Field(..., ge=1)
     plan_roulement_id: int = Field(..., ge=1)
+    equipe_poste_id: int | None = Field(default=None, ge=1)
     poste_id: int = Field(..., ge=1)
     equipe_id: int = Field(..., ge=1)
     date_debut: datetime.date
@@ -263,6 +266,7 @@ class JsonExportAssignment(BaseModel):
     id: int = Field(..., ge=1)
     user_id: int = Field(..., ge=1)
     equipe_id: int | None = Field(default=None, ge=1)
+    equipe_poste_id: int | None = Field(default=None, ge=1)
     poste_id: int | None = Field(default=None, ge=1)
     date: datetime.date
     demi_journee: DemiJournee

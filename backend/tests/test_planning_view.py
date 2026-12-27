@@ -156,8 +156,9 @@ async def _seed_view_env(db_session: AsyncSession) -> dict:
 
     ep_a1 = EquipePoste(equipe_id=t1_a.id, poste_id=p_chef.id, ordre=1)
     ep_a2 = EquipePoste(equipe_id=t1_a.id, poste_id=p_rondier.id, ordre=2)
+    ep_dep = EquipePoste(equipe_id=t1_a.id, poste_id=p_rondier.id, ordre=3)
     ep_s2 = EquipePoste(equipe_id=t2.id, poste_id=p_s2.id, ordre=1)
-    db_session.add_all([ep_a1, ep_a2, ep_s2])
+    db_session.add_all([ep_a1, ep_a2, ep_dep, ep_s2])
     await db_session.flush()
 
     st_jt = ShiftType(
@@ -286,6 +287,7 @@ async def _seed_view_env(db_session: AsyncSession) -> dict:
     # - agent_a3_assign_only uniquement présent via Assignment (poste p_hors absent d'EquipePoste)
     aff_a1 = AffectationAgentPoste(
         user_id=agent_a1.id,
+        equipe_poste_id=ep_a1.id,
         poste_id=p_chef.id,
         equipe_id=t1_a.id,
         date_debut=date(2026, 4, 1),
@@ -293,6 +295,7 @@ async def _seed_view_env(db_session: AsyncSession) -> dict:
     )
     aff_a2 = AffectationAgentPoste(
         user_id=agent_a2.id,
+        equipe_poste_id=ep_a2.id,
         poste_id=p_rondier.id,
         equipe_id=t1_a.id,
         date_debut=date(2026, 4, 1),
@@ -300,13 +303,15 @@ async def _seed_view_env(db_session: AsyncSession) -> dict:
     )
     aff_dep = AffectationAgentPoste(
         user_id=agent_departed.id,
-        poste_id=p_hors.id,
+        equipe_poste_id=ep_dep.id,
+        poste_id=p_rondier.id,
         equipe_id=t1_a.id,
         date_debut=date(2026, 1, 1),
         date_fin=None,
     )
     aff_s2 = AffectationAgentPoste(
         user_id=agent_s2.id,
+        equipe_poste_id=ep_s2.id,
         poste_id=p_s2.id,
         equipe_id=t2.id,
         date_debut=date(2026, 4, 1),
@@ -947,12 +952,15 @@ async def test_planning_meta_plans_journalier_repos_durations_and_vacant_rows(
     await db_session.flush()
 
     # Affecter Poste Vacant à 2 postes sur t1_maint (aucun autre agent affecté à ces postes)
+    ep_mv1 = EquipePoste(equipe_id=env["t1_maint"].id, poste_id=env["p_chef"].id, ordre=1)
+    ep_mv2 = EquipePoste(equipe_id=env["t1_maint"].id, poste_id=env["p_rondier"].id, ordre=2)
+    db_session.add_all([ep_mv1, ep_mv2])
+    await db_session.flush()
     db_session.add_all(
         [
-            EquipePoste(equipe_id=env["t1_maint"].id, poste_id=env["p_chef"].id, ordre=1),
-            EquipePoste(equipe_id=env["t1_maint"].id, poste_id=env["p_rondier"].id, ordre=2),
             AffectationAgentPoste(
                 user_id=vacant.id,
+                equipe_poste_id=ep_mv1.id,
                 equipe_id=env["t1_maint"].id,
                 poste_id=env["p_chef"].id,
                 date_debut=date(2026, 4, 1),
@@ -960,6 +968,7 @@ async def test_planning_meta_plans_journalier_repos_durations_and_vacant_rows(
             ),
             AffectationAgentPoste(
                 user_id=vacant.id,
+                equipe_poste_id=ep_mv2.id,
                 equipe_id=env["t1_maint"].id,
                 poste_id=env["p_rondier"].id,
                 date_debut=date(2026, 4, 1),
@@ -968,6 +977,7 @@ async def test_planning_meta_plans_journalier_repos_durations_and_vacant_rows(
             Assignment(
                 user_id=vacant.id,
                 equipe_id=env["t1_maint"].id,
+                equipe_poste_id=ep_mv1.id,
                 poste_id=env["p_chef"].id,
                 date=date(2026, 4, 10),
                 demi_journee=DemiJournee.jour,
@@ -1034,11 +1044,14 @@ async def test_replacement_on_same_poste_shows_two_rows_only_during_overlap(
     db_session.add(old_agent)
     await db_session.flush()
 
+    ep_rep = EquipePoste(equipe_id=env["t1_maint"].id, poste_id=env["p_rondier"].id, ordre=1)
+    db_session.add(ep_rep)
+    await db_session.flush()
     db_session.add_all(
         [
-            EquipePoste(equipe_id=env["t1_maint"].id, poste_id=env["p_rondier"].id, ordre=1),
             AffectationAgentPoste(
                 user_id=old_agent.id,
+                equipe_poste_id=ep_rep.id,
                 equipe_id=env["t1_maint"].id,
                 poste_id=env["p_rondier"].id,
                 date_debut=date(2026, 12, 1),
@@ -1046,6 +1059,7 @@ async def test_replacement_on_same_poste_shows_two_rows_only_during_overlap(
             ),
             AffectationAgentPoste(
                 user_id=vacant.id,
+                equipe_poste_id=ep_rep.id,
                 equipe_id=env["t1_maint"].id,
                 poste_id=env["p_rondier"].id,
                 date_debut=date(2026, 12, 23),
@@ -1055,6 +1069,7 @@ async def test_replacement_on_same_poste_shows_two_rows_only_during_overlap(
             Assignment(
                 user_id=old_agent.id,
                 equipe_id=env["t1_maint"].id,
+                equipe_poste_id=ep_rep.id,
                 poste_id=env["p_rondier"].id,
                 date=date(2026, 12, 10),
                 demi_journee=DemiJournee.jour,

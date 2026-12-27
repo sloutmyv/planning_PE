@@ -17,6 +17,7 @@ from app.models import (
     DemiJournee,
     Departement,
     DirectionTrajet,
+    EquipePoste,
     Poste,
     Service,
     ShiftType,
@@ -161,6 +162,10 @@ async def _seed_transport_env(db_session: AsyncSession) -> dict:
     db_session.add_all([trajet_aller, trajet_retour])
     await db_session.flush()
 
+    ep_op = EquipePoste(equipe_id=t1.id, poste_id=poste_op.id, ordre=10)
+    db_session.add(ep_op)
+    await db_session.flush()
+
     db_session.add_all(
         [
             AffectationAgentArret(
@@ -175,6 +180,7 @@ async def _seed_transport_env(db_session: AsyncSession) -> dict:
             ),
             AffectationAgentPoste(
                 user_id=agent_1.id,
+                equipe_poste_id=ep_op.id,
                 equipe_id=t1.id,
                 poste_id=poste_op.id,
                 date_debut=date(2026, 5, 1),

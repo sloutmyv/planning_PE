@@ -10,7 +10,6 @@ import {
   Search,
   UserPlus,
   Users,
-  X,
 } from "lucide-react";
 import { DeleteIconButton, EditIconButton } from "../../components/admin/ActionIconButtons";
 import ColorPickerField from "../../components/admin/ColorPickerField";
@@ -20,12 +19,10 @@ import Pagination from "../../components/admin/Pagination";
 import {
   assignAgentToTeamPoste,
   assignPlanToTeamPoste,
-  attachJourFerieToTeamPoste,
   attachPosteToTeam,
   createEquipe,
   deleteEquipe,
   detachEquipeLinks,
-  detachJourFerieFromTeamPoste,
   detachPosteFromTeam,
   extractDeletionBlockContext,
   fetchAllPages,
@@ -33,7 +30,6 @@ import {
   listAgents,
   listDepartements,
   listEquipes,
-  listJoursFeries,
   listPlansRoulement,
   listPostes,
   listTeamManagers,
@@ -42,20 +38,19 @@ import {
   updateAgentAssignment,
   updateEquipe,
   updatePlanAssignment,
-  updateTeamPosteOrder,
+  updateTeamPoste,
   type Agent,
   type DeletionBlockContext,
   type Departement,
-  type JourFerie,
   type ManagerOption,
   type PlanRoulement,
   type Poste,
   type Team,
   type TeamComposition,
+  type TeamCompositionPoste,
   type TeamPayload,
 } from "../../lib/adminApi";
 import { ApiError } from "../../lib/api";
-import { formatJourFerieDate } from "../../lib/holidays";
 
 const PAGE_SIZE = 20;
 
@@ -199,15 +194,14 @@ export default function EquipesPage() {
   const [allPostes, setAllPostes] = useState<Poste[]>([]);
   const [allAgents, setAllAgents] = useState<Agent[]>([]);
   const [allPlans, setAllPlans] = useState<PlanRoulement[]>([]);
-  const [allJoursFeries, setAllJoursFeries] = useState<JourFerie[]>([]);
   const [selectedPosteId, setSelectedPosteId] = useState("");
   const [newPosteOrdre, setNewPosteOrdre] = useState("10");
+  const [newPosteAppliquerJf, setNewPosteAppliquerJf] = useState(false);
   const [posteOrdreInputs, setPosteOrdreInputs] = useState<Record<number, string>>({});
   const [assignForms, setAssignForms] = useState<Record<number, AssignFormState>>({});
   const [planForms, setPlanForms] = useState<Record<number, PlanAssignFormState>>({});
-  const [selectedJourFerieByPoste, setSelectedJourFerieByPoste] = useState<Record<number, string>>(
-    {},
-  );
+  const [togglingJfByEpId, setTogglingJfByEpId] = useState<Record<number, boolean>>({});
+  const [jfNoticeByEpId, setJfNoticeByEpId] = useState<Record<number, string>>({});
   const [editingAgentAssignment, setEditingAgentAssignment] =
     useState<InlineEditAssignmentState | null>(null);
   const [editingPlanAssignment, setEditingPlanAssignment] =
@@ -308,22 +302,42 @@ export default function EquipesPage() {
       .map((item) => ({ id: item.id, label: item.nom }));
   }, [allEquipes, equipes, deletingTeam]);
 
-  const availablePostesToAttach = useMemo(() => {
-    const attachedIds = new Set(composition?.postes.map((p) => p.poste_id) ?? []);
-    return allPostes.filter((p) => !attachedIds.has(p.id));
-  }, [allPostes, composition]);
+  const availablePostesToAttach = allPostes;
 
   const sortedCompositionPostes = useMemo(() => {
     if (!composition) {
       return [];
     }
-    return [...composition.postes].sort((a, b) => a.ordre - b.ordre);
+    return [...composition.postes].sort((a, b) => a.ordre - b.ordre || a.id - b.id);
   }, [composition]);
+
+  const posteInstanceLabels = useMemo(() => {
+    const counts = new Map<number, number>();
+    for (const poste of sortedCompositionPostes) {
+      counts.set(poste.poste_id, (counts.get(poste.poste_id) ?? 0) + 1);
+    }
+    const seen = new Map<number, number>();
+    const labels = new Map<number, string>();
+    for (const poste of sortedCompositionPostes) {
+      const totalForPoste = counts.get(poste.poste_id) ?? 1;
+      if (totalForPoste > 1) {
+        const idx = (seen.get(poste.poste_id) ?? 0) + 1;
+        seen.set(poste.poste_id, idx);
+        labels.set(poste.id, `${poste.nom} #${idx}`);
+      } else {
+        labels.set(poste.id, poste.nom);
+      }
+    }
+    return labels;
+  }, [sortedCompositionPostes]);
+
+  const getPosteDisplayLabel = (poste: TeamCompositionPoste): string =>
+    posteInstanceLabels.get(poste.id) ?? poste.nom;
 
   const syncPosteOrderState = useCallback((comp: TeamComposition) => {
     const ordreMap: Record<number, string> = {};
     for (const poste of comp.postes) {
-      ordreMap[poste.poste_id] = String(poste.ordre);
+      ordreMap[poste.id] = String(poste.ordre);
     }
     setPosteOrdreInputs(ordreMap);
     setNewPosteOrdre(String(getNextOrdre(comp.postes)));
@@ -336,7 +350,7 @@ export default function EquipesPage() {
       const teamServiceId =
         team.service_id ?? departementsById.get(team.departement_id)?.service_id ?? undefined;
       try {
-        const [comp, postesRes, agentsRes, plansRes, jfRes] = await Promise.allSettled([
+        const [comp, postesRes, agentsRes, plansRes] = await Promise.allSettled([
           getTeamComposition(team.id),
           fetchAllPages(
             (pageNum, pageSize) => listPostes({ page: pageNum, page_size: pageSize }),
@@ -350,16 +364,6 @@ export default function EquipesPage() {
             (pageNum, pageSize) =>
               listPlansRoulement({
                 service_id: teamServiceId,
-                page: pageNum,
-                page_size: pageSize,
-              }),
-            200,
-          ),
-          fetchAllPages(
-            (pageNum, pageSize) =>
-              listJoursFeries({
-                service_id: teamServiceId,
-                include_global: true,
                 page: pageNum,
                 page_size: pageSize,
               }),
@@ -386,11 +390,6 @@ export default function EquipesPage() {
           setAllPlans(plansRes.value);
         } else {
           failures.push("plans de roulement");
-        }
-        if (jfRes.status === "fulfilled") {
-          setAllJoursFeries(jfRes.value);
-        } else {
-          failures.push("jours fériés");
         }
         if (failures.length > 0) {
           setCompositionError(
@@ -478,10 +477,12 @@ export default function EquipesPage() {
     setComposition(null);
     setSelectedPosteId("");
     setNewPosteOrdre("10");
+    setNewPosteAppliquerJf(false);
     setPosteOrdreInputs({});
     setAssignForms({});
     setPlanForms({});
-    setSelectedJourFerieByPoste({});
+    setTogglingJfByEpId({});
+    setJfNoticeByEpId({});
     setEditingAgentAssignment(null);
     setEditingPlanAssignment(null);
     setExpandedPosteIds({});
@@ -497,10 +498,12 @@ export default function EquipesPage() {
     setCompositionError(null);
     setSelectedPosteId("");
     setNewPosteOrdre("10");
+    setNewPosteAppliquerJf(false);
     setPosteOrdreInputs({});
     setAssignForms({});
     setPlanForms({});
-    setSelectedJourFerieByPoste({});
+    setTogglingJfByEpId({});
+    setJfNoticeByEpId({});
     setEditingAgentAssignment(null);
     setEditingPlanAssignment(null);
     setExpandedPosteIds({});
@@ -522,9 +525,16 @@ export default function EquipesPage() {
     setCompositionBusy(true);
     setCompositionError(null);
     try {
-      await attachPosteToTeam(compositionTeam.id, { poste_id: posteId, ordre: parsedOrdre });
+      const created = (await attachPosteToTeam(compositionTeam.id, {
+        poste_id: posteId,
+        ordre: parsedOrdre,
+        appliquer_jours_feries: newPosteAppliquerJf,
+      })) as { id?: number } | null;
       setSelectedPosteId("");
-      setExpandedPosteIds((prev) => ({ ...prev, [posteId]: true }));
+      setNewPosteAppliquerJf(false);
+      if (created && typeof created.id === "number") {
+        setExpandedPosteIds((prev) => ({ ...prev, [created.id as number]: true }));
+      }
       await refreshComposition(compositionTeam.id);
     } catch (err) {
       setCompositionError(getErrorMessage(err, "Impossible d'associer ce poste."));
@@ -533,11 +543,11 @@ export default function EquipesPage() {
     }
   };
 
-  const handleUpdatePosteOrder = async (posteId: number) => {
+  const handleUpdatePosteOrder = async (equipePosteId: number) => {
     if (!compositionTeam) {
       return;
     }
-    const rawValue = posteOrdreInputs[posteId] ?? "";
+    const rawValue = posteOrdreInputs[equipePosteId] ?? "";
     const parsedOrdre = Number(rawValue);
     if (rawValue.trim() === "" || !Number.isInteger(parsedOrdre) || parsedOrdre < 0) {
       setCompositionError("L'ordre du poste doit être un entier positif ou nul.");
@@ -546,7 +556,7 @@ export default function EquipesPage() {
     setCompositionBusy(true);
     setCompositionError(null);
     try {
-      await updateTeamPosteOrder(compositionTeam.id, posteId, parsedOrdre);
+      await updateTeamPoste(compositionTeam.id, equipePosteId, { ordre: parsedOrdre });
       await refreshComposition(compositionTeam.id);
     } catch (err) {
       setCompositionError(getErrorMessage(err, "Impossible de modifier l'ordre du poste."));
@@ -555,14 +565,48 @@ export default function EquipesPage() {
     }
   };
 
-  const handleDetachPoste = async (posteId: number) => {
+  const handleToggleAppliquerJoursFeries = async (
+    equipePosteId: number,
+    checked: boolean,
+  ) => {
+    if (!compositionTeam) {
+      return;
+    }
+    setTogglingJfByEpId((prev) => ({ ...prev, [equipePosteId]: true }));
+    setCompositionBusy(true);
+    setCompositionError(null);
+    try {
+      const res = await updateTeamPoste(compositionTeam.id, equipePosteId, {
+        appliquer_jours_feries: checked,
+      });
+      setJfNoticeByEpId((prev) => ({
+        ...prev,
+        [equipePosteId]:
+          res.synced_assignments > 0
+            ? `Planning mis à jour (${res.synced_assignments} créneau(x)).`
+            : checked
+              ? "Jours fériés activés pour ce poste."
+              : "Jours fériés désactivés pour ce poste.",
+      }));
+      await refreshComposition(compositionTeam.id);
+    } catch (err) {
+      setCompositionError(
+        getErrorMessage(err, "Impossible de mettre à jour l'option jours fériés."),
+      );
+    } finally {
+      setTogglingJfByEpId((prev) => ({ ...prev, [equipePosteId]: false }));
+      setCompositionBusy(false);
+    }
+  };
+
+  const handleDetachPoste = async (equipePosteId: number) => {
     if (!compositionTeam) {
       return;
     }
     setCompositionBusy(true);
     setCompositionError(null);
     try {
-      await detachPosteFromTeam(compositionTeam.id, posteId);
+      await detachPosteFromTeam(compositionTeam.id, equipePosteId);
       await refreshComposition(compositionTeam.id);
     } catch (err) {
       setCompositionError(getErrorMessage(err, "Impossible de retirer ce poste."));
@@ -571,9 +615,9 @@ export default function EquipesPage() {
     }
   };
 
-  const getAssignForm = (posteId: number): AssignFormState => {
+  const getAssignForm = (equipePosteId: number): AssignFormState => {
     return (
-      assignForms[posteId] ?? {
+      assignForms[equipePosteId] ?? {
         user_id: "",
         date_debut: getTodayIso(),
         date_fin: "",
@@ -581,26 +625,29 @@ export default function EquipesPage() {
     );
   };
 
-  const updateAssignForm = (posteId: number, patch: Partial<AssignFormState>) => {
+  const updateAssignForm = (equipePosteId: number, patch: Partial<AssignFormState>) => {
     setAssignForms((prev) => {
-      const current = prev[posteId] ?? {
+      const current = prev[equipePosteId] ?? {
         user_id: "",
         date_debut: getTodayIso(),
         date_fin: "",
       };
       return {
         ...prev,
-        [posteId]: { ...current, ...patch },
+        [equipePosteId]: { ...current, ...patch },
       };
     });
   };
 
-  const handleAssignAgent = async (event: FormEvent<HTMLFormElement>, posteId: number) => {
+  const handleAssignAgent = async (
+    event: FormEvent<HTMLFormElement>,
+    equipePosteId: number,
+  ) => {
     event.preventDefault();
     if (!compositionTeam) {
       return;
     }
-    const state = getAssignForm(posteId);
+    const state = getAssignForm(equipePosteId);
     const userId = Number(state.user_id);
     if (!state.user_id || Number.isNaN(userId)) {
       setCompositionError("Veuillez sélectionner un agent.");
@@ -614,12 +661,12 @@ export default function EquipesPage() {
     setCompositionBusy(true);
     setCompositionError(null);
     try {
-      await assignAgentToTeamPoste(compositionTeam.id, posteId, {
+      await assignAgentToTeamPoste(compositionTeam.id, equipePosteId, {
         user_id: userId,
         date_debut: state.date_debut,
         date_fin: state.date_fin.trim() === "" ? null : state.date_fin.trim(),
       });
-      updateAssignForm(posteId, { user_id: "", date_fin: "" });
+      updateAssignForm(equipePosteId, { user_id: "", date_fin: "" });
       await refreshComposition(compositionTeam.id);
     } catch (err) {
       setCompositionError(getErrorMessage(err, "Impossible d'affecter cet agent."));
@@ -672,9 +719,9 @@ export default function EquipesPage() {
     }
   };
 
-  const getPlanForm = (posteId: number): PlanAssignFormState => {
+  const getPlanForm = (equipePosteId: number): PlanAssignFormState => {
     return (
-      planForms[posteId] ?? {
+      planForms[equipePosteId] ?? {
         plan_roulement_id: "",
         date_debut: getTodayIso(),
         date_fin: "",
@@ -682,26 +729,29 @@ export default function EquipesPage() {
     );
   };
 
-  const updatePlanForm = (posteId: number, patch: Partial<PlanAssignFormState>) => {
+  const updatePlanForm = (equipePosteId: number, patch: Partial<PlanAssignFormState>) => {
     setPlanForms((prev) => {
-      const current = prev[posteId] ?? {
+      const current = prev[equipePosteId] ?? {
         plan_roulement_id: "",
         date_debut: getTodayIso(),
         date_fin: "",
       };
       return {
         ...prev,
-        [posteId]: { ...current, ...patch },
+        [equipePosteId]: { ...current, ...patch },
       };
     });
   };
 
-  const handleAssignPlan = async (event: FormEvent<HTMLFormElement>, posteId: number) => {
+  const handleAssignPlan = async (
+    event: FormEvent<HTMLFormElement>,
+    equipePosteId: number,
+  ) => {
     event.preventDefault();
     if (!compositionTeam) {
       return;
     }
-    const state = getPlanForm(posteId);
+    const state = getPlanForm(equipePosteId);
     const planId = Number(state.plan_roulement_id);
     if (!state.plan_roulement_id || Number.isNaN(planId)) {
       setCompositionError("Veuillez sélectionner un plan de roulement.");
@@ -714,12 +764,12 @@ export default function EquipesPage() {
     setCompositionBusy(true);
     setCompositionError(null);
     try {
-      await assignPlanToTeamPoste(compositionTeam.id, posteId, {
+      await assignPlanToTeamPoste(compositionTeam.id, equipePosteId, {
         plan_roulement_id: planId,
         date_debut: state.date_debut,
         date_fin: state.date_fin.trim() === "" ? null : state.date_fin.trim(),
       });
-      updatePlanForm(posteId, { plan_roulement_id: "", date_fin: "" });
+      updatePlanForm(equipePosteId, { plan_roulement_id: "", date_fin: "" });
       await refreshComposition(compositionTeam.id);
     } catch (err) {
       setCompositionError(getErrorMessage(err, "Impossible d'associer ce plan de roulement."));
@@ -771,44 +821,6 @@ export default function EquipesPage() {
       setCompositionError(
         getErrorMessage(err, "Impossible de retirer ce plan de roulement."),
       );
-    } finally {
-      setCompositionBusy(false);
-    }
-  };
-
-  const handleAttachJourFerie = async (posteId: number) => {
-    if (!compositionTeam) {
-      return;
-    }
-    const rawId = selectedJourFerieByPoste[posteId] ?? "";
-    const jfId = Number(rawId);
-    if (!rawId || Number.isNaN(jfId)) {
-      return;
-    }
-    setCompositionBusy(true);
-    setCompositionError(null);
-    try {
-      await attachJourFerieToTeamPoste(compositionTeam.id, posteId, jfId);
-      setSelectedJourFerieByPoste((prev) => ({ ...prev, [posteId]: "" }));
-      await refreshComposition(compositionTeam.id);
-    } catch (err) {
-      setCompositionError(getErrorMessage(err, "Impossible d'associer ce jour férié."));
-    } finally {
-      setCompositionBusy(false);
-    }
-  };
-
-  const handleDetachJourFerie = async (posteId: number, jourFerieId: number) => {
-    if (!compositionTeam) {
-      return;
-    }
-    setCompositionBusy(true);
-    setCompositionError(null);
-    try {
-      await detachJourFerieFromTeamPoste(compositionTeam.id, posteId, jourFerieId);
-      await refreshComposition(compositionTeam.id);
-    } catch (err) {
-      setCompositionError(getErrorMessage(err, "Impossible de dissocier ce jour férié."));
     } finally {
       setCompositionBusy(false);
     }
@@ -1313,7 +1325,7 @@ export default function EquipesPage() {
                                         (p) => p.active,
                                       );
                                       return (
-                                        <tr key={poste.poste_id}>
+                                        <tr key={poste.id}>
                                           <td className="px-3 py-2 align-top whitespace-nowrap">
                                             <span className="inline-flex items-center gap-2">
                                               <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
@@ -1322,6 +1334,11 @@ export default function EquipesPage() {
                                               <span className="font-medium text-slate-900">
                                                 {poste.nom}
                                               </span>
+                                              {poste.appliquer_jours_feries && (
+                                                <span className="inline-flex items-center rounded-full bg-blue-50 px-1.5 py-0.5 text-[10px] font-medium text-blue-700 ring-1 ring-inset ring-blue-600/20">
+                                                  JF
+                                                </span>
+                                              )}
                                             </span>
                                           </td>
                                           <td className="px-3 py-2 align-top text-slate-700">
@@ -1592,7 +1609,7 @@ export default function EquipesPage() {
                   <h3 className="text-sm font-semibold text-slate-900">+ Associer un poste</h3>
                   {availablePostesToAttach.length === 0 ? (
                     <p className="text-xs text-slate-600">
-                      Aucun poste supplémentaire disponible.{" "}
+                      Aucun poste disponible.{" "}
                       <Link
                         to="/admin/postes"
                         onClick={closeCompositionModal}
@@ -1602,49 +1619,61 @@ export default function EquipesPage() {
                       </Link>
                     </p>
                   ) : (
-                    <div className="flex flex-col sm:flex-row gap-2">
-                      <select
-                        value={selectedPosteId}
-                        onChange={(event) => setSelectedPosteId(event.target.value)}
-                        aria-label="Sélectionner un poste à associer"
-                        disabled={compositionBusy}
-                        className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-                      >
-                        <option value="">Choisir un poste...</option>
-                        {availablePostesToAttach.map((poste) => (
-                          <option key={poste.id} value={poste.id}>
-                            {poste.nom}
-                          </option>
-                        ))}
-                      </select>
-                      <div className="flex items-center gap-1.5">
-                        <label
-                          htmlFor="new-poste-ordre"
-                          className="text-xs font-medium text-slate-700 whitespace-nowrap"
-                        >
-                          Ordre
-                        </label>
-                        <input
-                          id="new-poste-ordre"
-                          type="number"
-                          min={0}
-                          step={1}
-                          value={newPosteOrdre}
-                          onChange={(event) => setNewPosteOrdre(event.target.value)}
+                    <div className="space-y-2">
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <select
+                          value={selectedPosteId}
+                          onChange={(event) => setSelectedPosteId(event.target.value)}
+                          aria-label="Sélectionner un poste à associer"
                           disabled={compositionBusy}
-                          aria-label="Ordre du poste à associer"
-                          className="w-20 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-                        />
+                          className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                        >
+                          <option value="">Choisir un poste...</option>
+                          {availablePostesToAttach.map((poste) => (
+                            <option key={poste.id} value={poste.id}>
+                              {poste.nom}
+                            </option>
+                          ))}
+                        </select>
+                        <div className="flex items-center gap-1.5">
+                          <label
+                            htmlFor="new-poste-ordre"
+                            className="text-xs font-medium text-slate-700 whitespace-nowrap"
+                          >
+                            Ordre
+                          </label>
+                          <input
+                            id="new-poste-ordre"
+                            type="number"
+                            min={0}
+                            step={1}
+                            value={newPosteOrdre}
+                            onChange={(event) => setNewPosteOrdre(event.target.value)}
+                            disabled={compositionBusy}
+                            aria-label="Ordre du poste à associer"
+                            className="w-20 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleAttachPoste()}
+                          disabled={compositionBusy || !selectedPosteId}
+                          className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap"
+                        >
+                          <Plus className="h-4 w-4" aria-hidden="true" />
+                          <span>Associer</span>
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => void handleAttachPoste()}
-                        disabled={compositionBusy || !selectedPosteId}
-                        className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap"
-                      >
-                        <Plus className="h-4 w-4" aria-hidden="true" />
-                        <span>Associer</span>
-                      </button>
+                      <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={newPosteAppliquerJf}
+                          onChange={(event) => setNewPosteAppliquerJf(event.target.checked)}
+                          disabled={compositionBusy}
+                          className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                        />
+                        <span>Intégrer automatiquement les jours fériés au planning</span>
+                      </label>
                     </div>
                   )}
                 </section>
@@ -1660,21 +1689,21 @@ export default function EquipesPage() {
                         type="button"
                         onClick={() => {
                           const allExpanded = sortedCompositionPostes.every(
-                            (p) => expandedPosteIds[p.poste_id],
+                            (p) => expandedPosteIds[p.id],
                           );
                           if (allExpanded) {
                             setExpandedPosteIds({});
                           } else {
                             const next: Record<number, boolean> = {};
                             for (const p of sortedCompositionPostes) {
-                              next[p.poste_id] = true;
+                              next[p.id] = true;
                             }
                             setExpandedPosteIds(next);
                           }
                         }}
                         className="text-xs font-medium text-slate-500 hover:text-slate-800 underline-offset-2 hover:underline"
                       >
-                        {sortedCompositionPostes.every((p) => expandedPosteIds[p.poste_id])
+                        {sortedCompositionPostes.every((p) => expandedPosteIds[p.id])
                           ? "Tout replier"
                           : "Tout déplier"}
                       </button>
@@ -1688,35 +1717,28 @@ export default function EquipesPage() {
                   ) : (
                     <div className="space-y-2.5 max-h-[520px] overflow-y-auto pr-1">
                       {sortedCompositionPostes.map((poste) => {
-                        const isPosteExpanded = Boolean(expandedPosteIds[poste.poste_id]);
+                        const displayLabel = getPosteDisplayLabel(poste);
+                        const isPosteExpanded = Boolean(expandedPosteIds[poste.id]);
                         const activeAgents = poste.agents.filter((a) => a.active);
                         const activePlans = poste.plans_roulement.filter((p) => p.active);
-                        const assignState = getAssignForm(poste.poste_id);
-                        const planState = getPlanForm(poste.poste_id);
-                        const attachedJfIds = new Set(poste.jours_feries.map((jf) => jf.id));
-                        const availableJfs = allJoursFeries.filter(
-                          (jf) => !attachedJfIds.has(jf.id),
-                        );
-                        const availableAnnualJfs = availableJfs.filter(
-                          (jf) => jf.type === "date_annuel",
-                        );
-                        const availableSpecificJfs = availableJfs.filter(
-                          (jf) => jf.type === "chome_specifique",
-                        );
+                        const assignState = getAssignForm(poste.id);
+                        const planState = getPlanForm(poste.id);
                         const today = getTodayIso();
                         const orderInputValue =
-                          posteOrdreInputs[poste.poste_id] ?? String(poste.ordre);
+                          posteOrdreInputs[poste.id] ?? String(poste.ordre);
+                        const isTogglingJf = Boolean(togglingJfByEpId[poste.id]);
+                        const jfNotice = jfNoticeByEpId[poste.id];
 
                         const togglePosteAccordion = () => {
                           setExpandedPosteIds((prev) => ({
                             ...prev,
-                            [poste.poste_id]: !prev[poste.poste_id],
+                            [poste.id]: !prev[poste.id],
                           }));
                         };
 
                         return (
                           <div
-                            key={poste.poste_id}
+                            key={poste.id}
                             className="rounded-lg border border-slate-200 bg-white overflow-hidden"
                           >
                             {/* En-tête accordéon compact */}
@@ -1732,7 +1754,7 @@ export default function EquipesPage() {
                                     togglePosteAccordion();
                                   }}
                                   aria-expanded={isPosteExpanded}
-                                  aria-label={`Afficher le détail du poste ${poste.nom}`}
+                                  aria-label={`Afficher le détail du poste ${displayLabel}`}
                                   className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-slate-500 hover:bg-slate-200/70 hover:text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600"
                                 >
                                   {isPosteExpanded ? (
@@ -1745,8 +1767,13 @@ export default function EquipesPage() {
                                   #{poste.ordre}
                                 </span>
                                 <span className="font-semibold text-sm text-slate-900 truncate">
-                                  {poste.nom}
+                                  {displayLabel}
                                 </span>
+                                {poste.appliquer_jours_feries && (
+                                  <span className="inline-flex items-center rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-medium text-blue-700 ring-1 ring-inset ring-blue-600/20 shrink-0">
+                                    Jours fériés
+                                  </span>
+                                )}
                                 <span className="text-slate-300 text-xs hidden sm:inline">·</span>
                                 <span className="text-xs text-slate-600 inline-flex items-center gap-1.5 truncate">
                                   {activeAgents.length === 0 ? (
@@ -1773,9 +1800,9 @@ export default function EquipesPage() {
                                 onClick={(event) => event.stopPropagation()}
                               >
                                 <DeleteIconButton
-                                  onClick={() => void handleDetachPoste(poste.poste_id)}
+                                  onClick={() => void handleDetachPoste(poste.id)}
                                   disabled={compositionBusy}
-                                  label={`Retirer le poste ${poste.nom}`}
+                                  label={`Retirer le poste ${displayLabel}`}
                                 />
                               </div>
                             </div>
@@ -1785,13 +1812,13 @@ export default function EquipesPage() {
                                 {/* Édition compacte de l'ordre */}
                                 <div className="flex items-center gap-2">
                                   <label
-                                    htmlFor={`poste-ordre-${poste.poste_id}`}
+                                    htmlFor={`poste-ordre-${poste.id}`}
                                     className="text-xs font-medium text-slate-600"
                                   >
                                     Ordre
                                   </label>
                                   <input
-                                    id={`poste-ordre-${poste.poste_id}`}
+                                    id={`poste-ordre-${poste.id}`}
                                     type="number"
                                     min={0}
                                     step={1}
@@ -1799,16 +1826,16 @@ export default function EquipesPage() {
                                     onChange={(event) =>
                                       setPosteOrdreInputs((prev) => ({
                                         ...prev,
-                                        [poste.poste_id]: event.target.value,
+                                        [poste.id]: event.target.value,
                                       }))
                                     }
                                     disabled={compositionBusy}
-                                    aria-label={`Modifier l'ordre du poste ${poste.nom}`}
+                                    aria-label={`Modifier l'ordre du poste ${displayLabel}`}
                                     className="h-8 w-16 rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
                                   />
                                   <button
                                     type="button"
-                                    onClick={() => void handleUpdatePosteOrder(poste.poste_id)}
+                                    onClick={() => void handleUpdatePosteOrder(poste.id)}
                                     disabled={compositionBusy}
                                     className="h-8 rounded border border-slate-300 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                                   >
@@ -1957,21 +1984,21 @@ export default function EquipesPage() {
 
                               {/* Formulaire inline + Affecter un agent */}
                               <form
-                                onSubmit={(event) => void handleAssignAgent(event, poste.poste_id)}
+                                onSubmit={(event) => void handleAssignAgent(event, poste.id)}
                                 className="flex flex-col sm:flex-row sm:items-end gap-2 pt-1"
                               >
                                 <div className="flex-1 min-w-0">
                                   <label
-                                    htmlFor={`assign-agent-${poste.poste_id}`}
+                                    htmlFor={`assign-agent-${poste.id}`}
                                     className="block text-[11px] font-medium text-slate-600 mb-1"
                                   >
                                     + Affecter un agent
                                   </label>
                                   <select
-                                    id={`assign-agent-${poste.poste_id}`}
+                                    id={`assign-agent-${poste.id}`}
                                     value={assignState.user_id}
                                     onChange={(event) =>
-                                      updateAssignForm(poste.poste_id, {
+                                      updateAssignForm(poste.id, {
                                         user_id: event.target.value,
                                       })
                                     }
@@ -1997,18 +2024,18 @@ export default function EquipesPage() {
 
                                 <div>
                                   <label
-                                    htmlFor={`assign-debut-${poste.poste_id}`}
+                                    htmlFor={`assign-debut-${poste.id}`}
                                     className="block text-[11px] font-medium text-slate-600 mb-1"
                                   >
                                     Début
                                   </label>
                                   <input
-                                    id={`assign-debut-${poste.poste_id}`}
+                                    id={`assign-debut-${poste.id}`}
                                     type="date"
                                     required
                                     value={assignState.date_debut}
                                     onChange={(event) =>
-                                      updateAssignForm(poste.poste_id, {
+                                      updateAssignForm(poste.id, {
                                         date_debut: event.target.value,
                                       })
                                     }
@@ -2019,17 +2046,17 @@ export default function EquipesPage() {
 
                                 <div>
                                   <label
-                                    htmlFor={`assign-fin-${poste.poste_id}`}
+                                    htmlFor={`assign-fin-${poste.id}`}
                                     className="block text-[11px] font-medium text-slate-600 mb-1"
                                   >
                                     Fin (opt.)
                                   </label>
                                   <input
-                                    id={`assign-fin-${poste.poste_id}`}
+                                    id={`assign-fin-${poste.id}`}
                                     type="date"
                                     value={assignState.date_fin}
                                     onChange={(event) =>
-                                      updateAssignForm(poste.poste_id, {
+                                      updateAssignForm(poste.id, {
                                         date_fin: event.target.value,
                                       })
                                     }
@@ -2309,21 +2336,21 @@ export default function EquipesPage() {
                               )}
 
                               <form
-                                onSubmit={(event) => void handleAssignPlan(event, poste.poste_id)}
+                                onSubmit={(event) => void handleAssignPlan(event, poste.id)}
                                 className="flex flex-col sm:flex-row sm:items-end gap-2 pt-1"
                               >
                                 <div className="flex-1 min-w-0">
                                   <label
-                                    htmlFor={`assign-plan-${poste.poste_id}`}
+                                    htmlFor={`assign-plan-${poste.id}`}
                                     className="block text-[11px] font-medium text-slate-600 mb-1"
                                   >
                                     + Associer un plan de roulement
                                   </label>
                                   <select
-                                    id={`assign-plan-${poste.poste_id}`}
+                                    id={`assign-plan-${poste.id}`}
                                     value={planState.plan_roulement_id}
                                     onChange={(event) =>
-                                      updatePlanForm(poste.poste_id, {
+                                      updatePlanForm(poste.id, {
                                         plan_roulement_id: event.target.value,
                                       })
                                     }
@@ -2341,18 +2368,18 @@ export default function EquipesPage() {
 
                                 <div>
                                   <label
-                                    htmlFor={`plan-debut-${poste.poste_id}`}
+                                    htmlFor={`plan-debut-${poste.id}`}
                                     className="block text-[11px] font-medium text-slate-600 mb-1"
                                   >
                                     Début
                                   </label>
                                   <input
-                                    id={`plan-debut-${poste.poste_id}`}
+                                    id={`plan-debut-${poste.id}`}
                                     type="date"
                                     required
                                     value={planState.date_debut}
                                     onChange={(event) =>
-                                      updatePlanForm(poste.poste_id, {
+                                      updatePlanForm(poste.id, {
                                         date_debut: event.target.value,
                                       })
                                     }
@@ -2363,17 +2390,17 @@ export default function EquipesPage() {
 
                                 <div>
                                   <label
-                                    htmlFor={`plan-fin-${poste.poste_id}`}
+                                    htmlFor={`plan-fin-${poste.id}`}
                                     className="block text-[11px] font-medium text-slate-600 mb-1"
                                   >
                                     Fin (opt.)
                                   </label>
                                   <input
-                                    id={`plan-fin-${poste.poste_id}`}
+                                    id={`plan-fin-${poste.id}`}
                                     type="date"
                                     value={planState.date_fin}
                                     onChange={(event) =>
-                                      updatePlanForm(poste.poste_id, {
+                                      updatePlanForm(poste.id, {
                                         date_fin: event.target.value,
                                       })
                                     }
@@ -2513,100 +2540,50 @@ export default function EquipesPage() {
                               )}
                             </div>
 
-                            {/* Bloc Jour(s) férié(s) */}
-                            <div className="space-y-2 border-t border-slate-200/70 pt-3">
+                            {/* Option Jours fériés */}
+                            <div className="space-y-1.5 border-t border-slate-200/70 pt-3">
                               <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-600">
-                                Jour(s) férié(s)
+                                Jours fériés
                               </h4>
-
-                              {poste.jours_feries.length > 0 && (
-                                <div className="flex flex-wrap gap-1.5">
-                                  {poste.jours_feries.map((jf) => (
-                                    <span
-                                      key={jf.id}
-                                      className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs text-slate-700"
+                              <label
+                                htmlFor={`appliquer-jf-${poste.id}`}
+                                className="flex items-start gap-2.5 cursor-pointer"
+                              >
+                                <input
+                                  id={`appliquer-jf-${poste.id}`}
+                                  type="checkbox"
+                                  checked={poste.appliquer_jours_feries}
+                                  disabled={compositionBusy || isTogglingJf}
+                                  onChange={(event) =>
+                                    void handleToggleAppliquerJoursFeries(
+                                      poste.id,
+                                      event.target.checked,
+                                    )
+                                  }
+                                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600 disabled:opacity-50"
+                                />
+                                <span className="space-y-0.5">
+                                  <span className="block text-xs font-medium text-slate-800">
+                                    Intégrer automatiquement les jours fériés au planning
+                                  </span>
+                                  <span className="block text-[11px] text-slate-500">
+                                    Tous les jours fériés globaux et du service remplacent
+                                    automatiquement les créneaux travaillés par « Jour férié »
+                                    (FERIE) sur ce poste.{" "}
+                                    <Link
+                                      to="/admin/jours-feries"
+                                      onClick={closeCompositionModal}
+                                      className="font-medium text-blue-700 underline hover:text-blue-800"
                                     >
-                                      <span className="font-medium">{jf.nom}</span>
-                                      <span className="text-[10px] text-slate-500">
-                                        {formatJourFerieDate(jf)}
-                                      </span>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          void handleDetachJourFerie(poste.poste_id, jf.id)
-                                        }
-                                        disabled={compositionBusy}
-                                        aria-label={`Dissocier ${jf.nom}`}
-                                        className="rounded-full p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
-                                      >
-                                        <X className="h-3 w-3" aria-hidden="true" />
-                                      </button>
-                                    </span>
-                                  ))}
-                                </div>
-                              )}
-
-                              {allJoursFeries.length === 0 ? (
-                                <p className="text-xs text-slate-500">
-                                  Aucun jour férié créé.{" "}
-                                  <Link
-                                    to="/admin/jours-feries"
-                                    onClick={closeCompositionModal}
-                                    className="font-semibold text-blue-700 underline hover:text-blue-800"
-                                  >
-                                    Gérer les jours fériés
-                                  </Link>
+                                      Gérer les jours fériés
+                                    </Link>
+                                  </span>
+                                </span>
+                              </label>
+                              {jfNotice && (
+                                <p className="text-[11px] font-medium text-emerald-700 pl-6">
+                                  {jfNotice}
                                 </p>
-                              ) : (
-                                <div className="flex flex-col sm:flex-row gap-2">
-                                  <select
-                                    value={selectedJourFerieByPoste[poste.poste_id] ?? ""}
-                                    onChange={(event) =>
-                                      setSelectedJourFerieByPoste((prev) => ({
-                                        ...prev,
-                                        [poste.poste_id]: event.target.value,
-                                      }))
-                                    }
-                                    disabled={compositionBusy || availableJfs.length === 0}
-                                    aria-label={`Associer un jour férié au poste ${poste.nom}`}
-                                    className="h-8 flex-1 rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
-                                  >
-                                    <option value="">
-                                      {availableJfs.length === 0
-                                        ? "Tous les jours fériés sont déjà associés"
-                                        : "+ Associer un jour férié..."}
-                                    </option>
-                                    {availableAnnualJfs.length > 0 && (
-                                      <optgroup label="Jours fériés fixes annuels">
-                                        {availableAnnualJfs.map((jf) => (
-                                          <option key={jf.id} value={jf.id}>
-                                            {jf.nom} ({formatJourFerieDate(jf)})
-                                          </option>
-                                        ))}
-                                      </optgroup>
-                                    )}
-                                    {availableSpecificJfs.length > 0 && (
-                                      <optgroup label="Jours fériés spécifiques">
-                                        {availableSpecificJfs.map((jf) => (
-                                          <option key={jf.id} value={jf.id}>
-                                            {jf.nom} ({formatJourFerieDate(jf)})
-                                          </option>
-                                        ))}
-                                      </optgroup>
-                                    )}
-                                  </select>
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleAttachJourFerie(poste.poste_id)}
-                                    disabled={
-                                      compositionBusy || !selectedJourFerieByPoste[poste.poste_id]
-                                    }
-                                    className="h-8 inline-flex items-center justify-center gap-1 rounded border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
-                                  >
-                                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                                    <span>Associer</span>
-                                  </button>
-                                </div>
                               )}
                             </div>
                               </div>

@@ -143,7 +143,7 @@ interface HoveredTooltipState {
 }
 
 function getRowKey(row: PlanningGridRow): string {
-  return `${row.equipe_id ?? "none"}|${row.is_vacant_placeholder ? (row.poste_id ?? "none") : "agent"}|${row.user_id}`;
+  return `${row.equipe_id ?? "none"}|${row.is_vacant_placeholder ? (row.equipe_poste_id ?? row.poste_id ?? "none") : "agent"}|${row.user_id}`;
 }
 
 function formatShortDateDdMm(iso: string): string {

@@ -482,9 +482,13 @@ async def get_planning_grid(
             select(EquipePoste).where(EquipePoste.equipe_id.in_(team_ids))
         )
     ).scalars().all()
+    poste_ordre_by_ep_id: dict[int, int] = {ep.id: ep.ordre for ep in ep_rows}
     poste_ordre_map: dict[tuple[int, int], int] = {
         (ep.equipe_id, ep.poste_id): ep.ordre for ep in ep_rows
     }
+    ep_ids_by_team_poste: dict[tuple[int, int], list[int]] = {}
+    for ep in ep_rows:
+        ep_ids_by_team_poste.setdefault((ep.equipe_id, ep.poste_id), []).append(ep.id)
 
     aff_rows = (
         await db.execute(
@@ -531,33 +535,53 @@ async def get_planning_grid(
         )
     ).all()
 
-    rows_by_key: dict[tuple[int, int | None, int], dict[str, Any]] = {}
+    rows_by_key: dict[tuple[int, tuple[str, int | None] | None, int], dict[str, Any]] = {}
     teams_with_activity: set[int] = set()
 
     for aff, user, poste in aff_rows:
         teams_with_activity.add(aff.equipe_id)
-        key = (aff.equipe_id, poste.id if user.is_vacant_placeholder else None, user.id)
-        if key not in rows_by_key:
-            rows_by_key[key] = {
-                "user": user,
-                "poste_id": poste.id,
-                "poste_nom": poste.nom,
-                "assignments": [],
-            }
-
-    assign_poste_fallback: dict[tuple[int, int | None, int], tuple[int, str]] = {}
-    for assign, st, user, poste, plan_j in assign_rows:
-        if assign.equipe_id is None:
-            continue
-        teams_with_activity.add(assign.equipe_id)
         key = (
-            assign.equipe_id,
-            assign.poste_id if user.is_vacant_placeholder else None,
+            aff.equipe_id,
+            ("ep", aff.equipe_poste_id) if user.is_vacant_placeholder else None,
             user.id,
         )
         if key not in rows_by_key:
             rows_by_key[key] = {
                 "user": user,
+                "equipe_poste_id": aff.equipe_poste_id,
+                "poste_id": poste.id,
+                "poste_nom": poste.nom,
+                "assignments": [],
+            }
+
+    assign_poste_fallback: dict[
+        tuple[int, tuple[str, int | None] | None, int], tuple[int | None, int, str]
+    ] = {}
+    for assign, st, user, poste, plan_j in assign_rows:
+        if assign.equipe_id is None:
+            continue
+        teams_with_activity.add(assign.equipe_id)
+        resolved_ep_id = assign.equipe_poste_id
+        if resolved_ep_id is None and assign.poste_id is not None:
+            candidates = ep_ids_by_team_poste.get((assign.equipe_id, assign.poste_id), [])
+            if len(candidates) == 1:
+                resolved_ep_id = candidates[0]
+        vacant_slot_key = (
+            (
+                ("ep", resolved_ep_id)
+                if resolved_ep_id is not None
+                else ("poste", assign.poste_id)
+            )
+            if user.is_vacant_placeholder
+            else None
+        )
+        key = (assign.equipe_id, vacant_slot_key, user.id)
+        if key not in rows_by_key:
+            rows_by_key[key] = {
+                "user": user,
+                "equipe_poste_id": resolved_ep_id
+                if user.is_vacant_placeholder
+                else None,
                 "poste_id": poste.id
                 if (user.is_vacant_placeholder and poste is not None)
                 else None,
@@ -567,7 +591,7 @@ async def get_planning_grid(
                 "assignments": [],
             }
         if rows_by_key[key]["poste_id"] is None and poste is not None:
-            assign_poste_fallback[key] = (poste.id, poste.nom)
+            assign_poste_fallback[key] = (resolved_ep_id, poste.id, poste.nom)
         work_min, pause_min = compute_assignment_work_and_pause_minutes(
             assign.date,
             assign.demi_journee,
@@ -596,13 +620,15 @@ async def get_planning_grid(
                 "is_manual": assign.is_manual,
                 "description": assign.description,
                 "override_reason": assign.override_reason,
+                "equipe_poste_id": assign.equipe_poste_id,
                 "poste_id": assign.poste_id,
                 "equipe_id": assign.equipe_id,
             }
         )
 
-    for key, (fb_poste_id, fb_poste_nom) in assign_poste_fallback.items():
+    for key, (fb_ep_id, fb_poste_id, fb_poste_nom) in assign_poste_fallback.items():
         if rows_by_key[key]["poste_id"] is None:
+            rows_by_key[key]["equipe_poste_id"] = fb_ep_id
             rows_by_key[key]["poste_id"] = fb_poste_id
             rows_by_key[key]["poste_nom"] = fb_poste_nom
 
@@ -625,6 +651,7 @@ async def get_planning_grid(
             if key not in rows_by_key:
                 rows_by_key[key] = {
                     "user": user,
+                    "equipe_poste_id": None,
                     "poste_id": None,
                     "poste_nom": None,
                     "assignments": [],
@@ -633,6 +660,7 @@ async def get_planning_grid(
     sortable_rows: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     for (eq_id, _poste_key, _uid), entry in rows_by_key.items():
         row_poste_id: int | None = entry["poste_id"]
+        row_ep_id: int | None = entry.get("equipe_poste_id")
         if poste_id is not None and row_poste_id != poste_id:
             continue
         assignments: list[dict[str, Any]] = entry["assignments"]
@@ -644,11 +672,12 @@ async def get_planning_grid(
         team, dept, svc = team_info[eq_id]
         user: User = entry["user"]
         row_poste_nom: str | None = entry["poste_nom"]
-        poste_ordre = (
-            poste_ordre_map.get((eq_id, row_poste_id))
-            if row_poste_id is not None
-            else None
-        )
+        if row_ep_id is not None and row_ep_id in poste_ordre_by_ep_id:
+            poste_ordre = poste_ordre_by_ep_id[row_ep_id]
+        elif row_poste_id is not None:
+            poste_ordre = poste_ordre_map.get((eq_id, row_poste_id))
+        else:
+            poste_ordre = None
         poste_ordre_sort = (
             poste_ordre if poste_ordre is not None else _MISSING_POSTE_ORDER
         )
@@ -664,6 +693,7 @@ async def get_planning_grid(
             "equipe_id": team.id,
             "equipe_nom": team.nom,
             "equipe_couleur": team.couleur,
+            "equipe_poste_id": row_ep_id,
             "poste_id": row_poste_id,
             "poste_nom": row_poste_nom,
             "poste_ordre": poste_ordre,
@@ -686,6 +716,7 @@ async def get_planning_grid(
             poste_ordre_sort,
             poste_nom_sort,
             row_poste_nom or "",
+            row_ep_id or 0,
             user.nom.lower(),
             user.nom,
             user.prenom.lower(),

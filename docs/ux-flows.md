@@ -286,14 +286,14 @@ L'en-tête de l'interface d'administration affiche **`Planning - Admin`** (appli
       • Section « Agents rattachés à l'équipe sans poste affecté » supprimée
       • Compteurs `(N)` retirés au profit de libellés `(s)` : `Poste(s) de l'équipe`, `Agent(s)`, `Plan(s) de roulement`, `Jour(s) férié(s)`, `Historique`
       • Accordéons dépliables par poste (repliés par défaut avec résumé ordre + nom + agent actif + plan actif + bouton `Tout déplier` / `Tout replier`)
-      • Pour chaque poste rattaché (`EquipePoste`, ordre configurable en saisie libre `step=1`, défaut `10`) :
-          - Agents sur période (`affectations_agent_poste`) : un seul agent à la fois par `(equipe_id, poste_id)` et un seul poste à la fois par agent (`409 CONFLICT_OVERLAP`) ; section **actifs/à venir** + section **historique** (`date_fin < today`) en dessous
+      • Pour chaque instance de poste rattachée (`EquipePoste`, doublons du même poste autorisés dans une équipe, désambiguïsés `#1`, `#2`, ordre configurable en saisie libre `step=1`, défaut `10`) :
+          - Agents sur période (`affectations_agent_poste`) : un seul agent à la fois par `equipe_poste_id` et un seul poste à la fois par agent (`409 CONFLICT_OVERLAP`) ; section **actifs/à venir** + section **historique** (`date_fin < today`) en dessous
           - Action **`Supprimer`** (remplace `Détacher`) sur les affectations agent-poste
-          - Plans de roulement sur période (`affectations_plan_poste`) : actifs/à venir + historique, même `service_id`, anti-chevauchement par `(equipe_id, poste_id)` (sans champ `type`)
+          - Plans de roulement sur période (`affectations_plan_poste`) : actifs/à venir + historique, même `service_id`, anti-chevauchement par `equipe_poste_id` (sans champ `type`)
           - Affichage compact sur **1 seule ligne** : chaque ligne d'agent et de plan de roulement affiche toutes les informations (matricule, prénom nom, période `début → fin`, badge d'état, icônes `Modifier`/`Supprimer`) sur **une seule ligne** et ne précise plus `(agent)` / le rôle à côté de la ressource
           - Bouton **Modifier** (en remplacement de **Clôturer**) sur les affectations actives ET historiques d'agents et de plans : édition inline de `date_debut` / `date_fin` (vider `date_fin` permet de rouvrir une affectation clôturée)
           - Badges d'état : `En cours`, `Se termine aujourd'hui`, `Jusqu'au YYYY-MM-DD`, `À venir`
-          - Jours fériés optionnels (`equipe_poste_jours_feries` → référentiel `/admin/jours-feries`), affichés au format `14 juillet` (`date_annuel`) ou `06/04/2026` (`chome_specifique`)
+          - Case à cocher **`Intégrer automatiquement les jours fériés au planning`** (`appliquer_jours_feries`) : applique automatiquement tous les jours fériés globaux et du service en type `FERIE` (badge `Jours fériés` sur l'en-tête replié, mise à jour immédiate du planning auto-généré)
 ```
 
 ### 3.8 Gestion postes
@@ -353,8 +353,8 @@ La page d'administration `/admin/affectations` regroupe **3 onglets** :
       2. Jours fériés spécifiques datés (`chome_specifique`) : `date: YYYY-MM-DD`, `jour: null`, `mois: null`, affichés `06/04/2026`
   → Tri API : `date_annuel` par (mois ASC, jour ASC, nom ASC, id ASC), puis `chome_specifique` par (date ASC, nom ASC, id ASC)
   → CRUD : nom, type, jour/mois ou date selon la catégorie
-  → Associable optionnellement aux postes d'une équipe depuis la modale Composition (`/admin/equipes`) via `equipe_poste_jours_feries`
-  → Suppression protégée (`409 CONFLICT_IN_USE` + détachement via `detach-links`)
+  → Application automatique aux postes dont la case `appliquer_jours_feries` est cochée dans la modale Composition (`/admin/equipes`) — synchronisation immédiate des créneaux auto-générés (`FERIE`, auto-créé si absent) avec bandeau d'information (`synced_assignments`)
+  → Suppression directe (`204`) restaurant automatiquement les créneaux `FERIE` auto-générés vers leur `plan_journalier.type_horaire_id`
 ```
 
 ### 3.11 Gestion transport (`/admin/transport`)

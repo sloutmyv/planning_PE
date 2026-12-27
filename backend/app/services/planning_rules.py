@@ -106,6 +106,7 @@ async def check_assignment_conflicts(
     is_vacant: bool = False,
     equipe_id: int | None = None,
     poste_id: int | None = None,
+    equipe_poste_id: int | None = None,
 ) -> list[dict[str, Any]]:
     """Vérifie les conflits d'amplitude journalière et de repos quotidien pour un créneau."""
     if not is_worked_shift(type_horaire_code, statut, est_heure_repos=est_heure_repos):
@@ -117,12 +118,11 @@ async def check_assignment_conflicts(
         Assignment.date <= target_date + timedelta(days=1),
     ]
     if is_vacant:
-        filters.extend(
-            [
-                Assignment.equipe_id == equipe_id,
-                Assignment.poste_id == poste_id,
-            ]
-        )
+        filters.append(Assignment.equipe_id == equipe_id)
+        if equipe_poste_id is not None:
+            filters.append(Assignment.equipe_poste_id == equipe_poste_id)
+        else:
+            filters.append(Assignment.poste_id == poste_id)
     if replace_mode == "replace":
         filters.append(
             or_(

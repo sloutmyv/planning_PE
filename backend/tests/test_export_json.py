@@ -199,6 +199,7 @@ async def _seed_full_json_env(
     # Affectations : agent sur p1, POSTE_VACANT sur p2 (et p1 ultérieur) avec allow_multi_poste=True
     aff_ag = AffectationAgentPoste(
         user_id=agent.id,
+        equipe_poste_id=ep1.id,
         equipe_id=t1.id,
         poste_id=p1.id,
         date_debut=date(2026, 5, 1),
@@ -207,6 +208,7 @@ async def _seed_full_json_env(
     )
     aff_vac_1 = AffectationAgentPoste(
         user_id=vacant.id,
+        equipe_poste_id=ep2.id,
         equipe_id=t1.id,
         poste_id=p2.id,
         date_debut=date(2026, 5, 1),
@@ -215,6 +217,7 @@ async def _seed_full_json_env(
     )
     aff_vac_2 = AffectationAgentPoste(
         user_id=vacant.id,
+        equipe_poste_id=ep1.id,
         equipe_id=t1.id,
         poste_id=p1.id,
         date_debut=date(2026, 6, 1),
@@ -223,6 +226,7 @@ async def _seed_full_json_env(
     )
     aff_plan = AffectationPlanPoste(
         plan_roulement_id=pr1.id,
+        equipe_poste_id=ep1.id,
         equipe_id=t1.id,
         poste_id=p1.id,
         date_debut=date(2026, 5, 1),
@@ -234,6 +238,7 @@ async def _seed_full_json_env(
     assign1 = Assignment(
         user_id=agent.id,
         equipe_id=t1.id,
+        equipe_poste_id=ep1.id,
         poste_id=p1.id,
         date=date(2026, 5, 4),
         demi_journee=DemiJournee.jour,
@@ -950,3 +955,160 @@ async def test_json_import_replace_purges_trajet_hierarchy(
     assert (await db_session.execute(select(func.count(Trajet.id)))).scalar_one() == 0
     assert (await db_session.execute(select(func.count(TrajetArret.id)))).scalar_one() == 0
     assert (await db_session.execute(select(func.count(TrajetHoraire.id)))).scalar_one() == 0
+
+
+@pytest.mark.asyncio
+async def test_json_export_import_duplicate_postes_and_appliquer_jours_feries(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Vérifie le roundtrip multi-instances/appliquer_jours_feries et la migration des dumps historiques."""
+    env = await _seed_full_json_env(db_session, admin_password="RoundtripSecret!")
+    headers = _auth_headers(env["admin"])
+
+    # Ajouter une 2e instance du même poste dans t1 avec appliquer_jours_feries opposé
+    ep_existing = (
+        await db_session.execute(
+            select(EquipePoste).where(
+                EquipePoste.equipe_id == env["t1"].id,
+                EquipePoste.poste_id == env["p1"].id,
+            )
+        )
+    ).scalar_one()
+    ep_existing.appliquer_jours_feries = True
+    ep_dup = EquipePoste(
+        equipe_id=env["t1"].id,
+        poste_id=env["p1"].id,
+        ordre=ep_existing.ordre,
+        appliquer_jours_feries=False,
+    )
+    db_session.add(ep_dup)
+    await db_session.commit()
+
+    # 1. Export -> replace : conserve les 2 instances et leurs flags appliquer_jours_feries
+    export_resp = await api_client.get("/api/v1/export/json", headers=headers)
+    assert export_resp.status_code == 200
+    payload = export_resp.json()
+    exported_matching = [
+        ep
+        for ep in payload["data"]["equipe_postes"]
+        if ep["equipe_id"] == env["t1"].id and ep["poste_id"] == env["p1"].id
+    ]
+    assert len(exported_matching) == 2
+    assert sorted(bool(ep["appliquer_jours_feries"]) for ep in exported_matching) == [
+        False,
+        True,
+    ]
+
+    r_replace = await api_client.post(
+        "/api/v1/export/json/import",
+        params={"mode": "replace", "dry_run": "false"},
+        json=payload,
+        headers=headers,
+    )
+    assert r_replace.status_code == 200, r_replace.text
+
+    db_session.expire_all()
+    t1_eps = (
+        (
+            await db_session.execute(
+                select(EquipePoste)
+                .where(
+                    EquipePoste.equipe_id == env["t1"].id,
+                    EquipePoste.poste_id == env["p1"].id,
+                )
+                .order_by(EquipePoste.id.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert len(t1_eps) == 2
+    assert sorted(ep.appliquer_jours_feries for ep in t1_eps) == [False, True]
+
+    # 2. Merge répété -> idempotence stricte
+    r_merge = await api_client.post(
+        "/api/v1/export/json/import",
+        params={"mode": "merge", "dry_run": "false"},
+        json=payload,
+        headers=headers,
+    )
+    assert r_merge.status_code == 200, r_merge.text
+    assert r_merge.json()["total_created"] == 0
+    assert r_merge.json()["total_updated"] == 0
+
+    # 3. Dump historique sans appliquer_jours_feries mais avec equipe_poste_jours_feries
+    legacy_dump = {
+        "format_version": "1.0",
+        "exported_at": "2026-06-01T08:00:00Z",
+        "exported_by": "LEGACY_ADMIN",
+        "config": {"app_env": "test", "seuil_hebdo_heures": 39.0},
+        "data": {
+            "services": [{"id": 8001, "code": "LEG_S", "nom": "Service Legacy"}],
+            "departements": [
+                {"id": 8010, "code": "LEG_D", "nom": "Dept Legacy", "service_id": 8001, "ordre": 10}
+            ],
+            "postes": [{"id": 8020, "nom": "Poste Legacy"}],
+            "shift_types": [],
+            "jours_feries": [
+                {"id": 8040, "nom": "Noël Legacy", "jour": 25, "mois": 12, "type": "date_annuel"}
+            ],
+            "teams": [
+                {"id": 8050, "nom": "Equipe Legacy", "departement_id": 8010, "ordre": 10}
+            ],
+            "users": [
+                {
+                    "id": 8060,
+                    "matricule": "J_ADM",
+                    "nom": "Admin",
+                    "prenom": "Json",
+                    "role": "admin",
+                    "is_active": True,
+                }
+            ],
+            "plans_roulement_journalier": [],
+            "plans_roulement": [],
+            "equipe_postes": [
+                {"id": 8090, "equipe_id": 8050, "poste_id": 8020, "ordre": 10}
+            ],
+            "equipe_poste_jours_feries": [
+                {"id": 8100, "equipe_poste_id": 8090, "jour_ferie_id": 8040}
+            ],
+            "affectations_agent_poste": [],
+            "affectations_plan_poste": [],
+            "assignments": [],
+        },
+    }
+
+    r_leg_merge = await api_client.post(
+        "/api/v1/export/json/import",
+        params={"mode": "merge", "dry_run": "false"},
+        json=legacy_dump,
+        headers=headers,
+    )
+    assert r_leg_merge.status_code == 200, r_leg_merge.text
+    db_session.expire_all()
+    leg_ep_merge = (
+        await db_session.execute(
+            select(EquipePoste)
+            .join(Team, EquipePoste.equipe_id == Team.id)
+            .where(Team.nom == "Equipe Legacy")
+        )
+    ).scalar_one()
+    assert leg_ep_merge.appliquer_jours_feries is True
+
+    r_leg_replace = await api_client.post(
+        "/api/v1/export/json/import",
+        params={"mode": "replace", "dry_run": "false"},
+        json=legacy_dump,
+        headers=headers,
+    )
+    assert r_leg_replace.status_code == 200, r_leg_replace.text
+    db_session.expire_all()
+    leg_ep_replace = (
+        await db_session.execute(
+            select(EquipePoste)
+            .join(Team, EquipePoste.equipe_id == Team.id)
+            .where(Team.nom == "Equipe Legacy")
+        )
+    ).scalar_one()
+    assert leg_ep_replace.appliquer_jours_feries is True

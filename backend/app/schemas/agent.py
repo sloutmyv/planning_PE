@@ -162,6 +162,7 @@ class AgentAffectationOut(BaseModel):
     departement_nom: str
     service_id: int
     service_nom: str
+    equipe_poste_id: int
     poste_id: int
     poste_nom: str
     date_debut: date
@@ -174,11 +175,14 @@ class AgentTransferRequest(BaseModel):
     departement_id: int | None = None
     equipe_id: int | None = None
     poste_id: int | None = None
+    equipe_poste_id: int | None = None
     date_effet: date
 
     @model_validator(mode="after")
     def validate_poste_requires_equipe(self) -> "AgentTransferRequest":
-        if self.poste_id is not None and self.equipe_id is None:
+        if (
+            self.poste_id is not None or self.equipe_poste_id is not None
+        ) and self.equipe_id is None:
             raise ValueError(
                 "Une équipe doit être sélectionnée pour affecter un poste"
             )

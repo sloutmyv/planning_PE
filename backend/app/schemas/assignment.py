@@ -17,6 +17,7 @@ class AssignmentCreateRequest(BaseModel):
     plan_journalier_id: int | None = None
     equipe_id: int | None = None
     poste_id: int | None = None
+    equipe_poste_id: int | None = None
     heure_debut: datetime.time | None = None
     heure_fin: datetime.time | None = None
     statut: AssignmentStatut = AssignmentStatut.planifie

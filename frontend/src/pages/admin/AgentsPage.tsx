@@ -122,7 +122,7 @@ interface TransferFormState {
   service_id: string;
   departement_id: string;
   equipe_id: string;
-  poste_id: string;
+  equipe_poste_id: string;
 }
 
 const INITIAL_TRANSFER_FORM: TransferFormState = {
@@ -130,7 +130,7 @@ const INITIAL_TRANSFER_FORM: TransferFormState = {
   service_id: "",
   departement_id: "",
   equipe_id: "",
-  poste_id: "",
+  equipe_poste_id: "",
 };
 
 function getErrorMessage(err: unknown, fallback: string): string {
@@ -322,7 +322,7 @@ export default function AgentsPage() {
       service_id: "",
       departement_id: "",
       equipe_id: "",
-      poste_id: "",
+      equipe_poste_id: "",
     });
     setTransferAffectations([]);
     setTransferPostes([]);
@@ -374,7 +374,7 @@ export default function AgentsPage() {
       service_id: serviceId,
       departement_id: "",
       equipe_id: "",
-      poste_id: "",
+      equipe_poste_id: "",
     }));
   };
 
@@ -384,7 +384,7 @@ export default function AgentsPage() {
       ...prev,
       departement_id: departementId,
       equipe_id: "",
-      poste_id: "",
+      equipe_poste_id: "",
     }));
   };
 
@@ -392,7 +392,7 @@ export default function AgentsPage() {
     setTransferForm((prev) => ({
       ...prev,
       equipe_id: equipeId,
-      poste_id: "",
+      equipe_poste_id: "",
     }));
     setTransferPostes([]);
     const parsedId = parseOptionalId(equipeId);
@@ -429,11 +429,17 @@ export default function AgentsPage() {
       return;
     }
 
+    const selectedEpId = parseOptionalId(transferForm.equipe_poste_id);
+    const selectedEp = selectedEpId
+      ? transferPostes.find((p) => p.id === selectedEpId)
+      : undefined;
+
     const payload: AgentTransferPayload = {
       service_id: serviceId,
       departement_id: parseOptionalId(transferForm.departement_id),
       equipe_id: parseOptionalId(transferForm.equipe_id),
-      poste_id: parseOptionalId(transferForm.poste_id),
+      equipe_poste_id: selectedEp ? selectedEp.id : null,
+      poste_id: selectedEp ? selectedEp.poste_id : null,
       date_effet: transferForm.date_effet.trim(),
     };
 
@@ -1547,9 +1553,12 @@ export default function AgentsPage() {
                 </label>
                 <select
                   id="transfer-poste"
-                  value={transferForm.poste_id}
+                  value={transferForm.equipe_poste_id}
                   onChange={(event) =>
-                    setTransferForm((prev) => ({ ...prev, poste_id: event.target.value }))
+                    setTransferForm((prev) => ({
+                      ...prev,
+                      equipe_poste_id: event.target.value,
+                    }))
                   }
                   disabled={transferPostesLoading}
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20 disabled:bg-slate-50 disabled:text-slate-400"
@@ -1557,18 +1566,31 @@ export default function AgentsPage() {
                   <option value="">
                     {transferPostesLoading ? "Chargement des postes..." : "— Aucun poste —"}
                   </option>
-                  {transferPostes.map((poste) => {
-                    const activeAgents = poste.agents.filter((ag) => ag.active);
-                    const occupancy =
-                      activeAgents.length === 0
-                        ? "(Vacant)"
-                        : `(Occupé par ${activeAgents.map((ag) => `${ag.prenom} ${ag.nom}`).join(", ")})`;
-                    return (
-                      <option key={poste.poste_id} value={poste.poste_id}>
-                        {poste.nom} {occupancy}
-                      </option>
-                    );
-                  })}
+                  {(() => {
+                    const counts = new Map<number, number>();
+                    for (const p of transferPostes) {
+                      counts.set(p.poste_id, (counts.get(p.poste_id) ?? 0) + 1);
+                    }
+                    const seen = new Map<number, number>();
+                    return transferPostes.map((poste) => {
+                      const activeAgents = poste.agents.filter((ag) => ag.active);
+                      const isDup = (counts.get(poste.poste_id) ?? 1) > 1;
+                      const idx = (seen.get(poste.poste_id) ?? 0) + 1;
+                      seen.set(poste.poste_id, idx);
+                      const nameLabel = isDup
+                        ? `${poste.nom} #${idx} (ordre ${poste.ordre})`
+                        : poste.nom;
+                      const occupancy =
+                        activeAgents.length === 0
+                          ? "(Vacant)"
+                          : `(Occupé par ${activeAgents.map((ag) => `${ag.prenom} ${ag.nom}`).join(", ")})`;
+                      return (
+                        <option key={poste.id} value={poste.id}>
+                          {nameLabel} {occupancy}
+                        </option>
+                      );
+                    });
+                  })()}
                 </select>
               </div>
             )}

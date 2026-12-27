@@ -12,7 +12,6 @@ from app.models.affectation_plan_poste import AffectationPlanPoste
 from app.models.assignment import Assignment, AssignmentStatut
 from app.models.departement import Departement
 from app.models.equipe_poste import EquipePoste
-from app.models.equipe_poste_jour_ferie import EquipePosteJourFerie
 from app.models.jour_ferie import JourFerie
 from app.models.plan_roulement import PlanRoulement
 from app.models.plan_roulement_journalier import PlanRoulementJournalier
@@ -20,10 +19,10 @@ from app.models.service import Service
 from app.models.shift_type import ShiftType
 from app.models.team import Team
 from app.models.user import User, UserRole
+from app.services.holiday_sync import is_holiday_for_date
 from app.services.planning_generator import (
     _index_plan_sequence,
     compute_cycle_week_and_day,
-    is_holiday_for_date,
 )
 from app.services.planning_rules import shift_interval
 from app.services.time_utils import (
@@ -124,13 +123,10 @@ async def _load_expected_working_schedule(
         return {}, {}
 
     affs_by_user: dict[int, list[AffectationAgentPoste]] = defaultdict(list)
-    ep_pairs: set[tuple[int, int]] = set()
+    ep_ids: set[int] = set()
     for aff in aff_agent_rows:
         affs_by_user[aff.user_id].append(aff)
-        ep_pairs.add((aff.equipe_id, aff.poste_id))
-
-    equipe_ids = {eq_id for eq_id, _p_id in ep_pairs}
-    poste_ids = {p_id for _eq_id, p_id in ep_pairs}
+        ep_ids.add(aff.equipe_poste_id)
 
     plan_rows = (
         await db.execute(
@@ -140,8 +136,7 @@ async def _load_expected_working_schedule(
                 AffectationPlanPoste.plan_roulement_id == PlanRoulement.id,
             )
             .where(
-                AffectationPlanPoste.equipe_id.in_(equipe_ids),
-                AffectationPlanPoste.poste_id.in_(poste_ids),
+                AffectationPlanPoste.equipe_poste_id.in_(ep_ids),
                 AffectationPlanPoste.date_debut <= win_end,
                 or_(
                     AffectationPlanPoste.date_fin.is_(None),
@@ -155,14 +150,11 @@ async def _load_expected_working_schedule(
         )
     ).all()
 
-    plans_by_slot: dict[tuple[int, int], list[tuple[AffectationPlanPoste, PlanRoulement]]] = defaultdict(list)
+    plans_by_ep: dict[int, list[tuple[AffectationPlanPoste, PlanRoulement]]] = defaultdict(list)
     plan_sequences: dict[int, dict[tuple[int, int], list[int]]] = {}
     referenced_pj_ids: set[int] = set()
     for aff_plan, plan in plan_rows:
-        slot = (aff_plan.equipe_id, aff_plan.poste_id)
-        if slot not in ep_pairs:
-            continue
-        plans_by_slot[slot].append((aff_plan, plan))
+        plans_by_ep[aff_plan.equipe_poste_id].append((aff_plan, plan))
         if plan.id not in plan_sequences:
             seq_index = _index_plan_sequence(plan.sequence)
             plan_sequences[plan.id] = seq_index
@@ -184,24 +176,36 @@ async def _load_expected_working_schedule(
         for pj, st in pj_rows:
             pjs_by_id[pj.id] = (pj, st)
 
-    ep_holiday_rows = (
+    ep_meta_rows = (
         await db.execute(
-            select(EquipePoste.equipe_id, EquipePoste.poste_id, JourFerie)
-            .join(
-                EquipePosteJourFerie,
-                EquipePosteJourFerie.equipe_poste_id == EquipePoste.id,
-            )
-            .join(JourFerie, EquipePosteJourFerie.jour_ferie_id == JourFerie.id)
-            .where(
-                EquipePoste.equipe_id.in_(equipe_ids),
-                EquipePoste.poste_id.in_(poste_ids),
-            )
+            select(EquipePoste.id, EquipePoste.appliquer_jours_feries, Departement.service_id)
+            .join(Team, EquipePoste.equipe_id == Team.id)
+            .join(Departement, Team.departement_id == Departement.id)
+            .where(EquipePoste.id.in_(ep_ids))
         )
     ).all()
-    holidays_by_slot: dict[tuple[int, int], list[JourFerie]] = defaultdict(list)
-    for eq_id, p_id, jf in ep_holiday_rows:
-        if (eq_id, p_id) in ep_pairs:
-            holidays_by_slot[(eq_id, p_id)].append(jf)
+    ep_jf_service: dict[int, tuple[bool, int]] = {
+        int(ep_id): (bool(flag), int(svc_id)) for ep_id, flag, svc_id in ep_meta_rows
+    }
+    jf_service_ids = {svc_id for flag, svc_id in ep_jf_service.values() if flag}
+    holidays_by_service: dict[int, list[JourFerie]] = defaultdict(list)
+    if jf_service_ids:
+        jf_rows = (
+            await db.execute(
+                select(JourFerie).where(
+                    or_(
+                        JourFerie.service_id.is_(None),
+                        JourFerie.service_id.in_(jf_service_ids),
+                    )
+                )
+            )
+        ).scalars().all()
+        global_jfs = [jf for jf in jf_rows if jf.service_id is None]
+        for svc_id in jf_service_ids:
+            holidays_by_service[svc_id] = [
+                *global_jfs,
+                *(jf for jf in jf_rows if jf.service_id == svc_id),
+            ]
 
     active_plan_days: dict[int, set[date]] = defaultdict(set)
     expected_shifts_by_user_day: dict[
@@ -230,9 +234,9 @@ async def _load_expected_working_schedule(
                 cur_day += timedelta(days=1)
                 continue
 
-            slot = (active_aff.equipe_id, active_aff.poste_id)
+            ep_id = active_aff.equipe_poste_id
             active_plan_pair: tuple[AffectationPlanPoste, PlanRoulement] | None = None
-            for aff_plan, plan in plans_by_slot.get(slot, []):
+            for aff_plan, plan in plans_by_ep.get(ep_id, []):
                 if aff_plan.date_debut <= cur_day and (
                     aff_plan.date_fin is None or aff_plan.date_fin >= cur_day
                 ):
@@ -245,8 +249,10 @@ async def _load_expected_working_schedule(
             active_plan_days[uid].add(cur_day)
             aff_plan, plan = active_plan_pair
 
-            ep_holidays = holidays_by_slot.get(slot, [])
-            if ep_holidays and is_holiday_for_date(cur_day, ep_holidays):
+            ep_flag, ep_svc_id = ep_jf_service.get(ep_id, (False, -1))
+            if ep_flag and is_holiday_for_date(
+                cur_day, holidays_by_service.get(ep_svc_id, [])
+            ):
                 cur_day += timedelta(days=1)
                 continue
 

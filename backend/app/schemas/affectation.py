@@ -14,12 +14,17 @@ class AffectationAgentPosteCreate(BaseModel):
 
     user_id: int
     equipe_id: int
-    poste_id: int
+    poste_id: int | None = None
+    equipe_poste_id: int | None = None
     date_debut: date
     date_fin: date | None = None
 
     @model_validator(mode="after")
     def validate_date_range(self) -> "AffectationAgentPosteCreate":
+        if self.equipe_poste_id is None and self.poste_id is None:
+            raise ValueError(
+                "Le champ 'equipe_poste_id' ou 'poste_id' doit être renseigné"
+            )
         if self.date_fin is not None and self.date_fin < self.date_debut:
             raise ValueError(
                 "La date de fin doit être postérieure ou égale à la date de début"
@@ -64,8 +69,10 @@ class AffectationAgentPosteOut(BaseModel):
     departement_nom: str
     equipe_id: int
     equipe_nom: str
+    equipe_poste_id: int
     poste_id: int
     poste_nom: str
+    poste_ordre: int | None = None
     date_debut: date
     date_fin: date | None = None
     status: AffectationStatus
@@ -79,12 +86,17 @@ class AffectationPlanPosteCreate(BaseModel):
 
     plan_roulement_id: int
     equipe_id: int
-    poste_id: int
+    poste_id: int | None = None
+    equipe_poste_id: int | None = None
     date_debut: date
     date_fin: date | None = None
 
     @model_validator(mode="after")
     def validate_date_range(self) -> "AffectationPlanPosteCreate":
+        if self.equipe_poste_id is None and self.poste_id is None:
+            raise ValueError(
+                "Le champ 'equipe_poste_id' ou 'poste_id' doit être renseigné"
+            )
         if self.date_fin is not None and self.date_fin < self.date_debut:
             raise ValueError(
                 "La date de fin doit être postérieure ou égale à la date de début"
@@ -128,8 +140,10 @@ class AffectationPlanPosteOut(BaseModel):
     departement_nom: str
     equipe_id: int
     equipe_nom: str
+    equipe_poste_id: int
     poste_id: int
     poste_nom: str
+    poste_ordre: int | None = None
     date_debut: date
     date_fin: date | None = None
     status: AffectationStatus

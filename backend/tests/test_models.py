@@ -88,14 +88,17 @@ async def test_create_and_read_all_base_models(db_session: AsyncSession) -> None
     await db_session.flush()
 
     ep = EquipePoste(equipe_id=team.id, poste_id=poste.id)
+    db_session.add(ep)
+    await db_session.flush()
     aff = AffectationAgentPoste(
         user_id=user.id,
+        equipe_poste_id=ep.id,
         poste_id=poste.id,
         equipe_id=team.id,
         date_debut=date(2026, 1, 1),
         date_fin=date(2026, 12, 31),
     )
-    db_session.add_all([ep, aff])
+    db_session.add(aff)
     await db_session.commit()
 
     assert (await db_session.get(Service, service.id)).fuseau_horaire == "Pacific/Noumea"
@@ -246,9 +249,14 @@ async def test_affectation_agent_poste_date_range_check(
     db_session.add_all([t, p, u])
     await db_session.flush()
 
+    ep = EquipePoste(equipe_id=t.id, poste_id=p.id)
+    db_session.add(ep)
+    await db_session.flush()
+
     db_session.add(
         AffectationAgentPoste(
             user_id=u.id,
+            equipe_poste_id=ep.id,
             poste_id=p.id,
             equipe_id=t.id,
             date_debut=date(2026, 6, 10),
@@ -351,6 +359,7 @@ async def test_ordre_non_negative_and_new_bloc27_models(
     t_id = t.id
     aff_plan = AffectationPlanPoste(
         plan_roulement_id=pr_id,
+        equipe_poste_id=ep_id,
         poste_id=p_id,
         equipe_id=t_id,
         date_debut=date(2026, 1, 1),
@@ -363,6 +372,7 @@ async def test_ordre_non_negative_and_new_bloc27_models(
     db_session.add(
         AffectationPlanPoste(
             plan_roulement_id=pr_id,
+            equipe_poste_id=ep_id,
             poste_id=p_id,
             equipe_id=t_id,
             date_debut=date(2026, 5, 10),

@@ -143,11 +143,34 @@ function isPosteOccupied(poste: TeamCompositionPoste): boolean {
   return poste.agents.some((agent) => agent.active);
 }
 
+function buildPosteOptionLabels(
+  postes: TeamCompositionPoste[],
+): Map<number, string> {
+  const counts = new Map<number, number>();
+  for (const p of postes) {
+    counts.set(p.poste_id, (counts.get(p.poste_id) ?? 0) + 1);
+  }
+  const seen = new Map<number, number>();
+  const labels = new Map<number, string>();
+  for (const p of postes) {
+    const isDup = (counts.get(p.poste_id) ?? 1) > 1;
+    const occupancy = isPosteOccupied(p) ? "Occupé" : "Vacant";
+    if (isDup) {
+      const idx = (seen.get(p.poste_id) ?? 0) + 1;
+      seen.set(p.poste_id, idx);
+      labels.set(p.id, `${p.nom} #${idx} (ordre ${p.ordre}) (${occupancy})`);
+    } else {
+      labels.set(p.id, `${p.nom} (${occupancy})`);
+    }
+  }
+  return labels;
+}
+
 interface AgentFormState {
   service_id: string;
   user_id: string;
   equipe_id: string;
-  poste_id: string;
+  equipe_poste_id: string;
   date_debut: string;
   date_fin: string;
 }
@@ -155,7 +178,7 @@ interface AgentFormState {
 interface PlanFormState {
   service_id: string;
   equipe_id: string;
-  poste_id: string;
+  equipe_poste_id: string;
   plan_roulement_id: string;
   date_debut: string;
   date_fin: string;
@@ -207,7 +230,7 @@ export default function AffectationsPage() {
     service_id: "",
     user_id: "",
     equipe_id: "",
-    poste_id: "",
+    equipe_poste_id: "",
     date_debut: todayIso(),
     date_fin: "",
   });
@@ -224,7 +247,7 @@ export default function AffectationsPage() {
   const [planForm, setPlanForm] = useState<PlanFormState>({
     service_id: "",
     equipe_id: "",
-    poste_id: "",
+    equipe_poste_id: "",
     plan_roulement_id: "",
     date_debut: todayIso(),
     date_fin: "",
@@ -435,6 +458,16 @@ export default function AffectationsPage() {
     return plans.filter((plan) => plan.service_id === targetServiceId);
   }, [plans, planForm.service_id]);
 
+  const agentPosteLabels = useMemo(
+    () => buildPosteOptionLabels(agentTeamPostes),
+    [agentTeamPostes],
+  );
+
+  const planPosteLabels = useMemo(
+    () => buildPosteOptionLabels(planTeamPostes),
+    [planTeamPostes],
+  );
+
   const currentPage = activeTab === "agent_poste" ? pageAgent : pagePlan;
 
   const fetchAffectations = useCallback(async () => {
@@ -583,7 +616,7 @@ export default function AffectationsPage() {
       service_id: initialServiceId,
       user_id: "",
       equipe_id: initialServiceId ? equipeFilter || "" : "",
-      poste_id: "",
+      equipe_poste_id: "",
       date_debut: todayIso(),
       date_fin: "",
     });
@@ -598,7 +631,7 @@ export default function AffectationsPage() {
       service_id: String(item.service_id),
       user_id: String(item.user_id),
       equipe_id: String(item.equipe_id),
-      poste_id: String(item.poste_id),
+      equipe_poste_id: String(item.equipe_poste_id),
       date_debut: item.date_debut,
       date_fin: item.date_fin ?? "",
     });
@@ -613,7 +646,7 @@ export default function AffectationsPage() {
     setPlanForm({
       service_id: initialServiceId,
       equipe_id: initialServiceId ? equipeFilter || "" : "",
-      poste_id: "",
+      equipe_poste_id: "",
       plan_roulement_id: "",
       date_debut: todayIso(),
       date_fin: "",
@@ -628,7 +661,7 @@ export default function AffectationsPage() {
     setPlanForm({
       service_id: String(item.service_id),
       equipe_id: String(item.equipe_id),
-      poste_id: String(item.poste_id),
+      equipe_poste_id: String(item.equipe_poste_id),
       plan_roulement_id: String(item.plan_roulement_id),
       date_debut: item.date_debut,
       date_fin: item.date_fin ?? "",
@@ -663,7 +696,7 @@ export default function AffectationsPage() {
         !agentForm.service_id ||
         !agentForm.user_id ||
         !agentForm.equipe_id ||
-        !agentForm.poste_id
+        !agentForm.equipe_poste_id
       ) {
         setAgentFormError(
           "Veuillez sélectionner un service, une équipe, un poste et un agent.",
@@ -680,10 +713,19 @@ export default function AffectationsPage() {
           date_fin: agentForm.date_fin || null,
         });
       } else {
+        const selectedPoste = agentTeamPostes.find(
+          (p) => String(p.id) === agentForm.equipe_poste_id,
+        );
+        if (!selectedPoste) {
+          setAgentFormError("Poste sélectionné introuvable.");
+          setIsSubmittingAgent(false);
+          return;
+        }
         await createAgentPosteAffectation({
           user_id: Number(agentForm.user_id),
           equipe_id: Number(agentForm.equipe_id),
-          poste_id: Number(agentForm.poste_id),
+          equipe_poste_id: selectedPoste.id,
+          poste_id: selectedPoste.poste_id,
           date_debut: agentForm.date_debut,
           date_fin: agentForm.date_fin || null,
         });
@@ -716,7 +758,7 @@ export default function AffectationsPage() {
       if (
         !planForm.service_id ||
         !planForm.equipe_id ||
-        !planForm.poste_id ||
+        !planForm.equipe_poste_id ||
         !planForm.plan_roulement_id
       ) {
         setPlanFormError(
@@ -734,10 +776,19 @@ export default function AffectationsPage() {
           date_fin: planForm.date_fin || null,
         });
       } else {
+        const selectedPoste = planTeamPostes.find(
+          (p) => String(p.id) === planForm.equipe_poste_id,
+        );
+        if (!selectedPoste) {
+          setPlanFormError("Poste sélectionné introuvable.");
+          setIsSubmittingPlan(false);
+          return;
+        }
         await createPlanPosteAffectation({
           plan_roulement_id: Number(planForm.plan_roulement_id),
           equipe_id: Number(planForm.equipe_id),
-          poste_id: Number(planForm.poste_id),
+          equipe_poste_id: selectedPoste.id,
+          poste_id: selectedPoste.poste_id,
           date_debut: planForm.date_debut,
           date_fin: planForm.date_fin || null,
         });
@@ -1366,7 +1417,7 @@ export default function AffectationsPage() {
                   }
                   className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
                 >
-                  <option value="poste">Liés aux postes (recommandé)</option>
+                  <option value="poste">Postes avec jours fériés activés (recommandé)</option>
                   <option value="tous">Tous (globaux + service)</option>
                   <option value="aucun">Aucun remplacement</option>
                 </select>
@@ -1671,7 +1722,7 @@ export default function AffectationsPage() {
                   }}
                   className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
                 >
-                  <option value="poste">Liés aux postes (recommandé)</option>
+                  <option value="poste">Postes avec jours fériés activés (recommandé)</option>
                   <option value="tous">Tous (globaux + service)</option>
                   <option value="aucun">Aucun remplacement</option>
                 </select>
@@ -1983,7 +2034,7 @@ export default function AffectationsPage() {
                       ...prev,
                       service_id: e.target.value,
                       equipe_id: "",
-                      poste_id: "",
+                      equipe_poste_id: "",
                     }))
                   }
                   className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
@@ -2013,7 +2064,7 @@ export default function AffectationsPage() {
                     setAgentForm((prev) => ({
                       ...prev,
                       equipe_id: e.target.value,
-                      poste_id: "",
+                      equipe_poste_id: "",
                     }))
                   }
                   className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
@@ -2045,9 +2096,12 @@ export default function AffectationsPage() {
                   id="agent-affectation-poste"
                   required
                   disabled={!agentForm.equipe_id || loadingAgentPostes}
-                  value={agentForm.poste_id}
+                  value={agentForm.equipe_poste_id}
                   onChange={(e) =>
-                    setAgentForm((prev) => ({ ...prev, poste_id: e.target.value }))
+                    setAgentForm((prev) => ({
+                      ...prev,
+                      equipe_poste_id: e.target.value,
+                    }))
                   }
                   className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
                 >
@@ -2059,8 +2113,8 @@ export default function AffectationsPage() {
                         : "Sélectionner un poste"}
                   </option>
                   {agentTeamPostes.map((poste) => (
-                    <option key={poste.poste_id} value={poste.poste_id}>
-                      {poste.nom} ({isPosteOccupied(poste) ? "Occupé" : "Vacant"})
+                    <option key={poste.id} value={poste.id}>
+                      {agentPosteLabels.get(poste.id) ?? poste.nom}
                     </option>
                   ))}
                 </select>
@@ -2244,7 +2298,7 @@ export default function AffectationsPage() {
                       ...prev,
                       service_id: e.target.value,
                       equipe_id: "",
-                      poste_id: "",
+                      equipe_poste_id: "",
                       plan_roulement_id: "",
                     }))
                   }
@@ -2275,7 +2329,7 @@ export default function AffectationsPage() {
                     setPlanForm((prev) => ({
                       ...prev,
                       equipe_id: e.target.value,
-                      poste_id: "",
+                      equipe_poste_id: "",
                     }))
                   }
                   className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
@@ -2307,9 +2361,12 @@ export default function AffectationsPage() {
                   id="plan-affectation-poste"
                   required
                   disabled={!planForm.equipe_id || loadingPlanPostes}
-                  value={planForm.poste_id}
+                  value={planForm.equipe_poste_id}
                   onChange={(e) =>
-                    setPlanForm((prev) => ({ ...prev, poste_id: e.target.value }))
+                    setPlanForm((prev) => ({
+                      ...prev,
+                      equipe_poste_id: e.target.value,
+                    }))
                   }
                   className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
                 >
@@ -2321,8 +2378,8 @@ export default function AffectationsPage() {
                         : "Sélectionner un poste"}
                   </option>
                   {planTeamPostes.map((poste) => (
-                    <option key={poste.poste_id} value={poste.poste_id}>
-                      {poste.nom} ({isPosteOccupied(poste) ? "Occupé" : "Vacant"})
+                    <option key={poste.id} value={poste.id}>
+                      {planPosteLabels.get(poste.id) ?? poste.nom}
                     </option>
                   ))}
                 </select>

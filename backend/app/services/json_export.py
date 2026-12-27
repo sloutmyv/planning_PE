@@ -265,6 +265,10 @@ def _validate_import_references(payload: JsonExportDump) -> None:
             errors.append(
                 f"affectations_agent_poste[{row.id}]: user_id={row.user_id} introuvable dans users"
             )
+        if row.equipe_poste_id is not None and row.equipe_poste_id not in equipe_poste_ids:
+            errors.append(
+                f"affectations_agent_poste[{row.id}]: equipe_poste_id={row.equipe_poste_id} introuvable dans equipe_postes"
+            )
         if row.poste_id not in poste_ids:
             errors.append(
                 f"affectations_agent_poste[{row.id}]: poste_id={row.poste_id} introuvable dans postes"
@@ -278,6 +282,10 @@ def _validate_import_references(payload: JsonExportDump) -> None:
         if row.plan_roulement_id not in plan_r_ids:
             errors.append(
                 f"affectations_plan_poste[{row.id}]: plan_roulement_id={row.plan_roulement_id} introuvable dans plans_roulement"
+            )
+        if row.equipe_poste_id is not None and row.equipe_poste_id not in equipe_poste_ids:
+            errors.append(
+                f"affectations_plan_poste[{row.id}]: equipe_poste_id={row.equipe_poste_id} introuvable dans equipe_postes"
             )
         if row.poste_id not in poste_ids:
             errors.append(
@@ -296,6 +304,10 @@ def _validate_import_references(payload: JsonExportDump) -> None:
         if row.equipe_id is not None and row.equipe_id not in team_ids:
             errors.append(
                 f"assignments[{row.id}]: equipe_id={row.equipe_id} introuvable dans teams"
+            )
+        if row.equipe_poste_id is not None and row.equipe_poste_id not in equipe_poste_ids:
+            errors.append(
+                f"assignments[{row.id}]: equipe_poste_id={row.equipe_poste_id} introuvable dans equipe_postes"
             )
         if row.poste_id is not None and row.poste_id not in poste_ids:
             errors.append(
@@ -526,6 +538,7 @@ async def build_json_dump(db: AsyncSession, current_user: User) -> JsonExportDum
                 equipe_id=ep.equipe_id,
                 poste_id=ep.poste_id,
                 ordre=ep.ordre,
+                appliquer_jours_feries=ep.appliquer_jours_feries,
             )
             for ep in equipe_postes
         ],
@@ -541,6 +554,7 @@ async def build_json_dump(db: AsyncSession, current_user: User) -> JsonExportDum
             JsonExportAffectationAgentPoste(
                 id=aff.id,
                 user_id=aff.user_id,
+                equipe_poste_id=aff.equipe_poste_id,
                 poste_id=aff.poste_id,
                 equipe_id=aff.equipe_id,
                 date_debut=aff.date_debut,
@@ -553,6 +567,7 @@ async def build_json_dump(db: AsyncSession, current_user: User) -> JsonExportDum
             JsonExportAffectationPlanPoste(
                 id=aff.id,
                 plan_roulement_id=aff.plan_roulement_id,
+                equipe_poste_id=aff.equipe_poste_id,
                 poste_id=aff.poste_id,
                 equipe_id=aff.equipe_id,
                 date_debut=aff.date_debut,
@@ -565,6 +580,7 @@ async def build_json_dump(db: AsyncSession, current_user: User) -> JsonExportDum
                 id=a.id,
                 user_id=a.user_id,
                 equipe_id=a.equipe_id,
+                equipe_poste_id=a.equipe_poste_id,
                 poste_id=a.poste_id,
                 date=a.date,
                 demi_journee=a.demi_journee,
@@ -999,36 +1015,47 @@ async def _run_merge_import(
         plan_r_id_map[row.id] = obj.id
     await db.flush()
 
-    # 10. equipe_postes (clé naturelle : (equipe_id, poste_id))
-    existing_ep = {
-        (ep.equipe_id, ep.poste_id): ep
-        for ep in (await db.execute(select(EquipePoste))).scalars().all()
-    }
+    # 10. equipe_postes (multi-instances possibles : appariement séquentiel par (equipe_id, poste_id, ordre))
+    legacy_jf_ep_ids = {row.equipe_poste_id for row in data.equipe_poste_jours_feries}
+    existing_ep_pools: dict[tuple[int, int, int], list[EquipePoste]] = defaultdict(list)
+    existing_ep_by_pair: dict[tuple[int, int], int] = {}
+    for ep in (
+        await db.execute(select(EquipePoste).order_by(EquipePoste.id.asc()))
+    ).scalars().all():
+        existing_ep_pools[(ep.equipe_id, ep.poste_id, ep.ordre)].append(ep)
+        existing_ep_by_pair.setdefault((ep.equipe_id, ep.poste_id), ep.id)
+
     equipe_poste_id_map: dict[int, int] = {}
+    ep_id_by_pair_map: dict[tuple[int, int], int] = {}
     for row in data.equipe_postes:
         target_eq_id = team_id_map[row.equipe_id]
         target_poste_id = poste_id_map[row.poste_id]
-        key = (target_eq_id, target_poste_id)
-        obj = existing_ep.get(key)
+        target_jf_flag = bool(
+            row.appliquer_jours_feries or (row.id in legacy_jf_ep_ids)
+        )
+        pool = existing_ep_pools.get((target_eq_id, target_poste_id, row.ordre), [])
+        obj = pool.pop(0) if pool else None
         if obj is None:
             obj = EquipePoste(
                 equipe_id=target_eq_id,
                 poste_id=target_poste_id,
                 ordre=row.ordre,
+                appliquer_jours_feries=target_jf_flag,
             )
             db.add(obj)
             await db.flush()
-            existing_ep[key] = obj
             tables["equipe_postes"].created += 1
         else:
-            if _apply_updates(obj, {"ordre": row.ordre}):
+            if target_jf_flag and not obj.appliquer_jours_feries:
+                obj.appliquer_jours_feries = True
                 tables["equipe_postes"].updated += 1
             else:
                 tables["equipe_postes"].skipped += 1
         equipe_poste_id_map[row.id] = obj.id
+        ep_id_by_pair_map.setdefault((target_eq_id, target_poste_id), obj.id)
     await db.flush()
 
-    # 11. equipe_poste_jours_feries (clé naturelle : (equipe_poste_id, jour_ferie_id))
+    # 11. equipe_poste_jours_feries (compatibilité historique — migré vers appliquer_jours_feries)
     existing_epjf = {
         (link.equipe_poste_id, link.jour_ferie_id): link
         for link in (await db.execute(select(EquipePosteJourFerie))).scalars().all()
@@ -1049,10 +1076,9 @@ async def _run_merge_import(
             existing_epjf[key] = link
             tables["equipe_poste_jours_feries"].created += 1
 
-    # 12. affectations_agent_poste (clé naturelle : (user_id, equipe_id, poste_id, date_debut))
-    # Mises à jour d'abord (flush) pour libérer d'éventuelles plages réduites avant insertion.
+    # 12. affectations_agent_poste (clé naturelle : (user_id, equipe_poste_id, date_debut))
     existing_aff_agent = {
-        (a.user_id, a.equipe_id, a.poste_id, a.date_debut): a
+        (a.user_id, a.equipe_poste_id, a.date_debut): a
         for a in (await db.execute(select(AffectationAgentPoste))).scalars().all()
     }
     pending_aff_agent_inserts: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
@@ -1060,10 +1086,29 @@ async def _run_merge_import(
         target_uid = user_id_map[row.user_id]
         target_eq_id = team_id_map[row.equipe_id]
         target_poste_id = poste_id_map[row.poste_id]
+        if row.equipe_poste_id is not None:
+            target_ep_id = equipe_poste_id_map[row.equipe_poste_id]
+        else:
+            fallback_ep_id = ep_id_by_pair_map.get(
+                (target_eq_id, target_poste_id)
+            ) or existing_ep_by_pair.get((target_eq_id, target_poste_id))
+            if fallback_ep_id is None:
+                new_ep = EquipePoste(
+                    equipe_id=target_eq_id,
+                    poste_id=target_poste_id,
+                    ordre=10,
+                    appliquer_jours_feries=False,
+                )
+                db.add(new_ep)
+                await db.flush()
+                fallback_ep_id = new_ep.id
+                ep_id_by_pair_map[(target_eq_id, target_poste_id)] = fallback_ep_id
+                existing_ep_by_pair[(target_eq_id, target_poste_id)] = fallback_ep_id
+            target_ep_id = fallback_ep_id
         target_allow_multi = bool(
             row.allow_multi_poste or user_is_vacant_by_db_id.get(target_uid, False)
         )
-        key = (target_uid, target_eq_id, target_poste_id, row.date_debut)
+        key = (target_uid, target_ep_id, row.date_debut)
         obj = existing_aff_agent.get(key)
         if obj is None:
             pending_aff_agent_inserts.append(
@@ -1071,6 +1116,7 @@ async def _run_merge_import(
                     key,
                     {
                         "user_id": target_uid,
+                        "equipe_poste_id": target_ep_id,
                         "poste_id": target_poste_id,
                         "equipe_id": target_eq_id,
                         "date_debut": row.date_debut,
@@ -1100,9 +1146,9 @@ async def _run_merge_import(
         existing_aff_agent[key] = obj
         tables["affectations_agent_poste"].created += 1
 
-    # 13. affectations_plan_poste (clé naturelle : (plan_roulement_id, equipe_id, poste_id, date_debut))
+    # 13. affectations_plan_poste (clé naturelle : (plan_roulement_id, equipe_poste_id, date_debut))
     existing_aff_plan = {
-        (a.plan_roulement_id, a.equipe_id, a.poste_id, a.date_debut): a
+        (a.plan_roulement_id, a.equipe_poste_id, a.date_debut): a
         for a in (await db.execute(select(AffectationPlanPoste))).scalars().all()
     }
     pending_aff_plan_inserts: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
@@ -1110,7 +1156,26 @@ async def _run_merge_import(
         target_pr_id = plan_r_id_map[row.plan_roulement_id]
         target_eq_id = team_id_map[row.equipe_id]
         target_poste_id = poste_id_map[row.poste_id]
-        key = (target_pr_id, target_eq_id, target_poste_id, row.date_debut)
+        if row.equipe_poste_id is not None:
+            target_ep_id = equipe_poste_id_map[row.equipe_poste_id]
+        else:
+            fallback_ep_id = ep_id_by_pair_map.get(
+                (target_eq_id, target_poste_id)
+            ) or existing_ep_by_pair.get((target_eq_id, target_poste_id))
+            if fallback_ep_id is None:
+                new_ep = EquipePoste(
+                    equipe_id=target_eq_id,
+                    poste_id=target_poste_id,
+                    ordre=10,
+                    appliquer_jours_feries=False,
+                )
+                db.add(new_ep)
+                await db.flush()
+                fallback_ep_id = new_ep.id
+                ep_id_by_pair_map[(target_eq_id, target_poste_id)] = fallback_ep_id
+                existing_ep_by_pair[(target_eq_id, target_poste_id)] = fallback_ep_id
+            target_ep_id = fallback_ep_id
+        key = (target_pr_id, target_ep_id, row.date_debut)
         obj = existing_aff_plan.get(key)
         if obj is None:
             pending_aff_plan_inserts.append(
@@ -1118,6 +1183,7 @@ async def _run_merge_import(
                     key,
                     {
                         "plan_roulement_id": target_pr_id,
+                        "equipe_poste_id": target_ep_id,
                         "poste_id": target_poste_id,
                         "equipe_id": target_eq_id,
                         "date_debut": row.date_debut,
@@ -1139,7 +1205,7 @@ async def _run_merge_import(
         existing_aff_plan[key] = obj
         tables["affectations_plan_poste"].created += 1
 
-    # 14. assignments (clé naturelle : (user_id, date, demi_journee, type_horaire_id, heure_debut, heure_fin, equipe_id, poste_id))
+    # 14. assignments (clé naturelle : (user_id, date, demi_journee, type_horaire_id, heure_debut, heure_fin, equipe_id, equipe_poste_id, poste_id))
     assign_queues: dict[tuple[Any, ...], list[Assignment]] = defaultdict(list)
     for a in (
         await db.execute(select(Assignment).order_by(Assignment.id.asc()))
@@ -1153,6 +1219,7 @@ async def _run_merge_import(
                 a.heure_debut,
                 a.heure_fin,
                 a.equipe_id,
+                a.equipe_poste_id,
                 a.poste_id,
             )
         ].append(a)
@@ -1165,6 +1232,14 @@ async def _run_merge_import(
         target_poste_id = (
             poste_id_map[row.poste_id] if row.poste_id is not None else None
         )
+        if row.equipe_poste_id is not None:
+            target_ep_id: int | None = equipe_poste_id_map[row.equipe_poste_id]
+        elif target_eq_id is not None and target_poste_id is not None:
+            target_ep_id = ep_id_by_pair_map.get(
+                (target_eq_id, target_poste_id)
+            ) or existing_ep_by_pair.get((target_eq_id, target_poste_id))
+        else:
+            target_ep_id = None
         target_st_id = shift_type_id_map[row.type_horaire_id]
         target_pj_id = (
             plan_j_id_map[row.plan_journalier_id]
@@ -1188,6 +1263,7 @@ async def _run_merge_import(
             row.heure_debut,
             row.heure_fin,
             target_eq_id,
+            target_ep_id,
             target_poste_id,
         )
         queue = assign_queues.get(key, [])
@@ -1196,6 +1272,7 @@ async def _run_merge_import(
             obj = Assignment(
                 user_id=target_uid,
                 equipe_id=target_eq_id,
+                equipe_poste_id=target_ep_id,
                 poste_id=target_poste_id,
                 date=row.date,
                 demi_journee=row.demi_journee,
@@ -1448,20 +1525,56 @@ async def _run_replace_import(
         )
         tables["plans_roulement"].created = len(data.plans_roulement)
 
-    if data.equipe_postes:
-        await db.execute(
-            insert(EquipePoste),
-            [
+    legacy_jf_ep_ids = {r.equipe_poste_id for r in data.equipe_poste_jours_feries}
+    ep_pair_to_id: dict[tuple[int, int], int] = {}
+    ep_inserts: list[dict[str, Any]] = []
+    max_ep_id = max((r.id for r in data.equipe_postes), default=0)
+    for r in data.equipe_postes:
+        ep_inserts.append(
+            {
+                "id": r.id,
+                "equipe_id": r.equipe_id,
+                "poste_id": r.poste_id,
+                "ordre": r.ordre,
+                "appliquer_jours_feries": bool(
+                    r.appliquer_jours_feries or (r.id in legacy_jf_ep_ids)
+                ),
+            }
+        )
+        ep_pair_to_id.setdefault((r.equipe_id, r.poste_id), r.id)
+
+    # Backfill défensif : allouer une instance EquipePoste synthétique si un dump legacy
+    # contient des affectations sans equipe_poste_id et sans couple correspondant.
+    for r in data.affectations_agent_poste:
+        if r.equipe_poste_id is None and (r.equipe_id, r.poste_id) not in ep_pair_to_id:
+            max_ep_id += 1
+            ep_inserts.append(
                 {
-                    "id": r.id,
+                    "id": max_ep_id,
                     "equipe_id": r.equipe_id,
                     "poste_id": r.poste_id,
-                    "ordre": r.ordre,
+                    "ordre": 10,
+                    "appliquer_jours_feries": False,
                 }
-                for r in data.equipe_postes
-            ],
-        )
-        tables["equipe_postes"].created = len(data.equipe_postes)
+            )
+            ep_pair_to_id[(r.equipe_id, r.poste_id)] = max_ep_id
+    for r in data.affectations_plan_poste:
+        if r.equipe_poste_id is None and (r.equipe_id, r.poste_id) not in ep_pair_to_id:
+            max_ep_id += 1
+            ep_inserts.append(
+                {
+                    "id": max_ep_id,
+                    "equipe_id": r.equipe_id,
+                    "poste_id": r.poste_id,
+                    "ordre": 10,
+                    "appliquer_jours_feries": False,
+                }
+            )
+            ep_pair_to_id[(r.equipe_id, r.poste_id)] = max_ep_id
+
+    if ep_inserts:
+        await db.execute(insert(EquipePoste), ep_inserts)
+        tables["equipe_postes"].created = len(ep_inserts)
 
     if data.equipe_poste_jours_feries:
         await db.execute(
@@ -1489,6 +1602,9 @@ async def _run_replace_import(
                 {
                     "id": r.id,
                     "user_id": r.user_id,
+                    "equipe_poste_id": r.equipe_poste_id
+                    if r.equipe_poste_id is not None
+                    else ep_pair_to_id[(r.equipe_id, r.poste_id)],
                     "poste_id": r.poste_id,
                     "equipe_id": r.equipe_id,
                     "date_debut": r.date_debut,
@@ -1511,6 +1627,9 @@ async def _run_replace_import(
                 {
                     "id": r.id,
                     "plan_roulement_id": r.plan_roulement_id,
+                    "equipe_poste_id": r.equipe_poste_id
+                    if r.equipe_poste_id is not None
+                    else ep_pair_to_id[(r.equipe_id, r.poste_id)],
                     "poste_id": r.poste_id,
                     "equipe_id": r.equipe_id,
                     "date_debut": r.date_debut,
@@ -1529,6 +1648,15 @@ async def _run_replace_import(
                     "id": r.id,
                     "user_id": r.user_id,
                     "equipe_id": r.equipe_id,
+                    "equipe_poste_id": (
+                        r.equipe_poste_id
+                        if r.equipe_poste_id is not None
+                        else (
+                            ep_pair_to_id.get((r.equipe_id, r.poste_id))
+                            if r.equipe_id is not None and r.poste_id is not None
+                            else None
+                        )
+                    ),
                     "poste_id": r.poste_id,
                     "date": r.date,
                     "demi_journee": r.demi_journee,

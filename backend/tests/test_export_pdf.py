@@ -14,6 +14,7 @@ from app.models import (
     AssignmentStatut,
     DemiJournee,
     Departement,
+    EquipePoste,
     JourFerie,
     Poste,
     Service,
@@ -126,9 +127,14 @@ async def _seed_export_env(db_session: AsyncSession) -> dict:
     db_session.add_all([st_jt, st_hs, st_cp])
     await db_session.flush()
 
+    ep_chef = EquipePoste(equipe_id=t1.id, poste_id=poste_chef.id, ordre=10)
+    db_session.add(ep_chef)
+    await db_session.flush()
+
     db_session.add(
         AffectationAgentPoste(
             user_id=agent_1.id,
+            equipe_poste_id=ep_chef.id,
             equipe_id=t1.id,
             poste_id=poste_chef.id,
             date_debut=date(2026, 4, 1),

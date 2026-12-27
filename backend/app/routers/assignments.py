@@ -13,6 +13,7 @@ from app.core.exceptions import AppError
 from app.models.affectation_agent_poste import AffectationAgentPoste
 from app.models.assignment import Assignment, AssignmentStatut, DemiJournee
 from app.models.departement import Departement
+from app.models.equipe_poste import EquipePoste
 from app.models.plan_roulement_journalier import PlanRoulementJournalier
 from app.models.poste import Poste
 from app.models.shift_type import ShiftType
@@ -213,6 +214,7 @@ def _build_assignment_out(
         user_prenom=user_prenom,
         equipe_id=assign.equipe_id,
         equipe_nom=equipe_nom,
+        equipe_poste_id=assign.equipe_poste_id,
         poste_id=assign.poste_id,
         poste_nom=poste_nom,
         date=assign.date,
@@ -253,9 +255,15 @@ def _vacant_scope_filters(
     is_vacant: bool,
     equipe_id: int | None,
     poste_id: int | None,
+    equipe_poste_id: int | None = None,
 ) -> list[Any]:
     if not is_vacant:
         return []
+    if equipe_poste_id is not None:
+        return [
+            Assignment.equipe_id == equipe_id,
+            Assignment.equipe_poste_id == equipe_poste_id,
+        ]
     return [
         Assignment.equipe_id == equipe_id,
         Assignment.poste_id == poste_id,
@@ -271,12 +279,13 @@ async def _load_cell_assignments(
     is_vacant: bool = False,
     equipe_id: int | None = None,
     poste_id: int | None = None,
+    equipe_poste_id: int | None = None,
 ) -> list[AssignmentOut]:
     filters = [
         Assignment.user_id == user_id,
         Assignment.date == target_date,
         Assignment.demi_journee == demi_journee,
-        *_vacant_scope_filters(is_vacant, equipe_id, poste_id),
+        *_vacant_scope_filters(is_vacant, equipe_id, poste_id, equipe_poste_id),
     ]
     rows = (
         await db.execute(
@@ -298,6 +307,7 @@ async def _load_affected_assignments(
     is_vacant: bool = False,
     equipe_id: int | None = None,
     poste_id: int | None = None,
+    equipe_poste_id: int | None = None,
 ) -> list[AssignmentOut]:
     unique_cells = list(dict.fromkeys(cells))
     if not unique_cells:
@@ -313,7 +323,7 @@ async def _load_affected_assignments(
                 for cell_date, cell_dj in unique_cells
             ]
         ),
-        *_vacant_scope_filters(is_vacant, equipe_id, poste_id),
+        *_vacant_scope_filters(is_vacant, equipe_id, poste_id, equipe_poste_id),
     ]
     rows = (await db.execute(_assignment_select().where(*filters))).all()
     items = [_build_assignment_out(row, cell_assignments=None) for row in rows]
@@ -343,6 +353,7 @@ async def _serialize_assignment(
             is_vacant=user_is_vacant,
             equipe_id=assign.equipe_id,
             poste_id=assign.poste_id,
+            equipe_poste_id=assign.equipe_poste_id,
         )
     affected_items: list[AssignmentOut] | None = None
     if affected_cells is not None:
@@ -353,6 +364,7 @@ async def _serialize_assignment(
             is_vacant=user_is_vacant,
             equipe_id=assign.equipe_id,
             poste_id=assign.poste_id,
+            equipe_poste_id=assign.equipe_poste_id,
         )
     return _build_assignment_out(
         row,
@@ -397,6 +409,7 @@ def _trim_overlapping_rows(
             back_segment = Assignment(
                 user_id=existing.user_id,
                 equipe_id=existing.equipe_id,
+                equipe_poste_id=existing.equipe_poste_id,
                 poste_id=existing.poste_id,
                 date=existing.date,
                 demi_journee=existing.demi_journee,
@@ -465,6 +478,10 @@ async def _apply_slot_split(
             new_data.get("overwrite_equipe") or existing.equipe_id is None
         ):
             existing.equipe_id = new_data["equipe_id"]
+        if new_data.get("equipe_poste_id") is not None and (
+            new_data.get("overwrite_poste") or existing.equipe_poste_id is None
+        ):
+            existing.equipe_poste_id = new_data["equipe_poste_id"]
         if new_data.get("poste_id") is not None and (
             new_data.get("overwrite_poste") or existing.poste_id is None
         ):
@@ -488,6 +505,7 @@ async def _apply_slot_split(
     created = Assignment(
         user_id=new_data["user_id"],
         equipe_id=new_data["equipe_id"],
+        equipe_poste_id=new_data.get("equipe_poste_id"),
         poste_id=new_data["poste_id"],
         date=new_data["date"],
         demi_journee=new_data["demi_journee"],
@@ -545,13 +563,14 @@ async def _load_cell_rows(
     is_vacant: bool = False,
     equipe_id: int | None = None,
     poste_id: int | None = None,
+    equipe_poste_id: int | None = None,
     only_hs: bool = False,
 ) -> list[Assignment]:
     filters: list[Any] = [
         Assignment.user_id == user_id,
         Assignment.date == target_date,
         Assignment.demi_journee == demi_journee,
-        *_vacant_scope_filters(is_vacant, equipe_id, poste_id),
+        *_vacant_scope_filters(is_vacant, equipe_id, poste_id, equipe_poste_id),
     ]
     if exclude_id is not None:
         filters.append(Assignment.id != exclude_id)
@@ -576,13 +595,13 @@ def _resolve_day_aff(
     aff_rows: list[AffectationAgentPoste],
     target_day: datetime.date,
     default_equipe_id: int | None,
-) -> tuple[int | None, int | None]:
+) -> tuple[int | None, int | None, int | None]:
     for aff in aff_rows:
         if aff.date_debut <= target_day and (
             aff.date_fin is None or aff.date_fin >= target_day
         ):
-            return aff.equipe_id, aff.poste_id
-    return default_equipe_id, None
+            return aff.equipe_id, aff.equipe_poste_id, aff.poste_id
+    return default_equipe_id, None, None
 
 
 async def _get_plan_journalier_or_404(
@@ -608,11 +627,13 @@ async def check_assignment(
     """Pré-vérifie les conflits d'un créneau avant enregistrement."""
     equipe_id: int | None = None
     poste_id: int | None = None
+    equipe_poste_id: int | None = None
     if payload.assignment_id is not None:
         existing_ref = await db.get(Assignment, payload.assignment_id)
         if existing_ref is not None and existing_ref.user_id == payload.user_id:
             equipe_id = existing_ref.equipe_id
             poste_id = existing_ref.poste_id
+            equipe_poste_id = existing_ref.equipe_poste_id
 
     target_user, resolved_equipe_id, _ = await require_assignment_write_access(
         db, current_user, payload.user_id, equipe_id, payload.date
@@ -639,6 +660,7 @@ async def check_assignment(
         is_vacant=target_user.is_vacant_placeholder,
         equipe_id=resolved_equipe_id,
         poste_id=poste_id,
+        equipe_poste_id=equipe_poste_id,
     )
     return AssignmentCheckOut(
         has_conflicts=bool(conflicts),
@@ -786,11 +808,12 @@ async def bulk_create_assignments(
     for row, row_st_code in existing_all:
         if is_hs and row_st_code.upper() != "HS":
             continue
+        vac_slot = row.equipe_poste_id if row.equipe_poste_id is not None else row.poste_id
         cell_key = (
             row.date,
             row.demi_journee,
             row.equipe_id if target_user.is_vacant_placeholder else None,
-            row.poste_id if target_user.is_vacant_placeholder else None,
+            vac_slot if target_user.is_vacant_placeholder else None,
         )
         existing_by_cell.setdefault(cell_key, []).append(row)
 
@@ -806,14 +829,15 @@ async def bulk_create_assignments(
         seg_end_t: datetime.time | None,
     ) -> None:
         nonlocal created_count, updated_count, skipped_count
-        day_equipe_id, day_poste_id = _resolve_day_aff(
+        day_equipe_id, day_ep_id, day_poste_id = _resolve_day_aff(
             aff_rows, seg_date, target_user.equipe_id
         )
+        vac_slot = day_ep_id if day_ep_id is not None else day_poste_id
         cell_key = (
             seg_date,
             seg_dj,
             day_equipe_id if target_user.is_vacant_placeholder else None,
-            day_poste_id if target_user.is_vacant_placeholder else None,
+            vac_slot if target_user.is_vacant_placeholder else None,
         )
         cell_rows = existing_by_cell.get(cell_key, [])
         cand_start, cand_end = shift_interval(seg_date, seg_dj, seg_start_t, seg_end_t)
@@ -836,6 +860,7 @@ async def bulk_create_assignments(
             new_data={
                 "user_id": payload.user_id,
                 "equipe_id": day_equipe_id,
+                "equipe_poste_id": day_ep_id,
                 "poste_id": day_poste_id,
                 "date": seg_date,
                 "demi_journee": seg_dj,
@@ -865,6 +890,7 @@ async def bulk_create_assignments(
                 is_vacant=target_user.is_vacant_placeholder,
                 equipe_id=day_equipe_id,
                 poste_id=day_poste_id,
+                equipe_poste_id=day_ep_id,
                 only_hs=is_hs,
             )
         affected_objs.append(target_obj)
@@ -947,10 +973,63 @@ async def upsert_assignment(
     )
     is_vacant = target_user.is_vacant_placeholder
 
-    if payload.poste_id is not None:
-        poste = await db.get(Poste, payload.poste_id)
+    resolved_poste_id = payload.poste_id
+    resolved_ep_id = payload.equipe_poste_id
+    if resolved_ep_id is not None:
+        ep_obj = await db.get(EquipePoste, resolved_ep_id)
+        if ep_obj is None:
+            raise AppError(
+                404,
+                "Instance de poste introuvable",
+                "NOT_FOUND",
+                field="equipe_poste_id",
+            )
+        if resolved_equipe_id is not None and ep_obj.equipe_id != resolved_equipe_id:
+            raise AppError(
+                422,
+                "L'instance de poste n'appartient pas à cette équipe",
+                "VALIDATION_ERROR",
+                field="equipe_poste_id",
+            )
+        if resolved_poste_id is None:
+            resolved_poste_id = ep_obj.poste_id
+    elif resolved_poste_id is not None:
+        poste = await db.get(Poste, resolved_poste_id)
         if poste is None:
             raise AppError(404, "Poste introuvable", "NOT_FOUND", field="poste_id")
+        if resolved_equipe_id is not None:
+            matching_eps = (
+                await db.execute(
+                    select(EquipePoste.id).where(
+                        EquipePoste.equipe_id == resolved_equipe_id,
+                        EquipePoste.poste_id == resolved_poste_id,
+                    )
+                )
+            ).scalars().all()
+            if len(matching_eps) == 1:
+                resolved_ep_id = matching_eps[0]
+    elif not is_vacant:
+        active_aff = (
+            await db.execute(
+                select(AffectationAgentPoste)
+                .where(
+                    AffectationAgentPoste.user_id == payload.user_id,
+                    AffectationAgentPoste.date_debut <= payload.date,
+                    or_(
+                        AffectationAgentPoste.date_fin.is_(None),
+                        AffectationAgentPoste.date_fin >= payload.date,
+                    ),
+                )
+                .order_by(
+                    AffectationAgentPoste.date_debut.desc(),
+                    AffectationAgentPoste.id.desc(),
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if active_aff is not None:
+            resolved_ep_id = active_aff.equipe_poste_id
+            resolved_poste_id = active_aff.poste_id
 
     pj: PlanRoulementJournalier | None = None
     if payload.plan_journalier_id is not None:
@@ -1060,7 +1139,8 @@ async def upsert_assignment(
                     est_heure_repos=shift_type.est_heure_repos,
                     is_vacant=is_vacant,
                     equipe_id=resolved_equipe_id,
-                    poste_id=payload.poste_id,
+                    poste_id=resolved_poste_id,
+                    equipe_poste_id=resolved_ep_id,
                 )
                 override_reason, override_by = _resolve_override(
                     conflicts, payload.override, payload.override_reason, current_user.id
@@ -1075,7 +1155,8 @@ async def upsert_assignment(
                 seg_dj,
                 is_vacant=is_vacant,
                 equipe_id=resolved_equipe_id,
-                poste_id=payload.poste_id,
+                poste_id=resolved_poste_id,
+                equipe_poste_id=resolved_ep_id,
                 only_hs=is_hs,
             )
 
@@ -1086,8 +1167,10 @@ async def upsert_assignment(
                         await db.delete(extra)
                     if payload.equipe_id is not None:
                         existing.equipe_id = resolved_equipe_id
-                    if payload.poste_id is not None:
-                        existing.poste_id = payload.poste_id
+                    if resolved_ep_id is not None:
+                        existing.equipe_poste_id = resolved_ep_id
+                    if resolved_poste_id is not None:
+                        existing.poste_id = resolved_poste_id
                     existing.type_horaire_id = eff_type_horaire_id
                     existing.plan_journalier_id = eff_plan_journalier_id
                     existing.custom_group_id = eff_custom_group_id
@@ -1106,7 +1189,8 @@ async def upsert_assignment(
                     created = Assignment(
                         user_id=payload.user_id,
                         equipe_id=resolved_equipe_id,
-                        poste_id=payload.poste_id,
+                        equipe_poste_id=resolved_ep_id,
+                        poste_id=resolved_poste_id,
                         date=seg_date,
                         demi_journee=seg_dj,
                         type_horaire_id=eff_type_horaire_id,
@@ -1137,7 +1221,8 @@ async def upsert_assignment(
                     new_data={
                         "user_id": payload.user_id,
                         "equipe_id": resolved_equipe_id,
-                        "poste_id": payload.poste_id,
+                        "equipe_poste_id": resolved_ep_id,
+                        "poste_id": resolved_poste_id,
                         "date": seg_date,
                         "demi_journee": seg_dj,
                         "type_horaire_id": eff_type_horaire_id,
@@ -1148,7 +1233,10 @@ async def upsert_assignment(
                         "statut": payload.statut,
                         "description": eff_description,
                         "overwrite_equipe": payload.equipe_id is not None,
-                        "overwrite_poste": payload.poste_id is not None,
+                        "overwrite_poste": (
+                            payload.poste_id is not None
+                            or payload.equipe_poste_id is not None
+                        ),
                     },
                     current_user=current_user,
                     override_by=override_by,
@@ -1215,7 +1303,10 @@ async def update_assignment(
             Assignment.custom_group_id == assignment.custom_group_id,
             Assignment.user_id == assignment.user_id,
             *_vacant_scope_filters(
-                is_vacant, assignment.equipe_id, assignment.poste_id
+                is_vacant,
+                assignment.equipe_id,
+                assignment.poste_id,
+                assignment.equipe_poste_id,
             ),
         ]
         existing_group_rows = list(
@@ -1441,6 +1532,7 @@ async def update_assignment(
                 is_vacant=is_vacant,
                 equipe_id=assignment.equipe_id,
                 poste_id=assignment.poste_id,
+                equipe_poste_id=assignment.equipe_poste_id,
             )
             p_override_reason, p_override_by = _resolve_override(
                 conflicts, payload.override, payload.override_reason, current_user.id
@@ -1479,6 +1571,7 @@ async def update_assignment(
             is_vacant=is_vacant,
             equipe_id=assignment.equipe_id,
             poste_id=assignment.poste_id,
+            equipe_poste_id=assignment.equipe_poste_id,
             only_hs=is_hs,
         )
         if siblings:
@@ -1515,6 +1608,7 @@ async def update_assignment(
                     is_vacant=is_vacant,
                     equipe_id=assignment.equipe_id,
                     poste_id=assignment.poste_id,
+                    equipe_poste_id=assignment.equipe_poste_id,
                 )
                 seg_override_reason, seg_override_by = _resolve_override(
                     seg_conflicts,
@@ -1533,6 +1627,7 @@ async def update_assignment(
                 is_vacant=is_vacant,
                 equipe_id=assignment.equipe_id,
                 poste_id=assignment.poste_id,
+                equipe_poste_id=assignment.equipe_poste_id,
                 only_hs=is_hs,
             )
             seg_cand_start, seg_cand_end = shift_interval(
@@ -1541,6 +1636,7 @@ async def update_assignment(
             extra_data: dict[str, Any] = {
                 "user_id": assignment.user_id,
                 "equipe_id": assignment.equipe_id,
+                "equipe_poste_id": assignment.equipe_poste_id,
                 "poste_id": assignment.poste_id,
                 "date": seg_date,
                 "demi_journee": seg_dj,
@@ -1605,6 +1701,7 @@ async def delete_assignment(
                 target_user.is_vacant_placeholder,
                 assignment.equipe_id,
                 assignment.poste_id,
+                assignment.equipe_poste_id,
             ),
         ]
         await db.execute(delete(Assignment).where(*conditions))

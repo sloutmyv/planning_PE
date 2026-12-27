@@ -106,6 +106,7 @@ export interface PlanningCellAssignment {
   is_manual: boolean;
   description?: string | null;
   override_reason: string | null;
+  equipe_poste_id?: number | null;
   poste_id: number | null;
   equipe_id: number | null;
 }
@@ -132,6 +133,7 @@ export interface PlanningGridRow {
   equipe_id: number | null;
   equipe_nom: string | null;
   equipe_couleur: string | null;
+  equipe_poste_id?: number | null;
   poste_id: number | null;
   poste_nom: string | null;
   poste_ordre: number | null;
@@ -214,6 +216,7 @@ export interface CreateAssignmentPayload {
   type_horaire_id: number;
   plan_journalier_id?: number | null;
   equipe_id?: number | null;
+  equipe_poste_id?: number | null;
   poste_id?: number | null;
   heure_debut?: string | null;
   heure_fin?: string | null;

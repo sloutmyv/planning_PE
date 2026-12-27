@@ -143,13 +143,13 @@ async def delete_poste(
         ).scalar_one()
     )
     ep_rows = [
-        (row.id, row.nom)
+        (row.id, f"{row.nom} (ordre {row.ordre})")
         for row in (
             await db.execute(
-                select(Team.id, Team.nom)
-                .join(EquipePoste, EquipePoste.equipe_id == Team.id)
+                select(EquipePoste.id, Team.nom, EquipePoste.ordre)
+                .join(Team, EquipePoste.equipe_id == Team.id)
                 .where(EquipePoste.poste_id == poste_id)
-                .order_by(Team.nom, Team.id)
+                .order_by(Team.nom, EquipePoste.ordre, EquipePoste.id)
                 .limit(10)
             )
         ).all()
@@ -212,43 +212,6 @@ async def delete_poste(
         ).all()
     ]
 
-    epjf_count = int(
-        (
-            await db.execute(
-                select(func.count(EquipePosteJourFerie.id))
-                .join(
-                    EquipePoste,
-                    EquipePosteJourFerie.equipe_poste_id == EquipePoste.id,
-                )
-                .where(EquipePoste.poste_id == poste_id)
-            )
-        ).scalar_one()
-    )
-    epjf_rows = [
-        (row.id, f"{row.equipe_nom} — {row.jf_nom}")
-        for row in (
-            await db.execute(
-                select(
-                    EquipePosteJourFerie.id,
-                    Team.nom.label("equipe_nom"),
-                    JourFerie.nom.label("jf_nom"),
-                )
-                .join(
-                    EquipePoste,
-                    EquipePosteJourFerie.equipe_poste_id == EquipePoste.id,
-                )
-                .join(Team, EquipePoste.equipe_id == Team.id)
-                .join(
-                    JourFerie,
-                    EquipePosteJourFerie.jour_ferie_id == JourFerie.id,
-                )
-                .where(EquipePoste.poste_id == poste_id)
-                .order_by(Team.nom, JourFerie.date, EquipePosteJourFerie.id)
-                .limit(10)
-            )
-        ).all()
-    ]
-
     raise_conflict_in_use(
         entity="poste",
         entity_id=poste_id,
@@ -267,12 +230,6 @@ async def delete_poste(
                 "Plans de roulement affectés",
                 aff_plan_rows,
                 aff_plan_count,
-            ),
-            build_link_group(
-                "equipe_poste_jours_feries",
-                "Jours fériés associés",
-                epjf_rows,
-                epjf_count,
             ),
         ],
         detail="Impossible de supprimer ce poste car il est référencé par d'autres enregistrements",

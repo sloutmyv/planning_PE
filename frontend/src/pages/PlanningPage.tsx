@@ -125,7 +125,9 @@ function matchesGridRow(row: PlanningGridRow, target: PlanningGridRow): boolean 
   return (
     row.equipe_id === target.equipe_id &&
     row.user_id === target.user_id &&
-    (!row.is_vacant_placeholder || row.poste_id === target.poste_id)
+    (!row.is_vacant_placeholder ||
+      (row.equipe_poste_id ?? row.poste_id) ===
+        (target.equipe_poste_id ?? target.poste_id))
   );
 }
 

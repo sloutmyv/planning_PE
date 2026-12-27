@@ -13,13 +13,13 @@ from app.models.affectation_plan_poste import AffectationPlanPoste
 from app.models.assignment import Assignment, AssignmentStatut, DemiJournee
 from app.models.departement import Departement
 from app.models.equipe_poste import EquipePoste
-from app.models.equipe_poste_jour_ferie import EquipePosteJourFerie
-from app.models.jour_ferie import JourFerie, TypeJourFerie
+from app.models.jour_ferie import JourFerie
 from app.models.plan_roulement import PlanRoulement
 from app.models.plan_roulement_journalier import PlanRoulementJournalier
 from app.models.shift_type import ShiftType
 from app.models.team import Team
 from app.models.user import User
+from app.services.holiday_sync import ensure_ferie_shift_type, is_holiday_for_date
 
 
 SlotKey = tuple[int, int | None, int | None, date, DemiJournee]
@@ -29,13 +29,13 @@ def _slot_key(
     user_id: int,
     is_vacant: bool,
     equipe_id: int | None,
-    poste_id: int | None,
+    equipe_poste_id: int | None,
     day: date,
     dj: DemiJournee,
 ) -> SlotKey:
-    """Construit la clé de déduplication d'un créneau (isolée par poste pour Poste Vacant)."""
+    """Construit la clé de déduplication d'un créneau (isolée par instance equipe_poste pour Poste Vacant)."""
     if is_vacant:
-        return (user_id, equipe_id, poste_id, day, dj)
+        return (user_id, equipe_id, equipe_poste_id, day, dj)
     return (user_id, None, None, day, dj)
 
 
@@ -45,6 +45,7 @@ class TargetAssignment:
 
     user_id: int
     equipe_id: int
+    equipe_poste_id: int
     poste_id: int
     date: date
     demi_journee: DemiJournee
@@ -78,18 +79,6 @@ def compute_cycle_week_and_day(
     semaine = (weeks_elapsed % duree_semaines) + 1
     jour = target_day.isoweekday()
     return semaine, jour
-
-
-def is_holiday_for_date(day: date, holidays: list[JourFerie]) -> bool:
-    """Indique si une date correspond à au moins un jour férié de la liste."""
-    for jf in holidays:
-        if jf.type == TypeJourFerie.date_annuel:
-            if day.day == jf.jour and day.month == jf.mois:
-                return True
-        elif jf.type == TypeJourFerie.chome_specifique:
-            if day == jf.date:
-                return True
-    return False
 
 
 def _index_plan_sequence(
@@ -129,6 +118,7 @@ async def compute_target_assignments(
     date_debut: date,
     date_fin: date,
     jours_feries_mode: str = "poste",
+    dry_run: bool = False,
 ) -> tuple[dict[SlotKey, TargetAssignment], int, list[dict[str, Any]]]:
     """Calcule l'ensemble des créneaux cibles pour une équipe et une période données."""
     team_row = (
@@ -172,9 +162,9 @@ async def compute_target_assignments(
             )
         )
     ).all()
-    agents_by_poste: dict[int, list[tuple[AffectationAgentPoste, User]]] = {}
+    agents_by_ep: dict[int, list[tuple[AffectationAgentPoste, User]]] = {}
     for aff_agent, user in agent_rows:
-        agents_by_poste.setdefault(aff_agent.poste_id, []).append((aff_agent, user))
+        agents_by_ep.setdefault(aff_agent.equipe_poste_id, []).append((aff_agent, user))
 
     plan_rows = (
         await db.execute(
@@ -193,11 +183,11 @@ async def compute_target_assignments(
             )
         )
     ).all()
-    plans_by_poste: dict[int, list[tuple[AffectationPlanPoste, PlanRoulement]]] = {}
+    plans_by_ep: dict[int, list[tuple[AffectationPlanPoste, PlanRoulement]]] = {}
     plan_sequences: dict[int, dict[tuple[int, int], list[int]]] = {}
     referenced_pj_ids: set[int] = set()
     for aff_plan, plan in plan_rows:
-        plans_by_poste.setdefault(aff_plan.poste_id, []).append((aff_plan, plan))
+        plans_by_ep.setdefault(aff_plan.equipe_poste_id, []).append((aff_plan, plan))
         if plan.id not in plan_sequences:
             seq_index = _index_plan_sequence(plan.sequence)
             plan_sequences[plan.id] = seq_index
@@ -230,23 +220,8 @@ async def compute_target_assignments(
     pv_by_code = {st.code: st for st in pv_rows}
     pv_shift_type = pv_by_code.get("PV") or pv_by_code.get("VACANT")
 
-    holidays_by_ep: dict[int, list[JourFerie]] = {}
     all_service_holidays: list[JourFerie] = []
-    if jours_feries_mode == "poste":
-        ep_ids = [ep.id for ep in equipe_postes]
-        epjf_rows = (
-            await db.execute(
-                select(EquipePosteJourFerie.equipe_poste_id, JourFerie)
-                .join(
-                    JourFerie,
-                    EquipePosteJourFerie.jour_ferie_id == JourFerie.id,
-                )
-                .where(EquipePosteJourFerie.equipe_poste_id.in_(ep_ids))
-            )
-        ).all()
-        for ep_id, jf in epjf_rows:
-            holidays_by_ep.setdefault(ep_id, []).append(jf)
-    elif jours_feries_mode == "tous":
+    if jours_feries_mode in ("poste", "tous"):
         all_service_holidays = list(
             (
                 await db.execute(
@@ -265,14 +240,13 @@ async def compute_target_assignments(
     targets: dict[SlotKey, TargetAssignment] = {}
     holidays_applied = 0
     conflicts: list[dict[str, Any]] = []
-    ferie_missing_reported = False
     pv_missing_reported = False
 
     current_day = date_debut
     while current_day <= date_fin:
         for ep in equipe_postes:
             active_agent: User | None = None
-            for aff_agent, user in agents_by_poste.get(ep.poste_id, []):
+            for aff_agent, user in agents_by_ep.get(ep.id, []):
                 if aff_agent.date_debut <= current_day and (
                     aff_agent.date_fin is None or aff_agent.date_fin >= current_day
                 ):
@@ -287,7 +261,7 @@ async def compute_target_assignments(
                 continue
 
             active_plan_pair: tuple[AffectationPlanPoste, PlanRoulement] | None = None
-            for aff_plan, plan in plans_by_poste.get(ep.poste_id, []):
+            for aff_plan, plan in plans_by_ep.get(ep.id, []):
                 if aff_plan.date_debut <= current_day and (
                     aff_plan.date_fin is None or aff_plan.date_fin >= current_day
                 ):
@@ -305,7 +279,9 @@ async def compute_target_assignments(
                 continue
 
             if jours_feries_mode == "poste":
-                slot_holidays = holidays_by_ep.get(ep.id, [])
+                slot_holidays = (
+                    all_service_holidays if ep.appliquer_jours_feries else []
+                )
             elif jours_feries_mode == "tous":
                 slot_holidays = all_service_holidays
             else:
@@ -328,7 +304,7 @@ async def compute_target_assignments(
                     active_agent.id,
                     active_agent.is_vacant_placeholder,
                     equipe_id,
-                    ep.poste_id,
+                    ep.id,
                     current_day,
                     demi_journee,
                 )
@@ -369,30 +345,22 @@ async def compute_target_assignments(
                                     "poste_id": ep.poste_id,
                                 }
                             )
-                elif is_day_holiday and st.code != "REPOS":
+                elif (
+                    is_day_holiday
+                    and st.code.upper() != "REPOS"
+                    and not st.est_heure_repos
+                ):
+                    if ferie_shift_type is None and not dry_run:
+                        ferie_shift_type = await ensure_ferie_shift_type(db)
                     if ferie_shift_type is not None:
                         target_type_horaire_id = ferie_shift_type.id
-                        is_holiday_replaced = True
-                        holidays_applied += 1
-                    elif not ferie_missing_reported:
-                        ferie_missing_reported = True
-                        conflicts.append(
-                            {
-                                "code": "SHIFT_TYPE_FERIE_MISSING",
-                                "detail": (
-                                    "Le type d'horaire de code 'FERIE' est introuvable ; "
-                                    "le créneau d'origine a été conservé."
-                                ),
-                                "date": current_day,
-                                "user_id": active_agent.id,
-                                "demi_journee": demi_journee.value,
-                                "poste_id": ep.poste_id,
-                            }
-                        )
+                    is_holiday_replaced = True
+                    holidays_applied += 1
 
                 targets[key] = TargetAssignment(
                     user_id=active_agent.id,
                     equipe_id=equipe_id,
+                    equipe_poste_id=ep.id,
                     poste_id=ep.poste_id,
                     date=current_day,
                     demi_journee=demi_journee,
@@ -473,6 +441,7 @@ async def generate_planning_multi(
             date_debut,
             date_fin,
             jours_feries_mode=jours_feries_mode,
+            dry_run=dry_run,
         )
         team_conflicts = [{**c, "equipe_id": eq_id} for c in raw_conflicts]
 
@@ -485,7 +454,7 @@ async def generate_planning_multi(
                         Assignment.user_id,
                         User.is_vacant_placeholder,
                         Assignment.equipe_id,
-                        Assignment.poste_id,
+                        Assignment.equipe_poste_id,
                         Assignment.date,
                         Assignment.demi_journee,
                     )
@@ -498,8 +467,8 @@ async def generate_planning_multi(
                 )
             ).all()
             existing_keys = {
-                _slot_key(uid, is_vac, assign_eq_id, assign_poste_id, d, dj)
-                for uid, is_vac, assign_eq_id, assign_poste_id, d, dj in existing_rows
+                _slot_key(uid, is_vac, assign_eq_id, assign_ep_id, d, dj)
+                for uid, is_vac, assign_eq_id, assign_ep_id, d, dj in existing_rows
             }
 
         team_generated = 0
@@ -531,6 +500,7 @@ async def generate_planning_multi(
                     Assignment(
                         user_id=target.user_id,
                         equipe_id=target.equipe_id,
+                        equipe_poste_id=target.equipe_poste_id,
                         poste_id=target.poste_id,
                         date=target.date,
                         demi_journee=target.demi_journee,
@@ -697,7 +667,7 @@ async def regenerate_planning_multi(
         for a, is_vac in existing_rows:
             existing_by_key.setdefault(
                 _slot_key(
-                    a.user_id, is_vac, a.equipe_id, a.poste_id, a.date, a.demi_journee
+                    a.user_id, is_vac, a.equipe_id, a.equipe_poste_id, a.date, a.demi_journee
                 ),
                 [],
             ).append(a)
@@ -708,6 +678,7 @@ async def regenerate_planning_multi(
             date_debut,
             team_date_fin,
             jours_feries_mode=jours_feries_mode,
+            dry_run=dry_run,
         )
         team_conflicts = [{**c, "equipe_id": eq_id} for c in raw_conflicts]
 
@@ -800,7 +771,7 @@ async def regenerate_planning_multi(
             ).all()
             other_team_by_key = {
                 _slot_key(
-                    a.user_id, is_vac, a.equipe_id, a.poste_id, a.date, a.demi_journee
+                    a.user_id, is_vac, a.equipe_id, a.equipe_poste_id, a.date, a.demi_journee
                 ): a
                 for a, is_vac in other_rows
             }
@@ -882,6 +853,7 @@ async def regenerate_planning_multi(
                     Assignment(
                         user_id=target.user_id,
                         equipe_id=target.equipe_id,
+                        equipe_poste_id=target.equipe_poste_id,
                         poste_id=target.poste_id,
                         date=target.date,
                         demi_journee=target.demi_journee,
@@ -924,6 +896,7 @@ async def regenerate_planning_multi(
                 await db.delete(obj)
             await db.flush()
         for existing, target in all_updates:
+            existing.equipe_poste_id = target.equipe_poste_id
             existing.poste_id = target.poste_id
             existing.type_horaire_id = target.type_horaire_id
             existing.plan_journalier_id = target.plan_journalier_id

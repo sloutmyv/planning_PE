@@ -1,19 +1,14 @@
 """Endpoints CRUD d'administration pour les Jours fériés."""
 from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy import case, delete, func, or_, select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.deps import require_admin
 from app.core.exceptions import AppError
-from app.models.departement import Departement
-from app.models.equipe_poste import EquipePoste
 from app.models.equipe_poste_jour_ferie import EquipePosteJourFerie
 from app.models.jour_ferie import JourFerie, TypeJourFerie
-from app.models.poste import Poste
 from app.models.service import Service
-from app.models.team import Team
 from app.schemas.common import PaginatedResponse, build_paginated
 from app.schemas.jour_ferie import (
     JourFerieCreate,
@@ -21,7 +16,7 @@ from app.schemas.jour_ferie import (
     JourFerieUpdate,
     validate_jour_ferie_consistency,
 )
-from app.services.deletion_guard import build_link_group, raise_conflict_in_use
+from app.services.holiday_sync import sync_holidays_for_assignments
 
 router = APIRouter(
     prefix="/jours-feries",
@@ -30,7 +25,12 @@ router = APIRouter(
 )
 
 
-def _to_out(jour_ferie: JourFerie, service_nom: str | None) -> JourFerieOut:
+def _to_out(
+    jour_ferie: JourFerie,
+    service_nom: str | None,
+    *,
+    synced_assignments: int = 0,
+) -> JourFerieOut:
     return JourFerieOut(
         id=jour_ferie.id,
         nom=jour_ferie.nom,
@@ -40,6 +40,7 @@ def _to_out(jour_ferie: JourFerie, service_nom: str | None) -> JourFerieOut:
         type=jour_ferie.type,
         service_id=jour_ferie.service_id,
         service_nom=service_nom,
+        synced_assignments=synced_assignments,
         created_at=jour_ferie.created_at,
         updated_at=jour_ferie.updated_at,
     )
@@ -155,9 +156,11 @@ async def create_jour_ferie(
 
     jf = JourFerie(**payload.model_dump())
     db.add(jf)
+    await db.flush()
+    sync_res = await sync_holidays_for_assignments(db, service_id=jf.service_id)
     await db.commit()
     await db.refresh(jf)
-    return _to_out(jf, service_nom)
+    return _to_out(jf, service_nom, synced_assignments=sync_res["total_updated"])
 
 
 @router.put("/{jour_ferie_id}", response_model=JourFerieOut)
@@ -166,8 +169,9 @@ async def update_jour_ferie(
     payload: JourFerieUpdate,
     db: AsyncSession = Depends(get_db),
 ) -> JourFerieOut:
-    """Met à jour un jour férié existant."""
+    """Met à jour un jour férié existant et synchronise automatiquement le planning."""
     jf = await _get_jour_ferie_or_404(db, jour_ferie_id)
+    old_service_id = jf.service_id
     updates = payload.model_dump(exclude_unset=True)
 
     target_service_id = (
@@ -177,29 +181,6 @@ async def update_jour_ferie(
     if target_service_id is not None:
         service = await _get_service_or_404(db, target_service_id)
         service_nom = service.nom
-        if target_service_id != jf.service_id:
-            mismatch = (
-                await db.execute(
-                    select(EquipePosteJourFerie.id)
-                    .join(
-                        EquipePoste,
-                        EquipePosteJourFerie.equipe_poste_id == EquipePoste.id,
-                    )
-                    .join(Team, EquipePoste.equipe_id == Team.id)
-                    .join(Departement, Team.departement_id == Departement.id)
-                    .where(
-                        EquipePosteJourFerie.jour_ferie_id == jour_ferie_id,
-                        Departement.service_id != target_service_id,
-                    )
-                )
-            ).scalar_one_or_none()
-            if mismatch is not None:
-                raise AppError(
-                    422,
-                    "Ce jour férié est associé à des postes d'équipe d'un autre service",
-                    "JOUR_FERIE_SERVICE_MISMATCH",
-                    field="service_id",
-                )
 
     new_type = updates.get("type", jf.type)
     if new_type != jf.type:
@@ -229,9 +210,23 @@ async def update_jour_ferie(
     jf.jour = new_jour
     jf.mois = new_mois
     jf.date = new_date
+    await db.flush()
+
+    total_synced = 0
+    if old_service_id == jf.service_id:
+        res = await sync_holidays_for_assignments(db, service_id=jf.service_id)
+        total_synced = res["total_updated"]
+    elif old_service_id is None or jf.service_id is None:
+        res = await sync_holidays_for_assignments(db, service_id=None)
+        total_synced = res["total_updated"]
+    else:
+        res_old = await sync_holidays_for_assignments(db, service_id=old_service_id)
+        res_new = await sync_holidays_for_assignments(db, service_id=jf.service_id)
+        total_synced = res_old["total_updated"] + res_new["total_updated"]
+
     await db.commit()
     await db.refresh(jf)
-    return _to_out(jf, service_nom)
+    return _to_out(jf, service_nom, synced_assignments=total_synced)
 
 
 @router.delete("/{jour_ferie_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -239,67 +234,19 @@ async def delete_jour_ferie(
     jour_ferie_id: int,
     db: AsyncSession = Depends(get_db),
 ) -> Response:
-    """Supprime un jour férié s'il n'est associé à aucun poste d'équipe."""
+    """Supprime un jour férié et restaure automatiquement les créneaux auto-générés."""
     jf = await _get_jour_ferie_or_404(db, jour_ferie_id)
+    old_service_id = jf.service_id
 
-    ep_count = int(
-        (
-            await db.execute(
-                select(func.count(EquipePosteJourFerie.id)).where(
-                    EquipePosteJourFerie.jour_ferie_id == jour_ferie_id
-                )
-            )
-        ).scalar_one()
+    await db.execute(
+        delete(EquipePosteJourFerie).where(
+            EquipePosteJourFerie.jour_ferie_id == jour_ferie_id
+        )
     )
-    ep_rows = [
-        (row.id, f"{row.team_nom} / {row.poste_nom}")
-        for row in (
-            await db.execute(
-                select(
-                    EquipePosteJourFerie.id,
-                    Team.nom.label("team_nom"),
-                    Poste.nom.label("poste_nom"),
-                )
-                .join(
-                    EquipePoste,
-                    EquipePosteJourFerie.equipe_poste_id == EquipePoste.id,
-                )
-                .join(Team, EquipePoste.equipe_id == Team.id)
-                .join(Poste, EquipePoste.poste_id == Poste.id)
-                .where(EquipePosteJourFerie.jour_ferie_id == jour_ferie_id)
-                .order_by(Team.nom, Poste.nom, EquipePosteJourFerie.id)
-                .limit(10)
-            )
-        ).all()
-    ]
-
-    raise_conflict_in_use(
-        entity="jour_ferie",
-        entity_id=jour_ferie_id,
-        field="jour_ferie_id",
-        can_close=False,
-        links=[
-            build_link_group(
-                "equipe_postes",
-                "Postes d'équipe associés",
-                ep_rows,
-                ep_count,
-            )
-        ],
-        detail="Impossible de supprimer ce jour férié car il est associé à des postes d'équipe",
-    )
-
     await db.delete(jf)
-    try:
-        await db.commit()
-    except IntegrityError as exc:
-        await db.rollback()
-        raise AppError(
-            409,
-            "Impossible de supprimer ce jour férié car il est associé à des postes d'équipe",
-            "CONFLICT_IN_USE",
-            field="jour_ferie_id",
-        ) from exc
+    await db.flush()
+    await sync_holidays_for_assignments(db, service_id=old_service_id)
+    await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

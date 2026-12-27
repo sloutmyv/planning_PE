@@ -19,6 +19,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base, TimestampMixin
 
 if TYPE_CHECKING:
+    from app.models.equipe_poste import EquipePoste
     from app.models.plan_roulement_journalier import PlanRoulementJournalier
     from app.models.poste import Poste
     from app.models.shift_type import ShiftType
@@ -68,6 +69,11 @@ class Assignment(TimestampMixin, Base):
     )
     poste_id: Mapped[int | None] = mapped_column(
         ForeignKey("postes.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    equipe_poste_id: Mapped[int | None] = mapped_column(
+        ForeignKey("equipe_postes.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
     )
@@ -130,6 +136,9 @@ class Assignment(TimestampMixin, Base):
     user: Mapped["User"] = relationship("User", foreign_keys=[user_id])
     equipe: Mapped["Team | None"] = relationship("Team", foreign_keys=[equipe_id])
     poste: Mapped["Poste | None"] = relationship("Poste", foreign_keys=[poste_id])
+    equipe_poste: Mapped["EquipePoste | None"] = relationship(
+        "EquipePoste", foreign_keys=[equipe_poste_id]
+    )
     type_horaire: Mapped["ShiftType"] = relationship(
         "ShiftType", foreign_keys=[type_horaire_id]
     )

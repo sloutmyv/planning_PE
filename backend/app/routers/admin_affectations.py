@@ -78,6 +78,7 @@ def _build_agent_poste_out(
     departement_nom: str,
     equipe_nom: str,
     poste_nom: str,
+    poste_ordre: int | None = None,
     today: date,
 ) -> AffectationAgentPosteOut:
     aff_status, active = _compute_status(aff.date_debut, aff.date_fin, today)
@@ -93,8 +94,10 @@ def _build_agent_poste_out(
         departement_nom=departement_nom,
         equipe_id=aff.equipe_id,
         equipe_nom=equipe_nom,
+        equipe_poste_id=aff.equipe_poste_id,
         poste_id=aff.poste_id,
         poste_nom=poste_nom,
+        poste_ordre=poste_ordre,
         date_debut=aff.date_debut,
         date_fin=aff.date_fin,
         status=aff_status,
@@ -115,6 +118,7 @@ def _build_plan_poste_out(
     departement_nom: str,
     equipe_nom: str,
     poste_nom: str,
+    poste_ordre: int | None = None,
     today: date,
 ) -> AffectationPlanPosteOut:
     aff_status, active = _compute_status(aff.date_debut, aff.date_fin, today)
@@ -129,8 +133,10 @@ def _build_plan_poste_out(
         departement_nom=departement_nom,
         equipe_id=aff.equipe_id,
         equipe_nom=equipe_nom,
+        equipe_poste_id=aff.equipe_poste_id,
         poste_id=aff.poste_id,
         poste_nom=poste_nom,
+        poste_ordre=poste_ordre,
         date_debut=aff.date_debut,
         date_fin=aff.date_fin,
         status=aff_status,
@@ -141,9 +147,12 @@ def _build_plan_poste_out(
 
 
 async def _get_slot_context(
-    db: AsyncSession, equipe_id: int, poste_id: int
-) -> tuple[Team, Departement, Service, Poste]:
-    """Résout et vérifie l'équipe, son département/service et le lien équipe-poste."""
+    db: AsyncSession,
+    equipe_id: int,
+    poste_id: int | None = None,
+    equipe_poste_id: int | None = None,
+) -> tuple[Team, Departement, Service, EquipePoste, Poste]:
+    """Résout et vérifie l'équipe, son département/service et l'instance équipe-poste."""
     row = (
         await db.execute(
             select(Team, Departement, Service)
@@ -156,7 +165,35 @@ async def _get_slot_context(
         raise AppError(404, "Équipe introuvable", "NOT_FOUND", field="equipe_id")
     team, dept, service = row
 
-    ep_row = (
+    if equipe_poste_id is not None:
+        ep_row = (
+            await db.execute(
+                select(EquipePoste, Poste)
+                .join(Poste, EquipePoste.poste_id == Poste.id)
+                .where(
+                    EquipePoste.id == equipe_poste_id,
+                    EquipePoste.equipe_id == equipe_id,
+                )
+            )
+        ).one_or_none()
+        if ep_row is None:
+            raise AppError(
+                404,
+                "Cette instance de poste n'est pas rattachée à cette équipe",
+                "NOT_FOUND",
+                field="equipe_poste_id",
+            )
+        ep, poste = ep_row
+        if poste_id is not None and ep.poste_id != poste_id:
+            raise AppError(
+                422,
+                "Le poste indiqué ne correspond pas à cette instance d'équipe-poste",
+                "VALIDATION_ERROR",
+                field="poste_id",
+            )
+        return team, dept, service, ep, poste
+
+    ep_rows = (
         await db.execute(
             select(EquipePoste, Poste)
             .join(Poste, EquipePoste.poste_id == Poste.id)
@@ -165,30 +202,36 @@ async def _get_slot_context(
                 EquipePoste.poste_id == poste_id,
             )
         )
-    ).one_or_none()
-    if ep_row is None:
+    ).all()
+    if not ep_rows:
         raise AppError(
             404,
             "Ce poste n'est pas rattaché à cette équipe",
             "NOT_FOUND",
             field="poste_id",
         )
-    _, poste = ep_row
-    return team, dept, service, poste
+    if len(ep_rows) > 1:
+        raise AppError(
+            409,
+            "Ce poste est rattaché plusieurs fois à cette équipe ; veuillez préciser equipe_poste_id",
+            "AMBIGUOUS_POSTE",
+            field="poste_id",
+        )
+    ep, poste = ep_rows[0]
+    return team, dept, service, ep, poste
 
 
 async def _check_agent_poste_overlaps(
     db: AsyncSession,
     *,
     user_id: int,
-    equipe_id: int,
-    poste_id: int,
+    equipe_poste_id: int,
     date_debut: date,
     date_fin: date | None,
     exclude_id: int | None = None,
     allow_multi_poste: bool = False,
 ) -> None:
-    """Vérifie le double anti-chevauchement (agent et couple équipe/poste)."""
+    """Vérifie le double anti-chevauchement (agent et instance équipe-poste)."""
     new_end = date_fin or date.max
 
     if not allow_multi_poste:
@@ -217,8 +260,7 @@ async def _check_agent_poste_overlaps(
             )
 
     slot_conditions = [
-        AffectationAgentPoste.equipe_id == equipe_id,
-        AffectationAgentPoste.poste_id == poste_id,
+        AffectationAgentPoste.equipe_poste_id == equipe_poste_id,
         AffectationAgentPoste.date_debut <= new_end,
         or_(
             AffectationAgentPoste.date_fin.is_(None),
@@ -248,17 +290,15 @@ async def _check_agent_poste_overlaps(
 async def _check_plan_poste_overlap(
     db: AsyncSession,
     *,
-    equipe_id: int,
-    poste_id: int,
+    equipe_poste_id: int,
     date_debut: date,
     date_fin: date | None,
     exclude_id: int | None = None,
 ) -> None:
-    """Vérifie l'anti-chevauchement sur le couple (équipe, poste) pour un plan."""
+    """Vérifie l'anti-chevauchement sur l'instance équipe-poste pour un plan."""
     new_end = date_fin or date.max
     conditions = [
-        AffectationPlanPoste.equipe_id == equipe_id,
-        AffectationPlanPoste.poste_id == poste_id,
+        AffectationPlanPoste.equipe_poste_id == equipe_poste_id,
         AffectationPlanPoste.date_debut <= new_end,
         or_(
             AffectationPlanPoste.date_fin.is_(None),
@@ -363,6 +403,7 @@ async def list_affectations(
                 Departement.nom,
                 Team.nom,
                 Poste.nom,
+                EquipePoste.ordre,
             )
             .join(User, AffectationAgentPoste.user_id == User.id)
             .join(Team, AffectationAgentPoste.equipe_id == Team.id)
@@ -371,10 +412,7 @@ async def list_affectations(
             .join(Poste, AffectationAgentPoste.poste_id == Poste.id)
             .outerjoin(
                 EquipePoste,
-                and_(
-                    EquipePoste.equipe_id == AffectationAgentPoste.equipe_id,
-                    EquipePoste.poste_id == AffectationAgentPoste.poste_id,
-                ),
+                EquipePoste.id == AffectationAgentPoste.equipe_poste_id,
             )
         )
         if ap_filters:
@@ -390,6 +428,7 @@ async def list_affectations(
                 Team.nom.asc(),
                 EquipePoste.ordre.asc().nullslast(),
                 Poste.nom.asc(),
+                AffectationAgentPoste.equipe_poste_id.asc(),
                 AffectationAgentPoste.date_debut.desc(),
                 AffectationAgentPoste.id.desc(),
             )
@@ -410,6 +449,7 @@ async def list_affectations(
                     departement_nom=dept_nom,
                     equipe_nom=eq_nom,
                     poste_nom=p_nom,
+                    poste_ordre=p_ordre,
                     today=today,
                 )
                 for (
@@ -423,6 +463,7 @@ async def list_affectations(
                     dept_nom,
                     eq_nom,
                     p_nom,
+                    p_ordre,
                 ) in ap_rows
             ],
             total=ap_total,
@@ -480,6 +521,7 @@ async def list_affectations(
                 Departement.nom,
                 Team.nom,
                 Poste.nom,
+                EquipePoste.ordre,
             )
             .join(
                 PlanRoulement,
@@ -491,10 +533,7 @@ async def list_affectations(
             .join(Poste, AffectationPlanPoste.poste_id == Poste.id)
             .outerjoin(
                 EquipePoste,
-                and_(
-                    EquipePoste.equipe_id == AffectationPlanPoste.equipe_id,
-                    EquipePoste.poste_id == AffectationPlanPoste.poste_id,
-                ),
+                EquipePoste.id == AffectationPlanPoste.equipe_poste_id,
             )
         )
         if pp_filters:
@@ -510,6 +549,7 @@ async def list_affectations(
                 Team.nom.asc(),
                 EquipePoste.ordre.asc().nullslast(),
                 Poste.nom.asc(),
+                AffectationPlanPoste.equipe_poste_id.asc(),
                 AffectationPlanPoste.date_debut.desc(),
                 AffectationPlanPoste.id.desc(),
             )
@@ -529,6 +569,7 @@ async def list_affectations(
                     departement_nom=dept_nom,
                     equipe_nom=eq_nom,
                     poste_nom=p_nom,
+                    poste_ordre=p_ordre,
                     today=today,
                 )
                 for (
@@ -541,6 +582,7 @@ async def list_affectations(
                     dept_nom,
                     eq_nom,
                     p_nom,
+                    p_ordre,
                 ) in pp_rows
             ],
             total=pp_total,
@@ -564,8 +606,8 @@ async def create_agent_poste_affectation(
     db: AsyncSession = Depends(get_db),
 ) -> AffectationAgentPosteOut:
     """Crée une affectation périodique agent-poste sans chevauchement."""
-    team, dept, service, poste = await _get_slot_context(
-        db, payload.equipe_id, payload.poste_id
+    team, dept, service, ep, poste = await _get_slot_context(
+        db, payload.equipe_id, payload.poste_id, payload.equipe_poste_id
     )
     user = (
         await db.execute(select(User).where(User.id == payload.user_id))
@@ -576,8 +618,7 @@ async def create_agent_poste_affectation(
     await _check_agent_poste_overlaps(
         db,
         user_id=payload.user_id,
-        equipe_id=payload.equipe_id,
-        poste_id=payload.poste_id,
+        equipe_poste_id=ep.id,
         date_debut=payload.date_debut,
         date_fin=payload.date_fin,
         allow_multi_poste=user.is_vacant_placeholder,
@@ -592,10 +633,12 @@ async def create_agent_poste_affectation(
     dept_nom = dept.nom
     equipe_nom = team.nom
     poste_nom = poste.nom
+    poste_ordre = ep.ordre
 
     aff = AffectationAgentPoste(
         user_id=payload.user_id,
-        poste_id=payload.poste_id,
+        equipe_poste_id=ep.id,
+        poste_id=ep.poste_id,
         equipe_id=payload.equipe_id,
         date_debut=payload.date_debut,
         date_fin=payload.date_fin,
@@ -626,6 +669,7 @@ async def create_agent_poste_affectation(
         departement_nom=dept_nom,
         equipe_nom=equipe_nom,
         poste_nom=poste_nom,
+        poste_ordre=poste_ordre,
         today=today,
     )
 
@@ -649,12 +693,17 @@ async def update_agent_poste_affectation(
                 Departement,
                 Service,
                 Poste,
+                EquipePoste.ordre,
             )
             .join(User, AffectationAgentPoste.user_id == User.id)
             .join(Team, AffectationAgentPoste.equipe_id == Team.id)
             .join(Departement, Team.departement_id == Departement.id)
             .join(Service, Departement.service_id == Service.id)
             .join(Poste, AffectationAgentPoste.poste_id == Poste.id)
+            .outerjoin(
+                EquipePoste,
+                EquipePoste.id == AffectationAgentPoste.equipe_poste_id,
+            )
             .where(AffectationAgentPoste.id == affectation_id)
         )
     ).one_or_none()
@@ -662,7 +711,7 @@ async def update_agent_poste_affectation(
         raise AppError(
             404, "Affectation introuvable", "NOT_FOUND", field="affectation_id"
         )
-    aff, user, team, dept, service, poste = row
+    aff, user, team, dept, service, poste, poste_ordre = row
 
     updates = payload.model_dump(exclude_unset=True)
     new_debut = updates.get("date_debut", aff.date_debut)
@@ -679,8 +728,7 @@ async def update_agent_poste_affectation(
     await _check_agent_poste_overlaps(
         db,
         user_id=aff.user_id,
-        equipe_id=aff.equipe_id,
-        poste_id=aff.poste_id,
+        equipe_poste_id=aff.equipe_poste_id,
         date_debut=new_debut,
         date_fin=new_fin,
         exclude_id=affectation_id,
@@ -724,6 +772,7 @@ async def update_agent_poste_affectation(
         departement_nom=dept_nom,
         equipe_nom=equipe_nom,
         poste_nom=poste_nom,
+        poste_ordre=poste_ordre,
         today=today,
     )
 
@@ -764,8 +813,8 @@ async def create_plan_poste_affectation(
     db: AsyncSession = Depends(get_db),
 ) -> AffectationPlanPosteOut:
     """Crée une affectation périodique plan-poste sans chevauchement."""
-    team, dept, service, poste = await _get_slot_context(
-        db, payload.equipe_id, payload.poste_id
+    team, dept, service, ep, poste = await _get_slot_context(
+        db, payload.equipe_id, payload.poste_id, payload.equipe_poste_id
     )
     plan = (
         await db.execute(
@@ -790,8 +839,7 @@ async def create_plan_poste_affectation(
 
     await _check_plan_poste_overlap(
         db,
-        equipe_id=payload.equipe_id,
-        poste_id=payload.poste_id,
+        equipe_poste_id=ep.id,
         date_debut=payload.date_debut,
         date_fin=payload.date_fin,
     )
@@ -804,10 +852,12 @@ async def create_plan_poste_affectation(
     dept_nom = dept.nom
     equipe_nom = team.nom
     poste_nom = poste.nom
+    poste_ordre = ep.ordre
 
     aff = AffectationPlanPoste(
         plan_roulement_id=plan.id,
-        poste_id=payload.poste_id,
+        equipe_poste_id=ep.id,
+        poste_id=ep.poste_id,
         equipe_id=payload.equipe_id,
         date_debut=payload.date_debut,
         date_fin=payload.date_fin,
@@ -826,6 +876,7 @@ async def create_plan_poste_affectation(
         departement_nom=dept_nom,
         equipe_nom=equipe_nom,
         poste_nom=poste_nom,
+        poste_ordre=poste_ordre,
         today=date.today(),
     )
 
@@ -849,6 +900,7 @@ async def update_plan_poste_affectation(
                 Departement,
                 Service,
                 Poste,
+                EquipePoste.ordre,
             )
             .join(
                 PlanRoulement,
@@ -858,6 +910,10 @@ async def update_plan_poste_affectation(
             .join(Departement, Team.departement_id == Departement.id)
             .join(Service, Departement.service_id == Service.id)
             .join(Poste, AffectationPlanPoste.poste_id == Poste.id)
+            .outerjoin(
+                EquipePoste,
+                EquipePoste.id == AffectationPlanPoste.equipe_poste_id,
+            )
             .where(AffectationPlanPoste.id == affectation_id)
         )
     ).one_or_none()
@@ -868,7 +924,7 @@ async def update_plan_poste_affectation(
             "NOT_FOUND",
             field="affectation_id",
         )
-    aff, plan, team, dept, service, poste = row
+    aff, plan, team, dept, service, poste, poste_ordre = row
 
     updates = payload.model_dump(exclude_unset=True)
     new_debut = updates.get("date_debut", aff.date_debut)
@@ -884,8 +940,7 @@ async def update_plan_poste_affectation(
 
     await _check_plan_poste_overlap(
         db,
-        equipe_id=aff.equipe_id,
-        poste_id=aff.poste_id,
+        equipe_poste_id=aff.equipe_poste_id,
         date_debut=new_debut,
         date_fin=new_fin,
         exclude_id=affectation_id,
@@ -915,6 +970,7 @@ async def update_plan_poste_affectation(
         departement_nom=dept_nom,
         equipe_nom=equipe_nom,
         poste_nom=poste_nom,
+        poste_ordre=poste_ordre,
         today=date.today(),
     )
 

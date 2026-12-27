@@ -200,7 +200,7 @@ async def test_team_composition_overlap_and_unassigned_agents(
         )
     ).json()
 
-    # Attach p1 et p2 ; doublon -> 409
+    # Attach p1 et p2 ; doublon autorisé (2e instance distincte), puis retiré pour la suite du test
     attach_1 = await api_client.post(
         f"/api/v1/admin/equipes/{team['id']}/postes",
         headers=admin_auth_headers,
@@ -212,8 +212,13 @@ async def test_team_composition_overlap_and_unassigned_agents(
         headers=admin_auth_headers,
         json={"poste_id": p1["id"]},
     )
-    assert dup_attach.status_code == 409
-    assert dup_attach.json()["code"] == "CONFLICT_DUPLICATE"
+    assert dup_attach.status_code == 201
+    assert dup_attach.json()["id"] != attach_1.json()["id"]
+    del_dup = await api_client.delete(
+        f"/api/v1/admin/equipes/{team['id']}/equipe-postes/{dup_attach.json()['id']}",
+        headers=admin_auth_headers,
+    )
+    assert del_dup.status_code == 204
     assert (
         await api_client.post(
             f"/api/v1/admin/equipes/{team['id']}/postes",
@@ -980,22 +985,34 @@ async def test_double_anti_overlap_on_equipe_poste(
     )
     assert other_team_ok.status_code == 201
 
-    # 6. detach-links t2 -> t1 échoue en 409 CONFLICT_OVERLAP car (t1, poste) est déjà occupé sur la période
+    # 6. detach-links t2 -> t1 migre l'instance de poste de t2 comme 2e instance distincte dans t1 (sans chevauchement)
     detach_overlap = await api_client.post(
         f"/api/v1/admin/equipes/{t2['id']}/detach-links",
         headers=admin_auth_headers,
         json={"target_equipe_id": t1["id"]},
     )
-    assert detach_overlap.status_code == 409
-    assert detach_overlap.json()["code"] == "CONFLICT_OVERLAP"
+    assert detach_overlap.status_code == 200
+    assert detach_overlap.json()["moved"]["equipe_postes"] == 1
+    assert detach_overlap.json()["moved"]["affectations_agent_poste"] == 1
 
-    # Vérifier que le rollback a préservé l'affectation d'ag3 dans t2
+    # Vérifier que t1 contient 2 instances de "Chef de bloc" (3 affectations au total) et t2 n'en a plus
+    comp_t1 = (
+        await api_client.get(
+            f"/api/v1/admin/equipes/{t1['id']}/composition",
+            headers=admin_auth_headers,
+        )
+    ).json()
+    assert len(comp_t1["postes"]) == 2
+    assert all(p["nom"] == "Chef de bloc" for p in comp_t1["postes"])
+    assert (
+        sum(len(p["agents"]) + len(p["agents_historique"]) for p in comp_t1["postes"])
+        == 3
+    )
+
     comp_t2 = (
         await api_client.get(
             f"/api/v1/admin/equipes/{t2['id']}/composition",
             headers=admin_auth_headers,
         )
     ).json()
-    assert len(comp_t2["postes"][0]["agents_historique"]) + len(
-        comp_t2["postes"][0]["agents"]
-    ) == 1
+    assert len(comp_t2["postes"]) == 0

@@ -1,5 +1,5 @@
 """Tests CRUD, validation par catégorie, association aux postes d'équipe, tri et seed NC pour Jours fériés (Bloc 2.7, 2.8 & 2.10)."""
-from datetime import date
+from datetime import date, time
 from unittest.mock import patch
 
 import httpx
@@ -14,7 +14,16 @@ from app.core.seed import (
     nc_movable_jours_feries,
     seed_nc_jours_feries,
 )
+from app.models.affectation_agent_poste import AffectationAgentPoste
+from app.models.assignment import Assignment, AssignmentStatut, DemiJournee
+from app.models.departement import Departement
+from app.models.equipe_poste import EquipePoste
 from app.models.jour_ferie import JourFerie, TypeJourFerie
+from app.models.plan_roulement_journalier import PlanRoulementJournalier
+from app.models.poste import Poste
+from app.models.service import Service
+from app.models.shift_type import ShiftType
+from app.models.team import Team
 from app.models.user import User, UserRole
 
 
@@ -311,6 +320,25 @@ async def test_jours_feries_equipe_poste_links_and_deletion_guard(
         json={"poste_id": poste["id"]},
     )
 
+    attach_ep = (
+        await api_client.post(
+            f"/api/v1/admin/equipes/{t1['id']}/postes",
+            headers=admin_auth_headers,
+            json={"poste_id": poste["id"], "appliquer_jours_feries": True},
+        )
+    ).json()
+    ep_id = attach_ep["id"]
+
+    # Doublon du même poste dans la même équipe désormais autorisé
+    attach_ep_dup = await api_client.post(
+        f"/api/v1/admin/equipes/{t1['id']}/postes",
+        headers=admin_auth_headers,
+        json={"poste_id": poste["id"], "ordre": 20, "appliquer_jours_feries": False},
+    )
+    assert attach_ep_dup.status_code == 201
+    ep_dup_id = attach_ep_dup.json()["id"]
+    assert ep_dup_id != ep_id
+
     jf_global = (
         await api_client.post(
             "/api/v1/admin/jours-feries",
@@ -343,82 +371,42 @@ async def test_jours_feries_equipe_poste_links_and_deletion_guard(
         )
     ).json()
 
-    # Service mismatch -> 422 JOUR_FERIE_SERVICE_MISMATCH
-    mismatch = await api_client.post(
-        f"/api/v1/admin/equipes/{t1['id']}/postes/{poste['id']}/jours-feries",
-        headers=admin_auth_headers,
-        json={"jour_ferie_id": jf_s2["id"]},
-    )
-    assert mismatch.status_code == 422
-    assert mismatch.json()["code"] == "JOUR_FERIE_SERVICE_MISMATCH"
-
-    # Association valide (spécifique S1 d'abord, puis annuel global), doublon -> 409
-    assert (
-        await api_client.post(
-            f"/api/v1/admin/equipes/{t1['id']}/postes/{poste['id']}/jours-feries",
-            headers=admin_auth_headers,
-            json={"jour_ferie_id": jf_s1["id"]},
-        )
-    ).status_code == 201
-    attach_ann = await api_client.post(
-        f"/api/v1/admin/equipes/{t1['id']}/postes/{poste['id']}/jours-feries",
-        headers=admin_auth_headers,
-        json={"jour_ferie_id": jf_global["id"]},
-    )
-    assert attach_ann.status_code == 201
-    assert attach_ann.json()["jour"] == 25
-    assert attach_ann.json()["mois"] == 12
-    assert attach_ann.json()["date"] is None
-
-    dup = await api_client.post(
-        f"/api/v1/admin/equipes/{t1['id']}/postes/{poste['id']}/jours-feries",
-        headers=admin_auth_headers,
-        json={"jour_ferie_id": jf_global["id"]},
-    )
-    assert dup.status_code == 409
-
-    # Présence triée par catégorie (date_annuel d'abord, même en décembre) dans GET composition
+    # Vérifier le flag appliquer_jours_feries par instance dans GET composition
     comp = (
         await api_client.get(
             f"/api/v1/admin/equipes/{t1['id']}/composition",
             headers=admin_auth_headers,
         )
     ).json()
-    assert [jf["id"] for jf in comp["postes"][0]["jours_feries"]] == [
-        jf_global["id"],
-        jf_s1["id"],
-    ]
-    assert comp["postes"][0]["jours_feries"][0]["jour"] == 25
-    assert comp["postes"][0]["jours_feries"][0]["mois"] == 12
-    assert comp["postes"][0]["jours_feries"][0]["date"] is None
-    assert comp["postes"][0]["jours_feries"][1]["date"] == "2026-03-10"
+    by_ep_id = {p["id"]: p for p in comp["postes"]}
+    assert by_ep_id[ep_id]["appliquer_jours_feries"] is True
+    assert by_ep_id[ep_dup_id]["appliquer_jours_feries"] is False
 
-    # Suppression jour férié lié bloquée -> 409 CONFLICT_IN_USE
-    del_jf_blocked = await api_client.delete(
-        f"/api/v1/admin/jours-feries/{jf_s1['id']}",
+    # Bascule appliquer_jours_feries via /equipe-postes/{id}
+    upd_flag = await api_client.put(
+        f"/api/v1/admin/equipes/{t1['id']}/equipe-postes/{ep_dup_id}",
         headers=admin_auth_headers,
+        json={"appliquer_jours_feries": True},
     )
-    assert del_jf_blocked.status_code == 409
-    assert del_jf_blocked.json()["code"] == "CONFLICT_IN_USE"
+    assert upd_flag.status_code == 200
+    assert upd_flag.json()["appliquer_jours_feries"] is True
 
-    # detach-links puis DELETE jour férié -> 204
-    detach_jf = await api_client.post(
-        f"/api/v1/admin/jours-feries/{jf_s1['id']}/detach-links",
-        headers=admin_auth_headers,
-    )
-    assert detach_jf.status_code == 200
-    assert detach_jf.json()["detached"] == {"equipe_poste_jours_feries": 1}
+    # Suppression directe d'un jour férié (sans blocage CONFLICT_IN_USE) -> 204
     assert (
         await api_client.delete(
             f"/api/v1/admin/jours-feries/{jf_s1['id']}",
             headers=admin_auth_headers,
         )
     ).status_code == 204
-
-    # Dissociation directe depuis équipe/poste -> 204
     assert (
         await api_client.delete(
-            f"/api/v1/admin/equipes/{t1['id']}/postes/{poste['id']}/jours-feries/{jf_global['id']}",
+            f"/api/v1/admin/jours-feries/{jf_s2['id']}",
+            headers=admin_auth_headers,
+        )
+    ).status_code == 204
+    assert (
+        await api_client.delete(
+            f"/api/v1/admin/jours-feries/{jf_global['id']}",
             headers=admin_auth_headers,
         )
     ).status_code == 204
@@ -497,3 +485,230 @@ def test_cli_seed_jours_feries_subcommand(
     assert mock_run.called
     out = capsys.readouterr().out
     assert "Jours fériés NC créés : 9 fixe(s), 15 spécifique(s) (24 au total)." in out
+
+
+async def test_immediate_holiday_sync_on_crud_and_checkbox_toggle(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+    db_session: AsyncSession,
+) -> None:
+    """Créer/modifier/supprimer un jour férié ou basculer la case synchronise immédiatement le planning."""
+    s1 = Service(code="SYNC_S1", nom="Service Sync")
+    db_session.add(s1)
+    await db_session.flush()
+    d1 = Departement(code="SYNC_D1", nom="Dept Sync", service_id=s1.id, ordre=10)
+    db_session.add(d1)
+    await db_session.flush()
+    t1 = Team(nom="Equipe Sync", departement_id=d1.id, ordre=10)
+    p1 = Poste(nom="Poste Sync")
+    st_jt = ShiftType(
+        code="S_JT",
+        nom="Jour Sync",
+        couleur="#2563EB",
+        utilisable_dans_roulement=True,
+        est_heure_repos=False,
+    )
+    st_repos = ShiftType(
+        code="REPOS",
+        nom="Repos",
+        couleur="#94A3B8",
+        utilisable_dans_roulement=True,
+        est_heure_repos=True,
+    )
+    db_session.add_all([t1, p1, st_jt, st_repos])
+    await db_session.flush()
+
+    pj_jt = PlanRoulementJournalier(
+        nom="PJ Jour Sync",
+        type_horaire_id=st_jt.id,
+        heure_debut=time(7, 0),
+        heure_fin=time(19, 0),
+        service_id=s1.id,
+    )
+    ep_on = EquipePoste(
+        equipe_id=t1.id, poste_id=p1.id, ordre=10, appliquer_jours_feries=True
+    )
+    ep_off = EquipePoste(
+        equipe_id=t1.id, poste_id=p1.id, ordre=20, appliquer_jours_feries=False
+    )
+    ag_on = User(matricule="SY_ON", nom="On", prenom="Agent", role=UserRole.agent, service_id=s1.id)
+    ag_off = User(matricule="SY_OFF", nom="Off", prenom="Agent", role=UserRole.agent, service_id=s1.id)
+    ag_manual = User(matricule="SY_MAN", nom="Man", prenom="Agent", role=UserRole.agent, service_id=s1.id)
+    vacant = User(
+        matricule="POSTE_VACANT",
+        nom="Vacant",
+        prenom="Poste",
+        role=UserRole.agent,
+        is_vacant_placeholder=True,
+    )
+    db_session.add_all([pj_jt, ep_on, ep_off, ag_on, ag_off, ag_manual, vacant])
+    await db_session.flush()
+
+    d_jf1 = date(2026, 8, 10)
+    d_jf2 = date(2026, 8, 11)
+
+    # Auto-generated worked slot on checked poste -> SHOULD sync to FERIE
+    a_on_1 = Assignment(
+        user_id=ag_on.id,
+        equipe_id=t1.id,
+        equipe_poste_id=ep_on.id,
+        poste_id=p1.id,
+        date=d_jf1,
+        demi_journee=DemiJournee.jour,
+        type_horaire_id=st_jt.id,
+        plan_journalier_id=pj_jt.id,
+        statut=AssignmentStatut.planifie,
+        is_manual=False,
+    )
+    a_on_2 = Assignment(
+        user_id=ag_on.id,
+        equipe_id=t1.id,
+        equipe_poste_id=ep_on.id,
+        poste_id=p1.id,
+        date=d_jf2,
+        demi_journee=DemiJournee.jour,
+        type_horaire_id=st_jt.id,
+        plan_journalier_id=pj_jt.id,
+        statut=AssignmentStatut.planifie,
+        is_manual=False,
+    )
+    # REPOS slot on checked poste -> MUST stay REPOS
+    a_repos = Assignment(
+        user_id=ag_on.id,
+        equipe_id=t1.id,
+        equipe_poste_id=ep_on.id,
+        poste_id=p1.id,
+        date=d_jf1,
+        demi_journee=DemiJournee.nuit,
+        type_horaire_id=st_repos.id,
+        plan_journalier_id=pj_jt.id,
+        statut=AssignmentStatut.planifie,
+        is_manual=False,
+    )
+    # Unchecked poste -> MUST stay S_JT
+    a_off = Assignment(
+        user_id=ag_off.id,
+        equipe_id=t1.id,
+        equipe_poste_id=ep_off.id,
+        poste_id=p1.id,
+        date=d_jf1,
+        demi_journee=DemiJournee.jour,
+        type_horaire_id=st_jt.id,
+        plan_journalier_id=pj_jt.id,
+        statut=AssignmentStatut.planifie,
+        is_manual=False,
+    )
+    # Manual slot on checked poste -> MUST stay S_JT
+    a_manual = Assignment(
+        user_id=ag_manual.id,
+        equipe_id=t1.id,
+        equipe_poste_id=ep_on.id,
+        poste_id=p1.id,
+        date=d_jf1,
+        demi_journee=DemiJournee.jour,
+        type_horaire_id=st_jt.id,
+        plan_journalier_id=pj_jt.id,
+        statut=AssignmentStatut.planifie,
+        is_manual=True,
+    )
+    # Poste Vacant slot on checked poste -> MUST stay S_JT
+    a_vacant = Assignment(
+        user_id=vacant.id,
+        equipe_id=t1.id,
+        equipe_poste_id=ep_on.id,
+        poste_id=p1.id,
+        date=d_jf1,
+        demi_journee=DemiJournee.jour,
+        type_horaire_id=st_jt.id,
+        plan_journalier_id=pj_jt.id,
+        statut=AssignmentStatut.planifie,
+        is_manual=False,
+    )
+    db_session.add_all([a_on_1, a_on_2, a_repos, a_off, a_manual, a_vacant])
+    await db_session.flush()
+    s1_id = s1.id
+    t1_id = t1.id
+    ep_on_id = ep_on.id
+    st_jt_id = st_jt.id
+    st_repos_id = st_repos.id
+    a_on_1_id = a_on_1.id
+    a_on_2_id = a_on_2.id
+    a_repos_id = a_repos.id
+    a_off_id = a_off.id
+    a_manual_id = a_manual.id
+    a_vacant_id = a_vacant.id
+    await db_session.commit()
+
+    # 1. Créer un jour férié le 10/08 -> auto-crée FERIE et ne met à jour que a_on_1
+    r_create = await api_client.post(
+        "/api/v1/admin/jours-feries",
+        headers=admin_auth_headers,
+        json={
+            "nom": "JF Sync Test",
+            "type": "chome_specifique",
+            "date": d_jf1.isoformat(),
+            "service_id": s1_id,
+        },
+    )
+    assert r_create.status_code == 201
+    jf_id = r_create.json()["id"]
+    assert r_create.json()["synced_assignments"] == 1
+
+    db_session.expire_all()
+    ferie_st = (
+        await db_session.execute(select(ShiftType).where(ShiftType.code == "FERIE"))
+    ).scalar_one()
+    ferie_st_id = ferie_st.id
+    assert (await db_session.get(Assignment, a_on_1_id)).type_horaire_id == ferie_st_id
+    assert (await db_session.get(Assignment, a_on_2_id)).type_horaire_id == st_jt_id
+    assert (await db_session.get(Assignment, a_repos_id)).type_horaire_id == st_repos_id
+    assert (await db_session.get(Assignment, a_off_id)).type_horaire_id == st_jt_id
+    assert (await db_session.get(Assignment, a_manual_id)).type_horaire_id == st_jt_id
+    assert (await db_session.get(Assignment, a_vacant_id)).type_horaire_id == st_jt_id
+
+    # 2. Déplacer le jour férié du 10/08 au 11/08 -> restaure a_on_1 et passe a_on_2 en FERIE
+    r_upd = await api_client.put(
+        f"/api/v1/admin/jours-feries/{jf_id}",
+        headers=admin_auth_headers,
+        json={
+            "nom": "JF Sync Test Déplacé",
+            "type": "chome_specifique",
+            "date": d_jf2.isoformat(),
+            "service_id": s1_id,
+        },
+    )
+    assert r_upd.status_code == 200
+    assert r_upd.json()["synced_assignments"] == 2
+    db_session.expire_all()
+    assert (await db_session.get(Assignment, a_on_1_id)).type_horaire_id == st_jt_id
+    assert (await db_session.get(Assignment, a_on_2_id)).type_horaire_id == ferie_st_id
+
+    # 3. Décocher appliquer_jours_feries sur ep_on -> restaure immédiatement a_on_2
+    r_uncheck = await api_client.put(
+        f"/api/v1/admin/equipes/{t1_id}/equipe-postes/{ep_on_id}",
+        headers=admin_auth_headers,
+        json={"appliquer_jours_feries": False},
+    )
+    assert r_uncheck.status_code == 200
+    assert r_uncheck.json()["synced_assignments"] == 1
+    db_session.expire_all()
+    assert (await db_session.get(Assignment, a_on_2_id)).type_horaire_id == st_jt_id
+
+    # 4. Recocher -> repasse a_on_2 en FERIE, puis supprimer le JF -> restaure a_on_2
+    r_recheck = await api_client.put(
+        f"/api/v1/admin/equipes/{t1_id}/equipe-postes/{ep_on_id}",
+        headers=admin_auth_headers,
+        json={"appliquer_jours_feries": True},
+    )
+    assert r_recheck.status_code == 200
+    assert r_recheck.json()["synced_assignments"] == 1
+    db_session.expire_all()
+    assert (await db_session.get(Assignment, a_on_2_id)).type_horaire_id == ferie_st_id
+
+    r_del = await api_client.delete(
+        f"/api/v1/admin/jours-feries/{jf_id}",
+        headers=admin_auth_headers,
+    )
+    assert r_del.status_code == 204
+    db_session.expire_all()
+    assert (await db_session.get(Assignment, a_on_2_id)).type_horaire_id == st_jt_id

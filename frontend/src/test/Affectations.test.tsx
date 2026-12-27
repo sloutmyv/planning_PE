@@ -226,6 +226,7 @@ const TEAM_100_COMPOSITION: TeamComposition = {
       poste_id: 50,
       nom: "Chef de quart",
       ordre: 1,
+      appliquer_jours_feries: false,
       agents: [
         {
           affectation_id: 501,
@@ -249,6 +250,7 @@ const TEAM_100_COMPOSITION: TeamComposition = {
       poste_id: 51,
       nom: "Opérateur",
       ordre: 2,
+      appliquer_jours_feries: false,
       agents: [],
       agents_historique: [],
       plans_roulement: [],
@@ -271,6 +273,7 @@ const AGENT_AFF: AffectationAgentPoste = {
   departement_nom: "Conduite",
   equipe_id: 100,
   equipe_nom: "Équipe A",
+  equipe_poste_id: 1,
   poste_id: 50,
   poste_nom: "Chef de quart",
   date_debut: "2026-01-01",
@@ -292,6 +295,7 @@ const PLAN_AFF: AffectationPlanPoste = {
   departement_nom: "Conduite",
   equipe_id: 100,
   equipe_nom: "Équipe A",
+  equipe_poste_id: 1,
   poste_id: 50,
   poste_nom: "Chef de quart",
   date_debut: "2026-01-01",
@@ -654,7 +658,7 @@ describe("Planning — Affectations périodiques (Bloc 3.1)", () => {
         within(posteSelect).getByRole("option", { name: "Opérateur (Vacant)" }),
       ).toBeInTheDocument();
     });
-    await user.selectOptions(posteSelect, "51");
+    await user.selectOptions(posteSelect, "2");
 
     await user.selectOptions(within(dialog).getByLabelText("Agent"), "12");
 
@@ -678,6 +682,7 @@ describe("Planning — Affectations périodiques (Bloc 3.1)", () => {
       expect(JSON.parse(String(postCall?.[1]?.body))).toEqual({
         user_id: 12,
         equipe_id: 100,
+        equipe_poste_id: 2,
         poste_id: 51,
         date_debut: "2026-02-01",
         date_fin: "2026-06-30",
@@ -768,7 +773,7 @@ describe("Planning — Affectations périodiques (Bloc 3.1)", () => {
         within(posteSelect).getByRole("option", { name: "Opérateur (Vacant)" }),
       ).toBeInTheDocument();
     });
-    await user.selectOptions(posteSelect, "51");
+    await user.selectOptions(posteSelect, "2");
 
     const planSelect = within(dialog).getByLabelText("Plan de roulement");
     expect(
@@ -798,6 +803,7 @@ describe("Planning — Affectations périodiques (Bloc 3.1)", () => {
       expect(JSON.parse(String(postCall?.[1]?.body))).toEqual({
         plan_roulement_id: 301,
         equipe_id: 100,
+        equipe_poste_id: 2,
         poste_id: 51,
         date_debut: "2026-03-01",
         date_fin: null,

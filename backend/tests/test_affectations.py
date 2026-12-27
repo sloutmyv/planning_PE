@@ -53,9 +53,16 @@ async def test_db_exclusion_constraints_agent_and_plan(
     db_session.add_all([team, p1, p2, u1, u2, pr1, pr2])
     await db_session.flush()
 
+    ep1 = EquipePoste(equipe_id=team.id, poste_id=p1.id, ordre=10)
+    ep2 = EquipePoste(equipe_id=team.id, poste_id=p2.id, ordre=20)
+    db_session.add_all([ep1, ep2])
+    await db_session.flush()
+
     t_id = team.id
     p1_id = p1.id
     p2_id = p2.id
+    ep1_id = ep1.id
+    ep2_id = ep2.id
     u1_id = u1.id
     u2_id = u2.id
     pr1_id = pr1.id
@@ -66,6 +73,7 @@ async def test_db_exclusion_constraints_agent_and_plan(
     db_session.add(
         AffectationAgentPoste(
             user_id=u1_id,
+            equipe_poste_id=ep1_id,
             equipe_id=t_id,
             poste_id=p1_id,
             date_debut=date(2026, 1, 1),
@@ -77,6 +85,7 @@ async def test_db_exclusion_constraints_agent_and_plan(
     db_session.add(
         AffectationAgentPoste(
             user_id=u1_id,
+            equipe_poste_id=ep2_id,
             equipe_id=t_id,
             poste_id=p2_id,
             date_debut=date(2026, 1, 31),
@@ -91,6 +100,7 @@ async def test_db_exclusion_constraints_agent_and_plan(
     db_session.add(
         AffectationAgentPoste(
             user_id=u1_id,
+            equipe_poste_id=ep2_id,
             equipe_id=t_id,
             poste_id=p2_id,
             date_debut=date(2026, 2, 1),
@@ -99,10 +109,11 @@ async def test_db_exclusion_constraints_agent_and_plan(
     )
     await db_session.commit()
 
-    # 2. Agent-poste : 2e agent sur le même créneau (equipe_id, poste_id) chevauchant -> IntegrityError
+    # 2. Agent-poste : 2e agent sur la même instance equipe_poste chevauchant -> IntegrityError
     db_session.add(
         AffectationAgentPoste(
             user_id=u2_id,
+            equipe_poste_id=ep2_id,
             equipe_id=t_id,
             poste_id=p2_id,
             date_debut=date(2026, 3, 1),
@@ -117,6 +128,7 @@ async def test_db_exclusion_constraints_agent_and_plan(
     db_session.add(
         AffectationAgentPoste(
             user_id=u2_id,
+            equipe_poste_id=ep1_id,
             equipe_id=t_id,
             poste_id=p1_id,
             date_debut=date(2026, 2, 1),
@@ -125,10 +137,11 @@ async def test_db_exclusion_constraints_agent_and_plan(
     )
     await db_session.commit()
 
-    # 3. Plan-poste : 2e plan sur le même (equipe_id, poste_id) chevauchant -> IntegrityError
+    # 3. Plan-poste : 2e plan sur la même instance equipe_poste chevauchant -> IntegrityError
     db_session.add(
         AffectationPlanPoste(
             plan_roulement_id=pr1_id,
+            equipe_poste_id=ep1_id,
             equipe_id=t_id,
             poste_id=p1_id,
             date_debut=date(2026, 1, 1),
@@ -140,6 +153,7 @@ async def test_db_exclusion_constraints_agent_and_plan(
     db_session.add(
         AffectationPlanPoste(
             plan_roulement_id=pr2_id,
+            equipe_poste_id=ep1_id,
             equipe_id=t_id,
             poste_id=p1_id,
             date_debut=date(2026, 6, 30),
@@ -154,6 +168,7 @@ async def test_db_exclusion_constraints_agent_and_plan(
     db_session.add(
         AffectationPlanPoste(
             plan_roulement_id=pr2_id,
+            equipe_poste_id=ep1_id,
             equipe_id=t_id,
             poste_id=p1_id,
             date_debut=date(2026, 7, 1),

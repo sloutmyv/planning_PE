@@ -139,22 +139,24 @@ Table de composition **`equipe_postes` (`EquipePoste`)** :
 | equipe_id | FK (`teams.id`) | Oui |
 | poste_id | FK (`postes.id`) | Oui |
 | ordre | int >= 0 | Saisie libre `step=1`, défaut `10`, tri `(ordre ASC, nom ASC, id ASC)` |
+| appliquer_jours_feries | bool | Défaut `false` — intègre automatiquement tous les jours fériés globaux et du service |
 
-Contrainte d'unicité : `UNIQUE(equipe_id, poste_id)`. À chaque poste d'une équipe, on peut associer :
-- des **agents** sur période (`affectations_agent_poste`) avec séparation **actifs/à venir** et **historique** (`date_fin < today`) affiché en dessous (possibilité de clôturer/modifier une période sans supprimer l'historique) ;
-- des **plans de roulement** sur période (`affectations_plan_poste`, anti-chevauchement par `(equipe_id, poste_id)`, même `service_id`, actifs + historique) ;
-- des **jours fériés** optionnels (`equipe_poste_jours_feries` → référentiel `jours_feries`).
+Depuis la migration `0018_ep_multi_and_jf_flag`, la contrainte d'unicité `UNIQUE(equipe_id, poste_id)` est supprimée : **un même poste peut être associé plusieurs fois à une même équipe** (ex. deux instances de « Chimiste » avec des ordres distincts). Chaque instance `equipe_postes.id` (`equipe_poste_id`) porte indépendamment :
+- des **agents** sur période (`affectations_agent_poste`, clé d'instance `equipe_poste_id`) avec séparation **actifs/à venir** et **historique** (`date_fin < today`) affiché en dessous ;
+- des **plans de roulement** sur période (`affectations_plan_poste`, anti-chevauchement par `equipe_poste_id`, même `service_id`, actifs + historique) ;
+- la case **`appliquer_jours_feries`** remplaçant l'association unitaire des jours fériés.
 
 ### 3.6 Affectation agent → poste + équipe (`AffectationAgentPoste`)
 
-Table `affectations_agent_poste`. Un agent = un poste max sur période, une équipe max sur période (sans chevauchement pour un même agent) **et un seul agent à la fois par `(equipe_id, poste_id)` sur une période donnée** (violation → `409 CONFLICT_OVERLAP`). Cette règle est garantie en base PostgreSQL par l'extension `btree_gist` et deux contraintes `EXCLUDE USING gist` (migration `0008_affectations_exclusions`) : `ex_aff_agent_poste_user_period` (contrainte **partielle** excluant `allow_multi_poste = true` pour l'agent spécial **Poste Vacant**) et `ex_aff_agent_poste_slot_period`. Les affectations actives/à venir (`date_fin` null ou `>= today`) sont séparées de l'**historique** (`date_fin < today`) ; il est possible de modifier/clôturer une période sans supprimer l'historique, ou de **Supprimer** une affectation agent-poste.
+Table `affectations_agent_poste`. Un agent = un poste max sur période, une équipe max sur période (sans chevauchement pour un même agent) **et un seul agent à la fois par instance `equipe_poste_id` sur une période donnée** (violation → `409 CONFLICT_OVERLAP`). Cette règle est garantie en base PostgreSQL par l'extension `btree_gist` et deux contraintes `EXCLUDE USING gist` (migrations `0008_affectations_exclusions` & `0018_ep_multi_and_jf_flag`) : `ex_aff_agent_poste_user_period` (contrainte **partielle** excluant `allow_multi_poste = true` pour l'agent spécial **Poste Vacant**) et `ex_aff_agent_poste_slot_period` (portée par `equipe_poste_id`). Les affectations actives/à venir (`date_fin` null ou `>= today`) sont séparées de l'**historique** (`date_fin < today`) ; il est possible de modifier/clôturer une période sans supprimer l'historique, ou de **Supprimer** une affectation agent-poste.
 
 | Champ | Type | Description |
 |-------|------|-------------|
 | id | int | Identifiant |
 | user_id | FK | Agent |
-| poste_id | FK | Poste |
-| equipe_id | FK | Équipe |
+| equipe_poste_id | FK (`equipe_postes.id`) | Instance exacte du poste dans l'équipe |
+| poste_id | FK | Poste (dénormalisé) |
+| equipe_id | FK | Équipe (dénormalisé) |
 | date_debut | date | Début |
 | date_fin | date | Fin (null = indéfini) |
 | allow_multi_poste | bool | `true` uniquement pour l'agent spécial **Poste Vacant** (`POSTE_VACANT`) |
@@ -310,7 +312,8 @@ Endpoint `POST /api/v1/planning/regenerate` (contrôle d'écriture équipe/servi
   2. **`chome_specifique`** (jour férié spécifique daté) : `date` (`YYYY-MM-DD`), `jour: null`, `mois: null`. Affiché au format `06/04/2026`.
 - CRUD `/admin/jours-feries` + page `/admin/jours-feries` organisée en **2 sections visuelles distinctes**.
 - Tri par défaut : `date_annuel` d'abord par `(mois ASC, jour ASC, nom ASC, id ASC)`, puis `chome_specifique` par `(date ASC, nom ASC, id ASC)`.
-- Association optionnelle par couple équipe/poste via la table `equipe_poste_jours_feries`.
+- **Activation par case à cocher (`appliquer_jours_feries`)** : sur chaque instance de poste d'équipe (`equipe_postes`), une case « Intégrer automatiquement les jours fériés au planning » remplace l'association unitaire des jours fériés (la table `equipe_poste_jours_feries` est conservée uniquement pour compatibilité des anciens exports JSON).
+- **Synchronisation immédiate & génération** : tout jour férié créé, modifié ou supprimé dans `/admin/jours-feries` — ainsi que toute bascule de la case `appliquer_jours_feries` — met immédiatement à jour les créneaux **auto-générés** (`is_manual = false`, hors `Poste Vacant`, `REPOS` et `est_heure_repos = true`) en appliquant le type d'horaire **`FERIE`** (auto-créé si absent avec `est_heure_repos = true`, `utilisable_dans_roulement = false`) ou en restaurant le `plan_journalier.type_horaire_id` initial lorsqu'une date n'est plus fériée ou que la case est décochée. Les créneaux manuels ne sont jamais écrasés.
 - Le cycle n'est pas décalé : le jour férié remplace le type d'horaire généré.
 - Exemple : cycle = 4 JT/semaine, mercredi = férié → 3 JT + 1 FERIE.
 

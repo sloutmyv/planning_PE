@@ -12,6 +12,7 @@ from app.models import (
     AssignmentStatut,
     DemiJournee,
     Departement,
+    EquipePoste,
     Poste,
     Service,
     ShiftType,
@@ -114,8 +115,14 @@ async def _seed_dev_env(db_session: AsyncSession) -> dict:
     )
     await db_session.flush()
 
+    ep1 = EquipePoste(equipe_id=t1.id, poste_id=p1.id, ordre=10)
+    ep2 = EquipePoste(equipe_id=t2.id, poste_id=p1.id, ordre=10)
+    db_session.add_all([ep1, ep2])
+    await db_session.flush()
+
     aff1 = AffectationAgentPoste(
         user_id=agent_s1.id,
+        equipe_poste_id=ep1.id,
         poste_id=p1.id,
         equipe_id=t1.id,
         date_debut=date(2026, 1, 1),
@@ -123,6 +130,7 @@ async def _seed_dev_env(db_session: AsyncSession) -> dict:
     )
     aff2 = AffectationAgentPoste(
         user_id=agent_s2.id,
+        equipe_poste_id=ep2.id,
         poste_id=p1.id,
         equipe_id=t2.id,
         date_debut=date(2026, 1, 1),

@@ -666,6 +666,7 @@ async def list_agent_affectations(
             service_id=service_id,
             service_nom=service_nom,
             poste_id=aff.poste_id,
+            equipe_poste_id=aff.equipe_poste_id,
             poste_nom=poste_nom,
             date_debut=aff.date_debut,
             date_fin=aff.date_fin,
@@ -756,22 +757,54 @@ async def transfer_agent(
         target_departement_id = None
         target_equipe_id = None
 
-    if payload.poste_id is not None:
-        ep_exists = (
+    target_ep: EquipePoste | None = None
+    if payload.equipe_poste_id is not None:
+        target_ep = (
             await db.execute(
-                select(EquipePoste.id).where(
+                select(EquipePoste).where(
+                    EquipePoste.id == payload.equipe_poste_id,
+                    EquipePoste.equipe_id == target_equipe_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if target_ep is None:
+            raise AppError(
+                404,
+                "Cette instance de poste n'est pas rattachée à l'équipe cible",
+                "NOT_FOUND",
+                field="equipe_poste_id",
+            )
+        if payload.poste_id is not None and target_ep.poste_id != payload.poste_id:
+            raise AppError(
+                422,
+                "Le poste indiqué ne correspond pas à cette instance d'équipe-poste",
+                "VALIDATION_ERROR",
+                field="poste_id",
+            )
+    elif payload.poste_id is not None:
+        ep_rows = (
+            await db.execute(
+                select(EquipePoste).where(
                     EquipePoste.equipe_id == target_equipe_id,
                     EquipePoste.poste_id == payload.poste_id,
                 )
             )
-        ).scalar_one_or_none()
-        if ep_exists is None:
+        ).scalars().all()
+        if not ep_rows:
             raise AppError(
                 404,
                 "Ce poste n'est pas rattaché à l'équipe cible",
                 "NOT_FOUND",
                 field="poste_id",
             )
+        if len(ep_rows) > 1:
+            raise AppError(
+                409,
+                "Ce poste est rattaché plusieurs fois à l'équipe cible ; veuillez préciser equipe_poste_id",
+                "AMBIGUOUS_POSTE",
+                field="poste_id",
+            )
+        target_ep = ep_rows[0]
 
     overlapping_affs = (
         (
@@ -816,7 +849,7 @@ async def transfer_agent(
     await db.flush()
 
     created_affectation_id: int | None = None
-    if payload.poste_id is not None:
+    if target_ep is not None:
         assert target_equipe_id is not None
         occ_user = (
             await db.execute(
@@ -826,8 +859,7 @@ async def transfer_agent(
                     AffectationAgentPoste.user_id == User.id,
                 )
                 .where(
-                    AffectationAgentPoste.equipe_id == target_equipe_id,
-                    AffectationAgentPoste.poste_id == payload.poste_id,
+                    AffectationAgentPoste.equipe_poste_id == target_ep.id,
                     AffectationAgentPoste.date_debut <= date.max,
                     or_(
                         AffectationAgentPoste.date_fin.is_(None),
@@ -851,7 +883,8 @@ async def transfer_agent(
         new_aff = AffectationAgentPoste(
             user_id=agent_pk,
             equipe_id=target_equipe_id,
-            poste_id=payload.poste_id,
+            equipe_poste_id=target_ep.id,
+            poste_id=target_ep.poste_id,
             date_debut=payload.date_effet,
             date_fin=None,
         )
@@ -860,7 +893,7 @@ async def transfer_agent(
         created_affectation_id = new_aff.id
 
     today = date.today()
-    effective_immediately = (payload.poste_id is None) or (payload.date_effet <= today)
+    effective_immediately = (target_ep is None) or (payload.date_effet <= today)
     if effective_immediately:
         agent.service_id = payload.service_id
         agent.departement_id = target_departement_id

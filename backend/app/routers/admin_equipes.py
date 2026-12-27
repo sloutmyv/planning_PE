@@ -2,7 +2,7 @@
 from datetime import date
 
 from fastapi import APIRouter, Depends, Query, Response, status
-from sqlalchemy import case, delete, func, or_, select, union, update
+from sqlalchemy import delete, func, or_, select, union, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,7 +14,6 @@ from app.models.affectation_plan_poste import AffectationPlanPoste
 from app.models.departement import Departement
 from app.models.equipe_poste import EquipePoste
 from app.models.equipe_poste_jour_ferie import EquipePosteJourFerie
-from app.models.jour_ferie import JourFerie, TypeJourFerie
 from app.models.plan_roulement import PlanRoulement
 from app.models.poste import Poste
 from app.models.service import Service
@@ -25,11 +24,9 @@ from app.schemas.team import (
     AgentPosteAssignRequest,
     AgentPosteUpdateRequest,
     CompositionAgentOut,
-    CompositionJourFerieOut,
     CompositionPlanOut,
     CompositionPosteOut,
     CompositionUnassignedAgentOut,
-    EquipePosteJourFerieAttachRequest,
     ManagerOptionOut,
     PlanPosteAssignRequest,
     PlanPosteUpdateRequest,
@@ -44,6 +41,7 @@ from app.schemas.team import (
     TeamUpdate,
 )
 from app.services.deletion_guard import build_link_group, raise_conflict_in_use
+from app.services.holiday_sync import sync_holidays_for_assignments
 
 router = APIRouter(
     prefix="/equipes",
@@ -155,25 +153,53 @@ async def _get_team_or_404(
     return team
 
 
-async def _get_equipe_poste_or_404(
-    db: AsyncSession, team_id: int, poste_id: int
+async def _get_equipe_poste_by_id_or_404(
+    db: AsyncSession, team_id: int, equipe_poste_id: int
 ) -> EquipePoste:
     ep = (
         await db.execute(
             select(EquipePoste).where(
+                EquipePoste.id == equipe_poste_id,
                 EquipePoste.equipe_id == team_id,
-                EquipePoste.poste_id == poste_id,
             )
         )
     ).scalar_one_or_none()
     if ep is None:
         raise AppError(
             404,
+            "Instance de poste introuvable dans cette équipe",
+            "NOT_FOUND",
+            field="equipe_poste_id",
+        )
+    return ep
+
+
+async def _get_equipe_poste_or_404(
+    db: AsyncSession, team_id: int, poste_id: int
+) -> EquipePoste:
+    eps = (
+        await db.execute(
+            select(EquipePoste).where(
+                EquipePoste.equipe_id == team_id,
+                EquipePoste.poste_id == poste_id,
+            )
+        )
+    ).scalars().all()
+    if not eps:
+        raise AppError(
+            404,
             "Ce poste n'est pas rattaché à cette équipe",
             "NOT_FOUND",
             field="poste_id",
         )
-    return ep
+    if len(eps) > 1:
+        raise AppError(
+            409,
+            "Ce poste est rattaché plusieurs fois à cette équipe ; utilisez l'identifiant d'instance (equipe_poste_id)",
+            "AMBIGUOUS_POSTE",
+            field="poste_id",
+        )
+    return eps[0]
 
 
 @router.get("/managers", response_model=list[ManagerOptionOut])
@@ -452,43 +478,6 @@ async def delete_equipe(
         ).all()
     ]
 
-    epjf_count = int(
-        (
-            await db.execute(
-                select(func.count(EquipePosteJourFerie.id))
-                .join(
-                    EquipePoste,
-                    EquipePosteJourFerie.equipe_poste_id == EquipePoste.id,
-                )
-                .where(EquipePoste.equipe_id == team_id)
-            )
-        ).scalar_one()
-    )
-    epjf_rows = [
-        (row.id, f"{row.poste_nom} — {row.jf_nom}")
-        for row in (
-            await db.execute(
-                select(
-                    EquipePosteJourFerie.id,
-                    Poste.nom.label("poste_nom"),
-                    JourFerie.nom.label("jf_nom"),
-                )
-                .join(
-                    EquipePoste,
-                    EquipePosteJourFerie.equipe_poste_id == EquipePoste.id,
-                )
-                .join(Poste, EquipePoste.poste_id == Poste.id)
-                .join(
-                    JourFerie,
-                    EquipePosteJourFerie.jour_ferie_id == JourFerie.id,
-                )
-                .where(EquipePoste.equipe_id == team_id)
-                .order_by(Poste.nom, JourFerie.date, EquipePosteJourFerie.id)
-                .limit(10)
-            )
-        ).all()
-    ]
-
     user_count = int(
         (
             await db.execute(
@@ -527,12 +516,6 @@ async def delete_equipe(
                 aff_plan_rows,
                 aff_plan_count,
             ),
-            build_link_group(
-                "equipe_poste_jours_feries",
-                "Jours fériés associés",
-                epjf_rows,
-                epjf_count,
-            ),
             build_link_group("users", "Agents rattachés", user_rows, user_count),
         ],
         detail="Impossible de supprimer cette équipe car elle est référencée par d'autres enregistrements",
@@ -558,7 +541,7 @@ async def detach_equipe_links(
     payload: TeamDetachLinksRequest,
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, dict[str, int]]:
-    """Détache ou migre vers une équipe cible les postes, affectations, plans, jours fériés et agents liés."""
+    """Détache ou migre vers une équipe cible les postes, affectations, plans et agents liés."""
     await _get_team_or_404(db, team_id)
 
     if payload.target_equipe_id is not None:
@@ -574,17 +557,6 @@ async def detach_equipe_links(
         )
         target_dept = await _get_departement_or_404(db, target_team.departement_id)
 
-        target_eps_list = (
-            (
-                await db.execute(
-                    select(EquipePoste).where(EquipePoste.equipe_id == target_team.id)
-                )
-            )
-            .scalars()
-            .all()
-        )
-        target_eps_by_poste = {ep.poste_id: ep for ep in target_eps_list}
-
         source_eps = (
             (
                 await db.execute(
@@ -595,60 +567,9 @@ async def detach_equipe_links(
             .all()
         )
         moved_ep = 0
-        moved_epjf = 0
         for ep in source_eps:
-            source_epjfs = (
-                await db.execute(
-                    select(EquipePosteJourFerie, JourFerie)
-                    .join(
-                        JourFerie,
-                        EquipePosteJourFerie.jour_ferie_id == JourFerie.id,
-                    )
-                    .where(EquipePosteJourFerie.equipe_poste_id == ep.id)
-                )
-            ).all()
-
-            if ep.poste_id in target_eps_by_poste:
-                target_ep = target_eps_by_poste[ep.poste_id]
-                existing_target_jf_ids = set(
-                    (
-                        await db.execute(
-                            select(EquipePosteJourFerie.jour_ferie_id).where(
-                                EquipePosteJourFerie.equipe_poste_id == target_ep.id
-                            )
-                        )
-                    )
-                    .scalars()
-                    .all()
-                )
-                for epjf, jf in source_epjfs:
-                    compatible = (
-                        jf.service_id is None
-                        or jf.service_id == target_dept.service_id
-                    )
-                    if (
-                        not compatible
-                        or epjf.jour_ferie_id in existing_target_jf_ids
-                    ):
-                        await db.delete(epjf)
-                    else:
-                        epjf.equipe_poste_id = target_ep.id
-                        existing_target_jf_ids.add(epjf.jour_ferie_id)
-                        moved_epjf += 1
-                await db.flush()
-                await db.delete(ep)
-            else:
-                ep.equipe_id = target_team.id
-                target_eps_by_poste[ep.poste_id] = ep
-                moved_ep += 1
-                for epjf, jf in source_epjfs:
-                    if (
-                        jf.service_id is not None
-                        and jf.service_id != target_dept.service_id
-                    ):
-                        await db.delete(epjf)
-                    else:
-                        moved_epjf += 1
+            ep.equipe_id = target_team.id
+            moved_ep += 1
 
         source_plan_affs = (
             await db.execute(
@@ -668,28 +589,6 @@ async def detach_equipe_links(
                     422,
                     "Un plan de roulement affecté n'appartient pas au service de l'équipe cible",
                     "PLAN_ROULEMENT_SERVICE_MISMATCH",
-                    field="target_equipe_id",
-                )
-            aff_end = aff_plan.date_fin or date.max
-            overlap = (
-                await db.execute(
-                    select(AffectationPlanPoste.id).where(
-                        AffectationPlanPoste.equipe_id == target_team.id,
-                        AffectationPlanPoste.poste_id == aff_plan.poste_id,
-                        AffectationPlanPoste.date_debut <= aff_end,
-                        or_(
-                            AffectationPlanPoste.date_fin.is_(None),
-                            AffectationPlanPoste.date_fin >= aff_plan.date_debut,
-                        ),
-                    )
-                )
-            ).scalar_one_or_none()
-            if overlap is not None:
-                await db.rollback()
-                raise AppError(
-                    409,
-                    "Chevauchement de plan de roulement détecté dans l'équipe cible",
-                    "CONFLICT_OVERLAP",
                     field="target_equipe_id",
                 )
             aff_plan.equipe_id = target_team.id
@@ -729,29 +628,6 @@ async def detach_equipe_links(
                         "CONFLICT_OVERLAP",
                         field="target_equipe_id",
                     )
-            poste_overlap = (
-                await db.execute(
-                    select(AffectationAgentPoste.id)
-                    .where(
-                        AffectationAgentPoste.equipe_id == target_team.id,
-                        AffectationAgentPoste.poste_id == aff.poste_id,
-                        AffectationAgentPoste.date_debut <= aff_end,
-                        or_(
-                            AffectationAgentPoste.date_fin.is_(None),
-                            AffectationAgentPoste.date_fin >= aff.date_debut,
-                        ),
-                    )
-                    .limit(1)
-                )
-            ).scalar_one_or_none()
-            if poste_overlap is not None:
-                await db.rollback()
-                raise AppError(
-                    409,
-                    "Chevauchement d'affectation sur un poste détecté dans l'équipe cible",
-                    "CONFLICT_OVERLAP",
-                    field="target_equipe_id",
-                )
             aff.equipe_id = target_team.id
             await db.flush()
             moved_aff += 1
@@ -765,13 +641,15 @@ async def detach_equipe_links(
                 service_id=target_dept.service_id,
             )
         )
+        await db.flush()
+        await sync_holidays_for_assignments(db, service_id=target_dept.service_id)
         await db.commit()
         return {
             "moved": {
                 "equipe_postes": moved_ep,
                 "affectations_agent_poste": moved_aff,
                 "affectations_plan_poste": moved_aff_plan,
-                "equipe_poste_jours_feries": moved_epjf,
+                "equipe_poste_jours_feries": 0,
                 "users": int(user_res.rowcount or 0),
             }
         }
@@ -857,15 +735,15 @@ async def get_equipe_composition(
     ).all()
 
     today = date.today()
-    agents_by_poste: dict[int, list[CompositionAgentOut]] = {}
-    agents_hist_by_poste: dict[int, list[CompositionAgentOut]] = {}
+    agents_by_ep: dict[int, list[CompositionAgentOut]] = {}
+    agents_hist_by_ep: dict[int, list[CompositionAgentOut]] = {}
     assigned_user_ids: set[int] = set()
     for aff, user in aff_rows:
         is_current_or_future = aff.date_fin is None or aff.date_fin >= today
         if is_current_or_future:
             assigned_user_ids.add(user.id)
             is_active_today = aff.date_debut <= today
-            agents_by_poste.setdefault(aff.poste_id, []).append(
+            agents_by_ep.setdefault(aff.equipe_poste_id, []).append(
                 CompositionAgentOut(
                     affectation_id=aff.id,
                     user_id=user.id,
@@ -880,7 +758,7 @@ async def get_equipe_composition(
                 )
             )
         else:
-            agents_hist_by_poste.setdefault(aff.poste_id, []).append(
+            agents_hist_by_ep.setdefault(aff.equipe_poste_id, []).append(
                 CompositionAgentOut(
                     affectation_id=aff.id,
                     user_id=user.id,
@@ -895,7 +773,7 @@ async def get_equipe_composition(
                 )
             )
 
-    for hist_list in agents_hist_by_poste.values():
+    for hist_list in agents_hist_by_ep.values():
         hist_list.sort(
             key=lambda item: (
                 -(item.date_fin.toordinal() if item.date_fin else 0),
@@ -922,8 +800,8 @@ async def get_equipe_composition(
         )
     ).all()
 
-    plans_by_poste: dict[int, list[CompositionPlanOut]] = {}
-    plans_hist_by_poste: dict[int, list[CompositionPlanOut]] = {}
+    plans_by_ep: dict[int, list[CompositionPlanOut]] = {}
+    plans_hist_by_ep: dict[int, list[CompositionPlanOut]] = {}
     for aff_p, plan in plan_rows:
         is_current_or_future = aff_p.date_fin is None or aff_p.date_fin >= today
         out = CompositionPlanOut(
@@ -936,11 +814,11 @@ async def get_equipe_composition(
             active=is_current_or_future and aff_p.date_debut <= today,
         )
         if is_current_or_future:
-            plans_by_poste.setdefault(aff_p.poste_id, []).append(out)
+            plans_by_ep.setdefault(aff_p.equipe_poste_id, []).append(out)
         else:
-            plans_hist_by_poste.setdefault(aff_p.poste_id, []).append(out)
+            plans_hist_by_ep.setdefault(aff_p.equipe_poste_id, []).append(out)
 
-    for hist_list in plans_hist_by_poste.values():
+    for hist_list in plans_hist_by_ep.values():
         hist_list.sort(
             key=lambda item: (
                 -(item.date_fin.toordinal() if item.date_fin else 0),
@@ -950,51 +828,18 @@ async def get_equipe_composition(
             )
         )
 
-    ep_ids = [ep.id for ep, _ in ep_rows]
-    jfs_by_ep_id: dict[int, list[CompositionJourFerieOut]] = {}
-    if ep_ids:
-        jf_rows = (
-            await db.execute(
-                select(EquipePosteJourFerie.equipe_poste_id, JourFerie)
-                .join(
-                    JourFerie,
-                    EquipePosteJourFerie.jour_ferie_id == JourFerie.id,
-                )
-                .where(EquipePosteJourFerie.equipe_poste_id.in_(ep_ids))
-                .order_by(
-                    case((JourFerie.type == TypeJourFerie.date_annuel, 0), else_=1),
-                    JourFerie.mois.asc().nullslast(),
-                    JourFerie.jour.asc().nullslast(),
-                    JourFerie.date.asc().nullslast(),
-                    JourFerie.nom.asc(),
-                    JourFerie.id.asc(),
-                )
-            )
-        ).all()
-        for ep_id, jf in jf_rows:
-            jfs_by_ep_id.setdefault(int(ep_id), []).append(
-                CompositionJourFerieOut(
-                    id=jf.id,
-                    nom=jf.nom,
-                    jour=jf.jour,
-                    mois=jf.mois,
-                    date=jf.date,
-                    type=jf.type.value,
-                    service_id=jf.service_id,
-                )
-            )
-
     postes_out = [
         CompositionPosteOut(
             id=ep.id,
             poste_id=poste.id,
             nom=poste.nom,
             ordre=ep.ordre,
-            agents=agents_by_poste.get(poste.id, []),
-            agents_historique=agents_hist_by_poste.get(poste.id, []),
-            plans_roulement=plans_by_poste.get(poste.id, []),
-            plans_roulement_historique=plans_hist_by_poste.get(poste.id, []),
-            jours_feries=jfs_by_ep_id.get(ep.id, []),
+            appliquer_jours_feries=ep.appliquer_jours_feries,
+            agents=agents_by_ep.get(ep.id, []),
+            agents_historique=agents_hist_by_ep.get(ep.id, []),
+            plans_roulement=plans_by_ep.get(ep.id, []),
+            plans_roulement_historique=plans_hist_by_ep.get(ep.id, []),
+            jours_feries=[],
         )
         for ep, poste in ep_rows
     ]
@@ -1032,7 +877,7 @@ async def attach_poste_to_equipe(
     payload: TeamPosteAttachRequest,
     db: AsyncSession = Depends(get_db),
 ) -> TeamPosteLinkOut:
-    """Associe un poste existant à une équipe."""
+    """Associe une nouvelle instance d'un poste existant à une équipe (doublons autorisés)."""
     await _get_team_or_404(db, team_id)
     poste = (
         await db.execute(select(Poste).where(Poste.id == payload.poste_id))
@@ -1041,19 +886,13 @@ async def attach_poste_to_equipe(
         raise AppError(404, "Poste introuvable", "NOT_FOUND", field="poste_id")
 
     ep = EquipePoste(
-        equipe_id=team_id, poste_id=payload.poste_id, ordre=payload.ordre
+        equipe_id=team_id,
+        poste_id=payload.poste_id,
+        ordre=payload.ordre,
+        appliquer_jours_feries=payload.appliquer_jours_feries,
     )
     db.add(ep)
-    try:
-        await db.commit()
-    except IntegrityError as exc:
-        await db.rollback()
-        raise AppError(
-            409,
-            "Ce poste est déjà rattaché à cette équipe",
-            "CONFLICT_DUPLICATE",
-            field="poste_id",
-        ) from exc
+    await db.commit()
     await db.refresh(ep)
     return TeamPosteLinkOut(
         id=ep.id,
@@ -1061,7 +900,60 @@ async def attach_poste_to_equipe(
         poste_id=poste.id,
         nom=poste.nom,
         ordre=ep.ordre,
+        appliquer_jours_feries=ep.appliquer_jours_feries,
     )
+
+
+async def _update_equipe_poste_impl(
+    db: AsyncSession,
+    ep: EquipePoste,
+    payload: TeamPosteOrdreUpdateRequest,
+) -> TeamPosteOrdreOut:
+    updates = payload.model_dump(exclude_unset=True)
+    if "ordre" in updates and updates["ordre"] is not None:
+        ep.ordre = updates["ordre"]
+
+    synced_count = 0
+    jf_changed = False
+    if (
+        "appliquer_jours_feries" in updates
+        and updates["appliquer_jours_feries"] is not None
+        and updates["appliquer_jours_feries"] != ep.appliquer_jours_feries
+    ):
+        ep.appliquer_jours_feries = updates["appliquer_jours_feries"]
+        jf_changed = True
+
+    if jf_changed:
+        await db.flush()
+        sync_res = await sync_holidays_for_assignments(db, equipe_poste_id=ep.id)
+        synced_count = sync_res["total_updated"]
+
+    await db.commit()
+    await db.refresh(ep)
+    return TeamPosteOrdreOut(
+        id=ep.id,
+        equipe_id=ep.equipe_id,
+        poste_id=ep.poste_id,
+        ordre=ep.ordre,
+        appliquer_jours_feries=ep.appliquer_jours_feries,
+        synced_assignments=synced_count,
+    )
+
+
+@router.put(
+    "/{team_id}/equipe-postes/{equipe_poste_id}",
+    response_model=TeamPosteOrdreOut,
+)
+async def update_equipe_poste_by_id(
+    team_id: int,
+    equipe_poste_id: int,
+    payload: TeamPosteOrdreUpdateRequest,
+    db: AsyncSession = Depends(get_db),
+) -> TeamPosteOrdreOut:
+    """Met à jour l'ordre et/ou l'option jours fériés d'une instance de poste d'équipe."""
+    await _get_team_or_404(db, team_id)
+    ep = await _get_equipe_poste_by_id_or_404(db, team_id, equipe_poste_id)
+    return await _update_equipe_poste_impl(db, ep, payload)
 
 
 @router.put("/{team_id}/postes/{poste_id}", response_model=TeamPosteOrdreOut)
@@ -1071,36 +963,22 @@ async def update_equipe_poste_ordre(
     payload: TeamPosteOrdreUpdateRequest,
     db: AsyncSession = Depends(get_db),
 ) -> TeamPosteOrdreOut:
-    """Met à jour l'ordre d'affichage d'un poste dans une équipe."""
+    """Met à jour l'ordre / jours fériés d'un poste unique dans une équipe (compatibilité)."""
     await _get_team_or_404(db, team_id)
     ep = await _get_equipe_poste_or_404(db, team_id, poste_id)
-    ep.ordre = payload.ordre
-    await db.commit()
-    await db.refresh(ep)
-    return TeamPosteOrdreOut(
-        id=ep.id,
-        equipe_id=ep.equipe_id,
-        poste_id=ep.poste_id,
-        ordre=ep.ordre,
-    )
+    return await _update_equipe_poste_impl(db, ep, payload)
 
 
-@router.delete("/{team_id}/postes/{poste_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def detach_poste_from_equipe(
+async def _detach_equipe_poste_impl(
+    db: AsyncSession,
     team_id: int,
-    poste_id: int,
-    db: AsyncSession = Depends(get_db),
+    ep: EquipePoste,
 ) -> Response:
-    """Détache un poste d'une équipe s'il n'a aucune affectation ni jour férié associé."""
-    await _get_team_or_404(db, team_id)
-    ep = await _get_equipe_poste_or_404(db, team_id, poste_id)
-
     aff_count = int(
         (
             await db.execute(
                 select(func.count(AffectationAgentPoste.id)).where(
-                    AffectationAgentPoste.equipe_id == team_id,
-                    AffectationAgentPoste.poste_id == poste_id,
+                    AffectationAgentPoste.equipe_poste_id == ep.id
                 )
             )
         ).scalar_one()
@@ -1116,10 +994,7 @@ async def detach_poste_from_equipe(
                     User.nom,
                 )
                 .join(User, AffectationAgentPoste.user_id == User.id)
-                .where(
-                    AffectationAgentPoste.equipe_id == team_id,
-                    AffectationAgentPoste.poste_id == poste_id,
-                )
+                .where(AffectationAgentPoste.equipe_poste_id == ep.id)
                 .order_by(User.nom, User.prenom, AffectationAgentPoste.id)
                 .limit(10)
             )
@@ -1130,8 +1005,7 @@ async def detach_poste_from_equipe(
         (
             await db.execute(
                 select(func.count(AffectationPlanPoste.id)).where(
-                    AffectationPlanPoste.equipe_id == team_id,
-                    AffectationPlanPoste.poste_id == poste_id,
+                    AffectationPlanPoste.equipe_poste_id == ep.id
                 )
             )
         ).scalar_one()
@@ -1145,51 +1019,8 @@ async def detach_poste_from_equipe(
                     PlanRoulement,
                     AffectationPlanPoste.plan_roulement_id == PlanRoulement.id,
                 )
-                .where(
-                    AffectationPlanPoste.equipe_id == team_id,
-                    AffectationPlanPoste.poste_id == poste_id,
-                )
+                .where(AffectationPlanPoste.equipe_poste_id == ep.id)
                 .order_by(PlanRoulement.nom, AffectationPlanPoste.id)
-                .limit(10)
-            )
-        ).all()
-    ]
-
-    epjf_count = int(
-        (
-            await db.execute(
-                select(func.count(EquipePosteJourFerie.id)).where(
-                    EquipePosteJourFerie.equipe_poste_id == ep.id
-                )
-            )
-        ).scalar_one()
-    )
-    epjf_rows = [
-        (
-            row.id,
-            f"{row.date.isoformat() if row.date is not None else f'{row.jour:02d}/{row.mois:02d}'} — {row.nom}",
-        )
-        for row in (
-            await db.execute(
-                select(
-                    EquipePosteJourFerie.id,
-                    JourFerie.jour,
-                    JourFerie.mois,
-                    JourFerie.date,
-                    JourFerie.nom,
-                )
-                .join(
-                    JourFerie,
-                    EquipePosteJourFerie.jour_ferie_id == JourFerie.id,
-                )
-                .where(EquipePosteJourFerie.equipe_poste_id == ep.id)
-                .order_by(
-                    JourFerie.mois.asc().nullslast(),
-                    JourFerie.jour.asc().nullslast(),
-                    JourFerie.date.asc().nullslast(),
-                    JourFerie.nom,
-                    EquipePosteJourFerie.id,
-                )
                 .limit(10)
             )
         ).all()
@@ -1198,7 +1029,7 @@ async def detach_poste_from_equipe(
     raise_conflict_in_use(
         entity="equipe_poste",
         entity_id=ep.id,
-        field="poste_id",
+        field="equipe_poste_id",
         can_close=False,
         links=[
             build_link_group(
@@ -1213,36 +1044,53 @@ async def detach_poste_from_equipe(
                 aff_plan_rows,
                 aff_plan_count,
             ),
-            build_link_group(
-                "equipe_poste_jours_feries",
-                "Jours fériés associés",
-                epjf_rows,
-                epjf_count,
-            ),
         ],
-        detail="Impossible de détacher ce poste car des affectations ou jours fériés y sont associés dans cette équipe",
+        detail="Impossible de détacher ce poste car des affectations y sont associées dans cette équipe",
     )
 
+    await db.execute(
+        delete(EquipePosteJourFerie).where(
+            EquipePosteJourFerie.equipe_poste_id == ep.id
+        )
+    )
     await db.delete(ep)
     await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.post(
-    "/{team_id}/postes/{poste_id}/agents",
-    response_model=CompositionAgentOut,
-    status_code=status.HTTP_201_CREATED,
+@router.delete(
+    "/{team_id}/equipe-postes/{equipe_poste_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
 )
-async def assign_agent_to_equipe_poste(
+async def detach_equipe_poste_by_id(
+    team_id: int,
+    equipe_poste_id: int,
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """Détache une instance de poste d'une équipe si elle n'a aucune affectation."""
+    await _get_team_or_404(db, team_id)
+    ep = await _get_equipe_poste_by_id_or_404(db, team_id, equipe_poste_id)
+    return await _detach_equipe_poste_impl(db, team_id, ep)
+
+
+@router.delete("/{team_id}/postes/{poste_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def detach_poste_from_equipe(
     team_id: int,
     poste_id: int,
-    payload: AgentPosteAssignRequest,
     db: AsyncSession = Depends(get_db),
-) -> CompositionAgentOut:
-    """Affecte un agent à un poste d'une équipe sur une période sans chevauchement."""
-    team = await _get_team_or_404(db, team_id)
-    await _get_equipe_poste_or_404(db, team_id, poste_id)
+) -> Response:
+    """Détache un poste unique d'une équipe (compatibilité)."""
+    await _get_team_or_404(db, team_id)
+    ep = await _get_equipe_poste_or_404(db, team_id, poste_id)
+    return await _detach_equipe_poste_impl(db, team_id, ep)
 
+
+async def _assign_agent_impl(
+    db: AsyncSession,
+    team: Team,
+    ep: EquipePoste,
+    payload: AgentPosteAssignRequest,
+) -> CompositionAgentOut:
     user = (
         await db.execute(select(User).where(User.id == payload.user_id))
     ).scalar_one_or_none()
@@ -1276,8 +1124,7 @@ async def assign_agent_to_equipe_poste(
             select(User)
             .join(AffectationAgentPoste, AffectationAgentPoste.user_id == User.id)
             .where(
-                AffectationAgentPoste.equipe_id == team_id,
-                AffectationAgentPoste.poste_id == poste_id,
+                AffectationAgentPoste.equipe_poste_id == ep.id,
                 AffectationAgentPoste.date_debut <= new_end,
                 or_(
                     AffectationAgentPoste.date_fin.is_(None),
@@ -1297,8 +1144,9 @@ async def assign_agent_to_equipe_poste(
 
     aff = AffectationAgentPoste(
         user_id=payload.user_id,
-        poste_id=poste_id,
-        equipe_id=team_id,
+        equipe_poste_id=ep.id,
+        poste_id=ep.poste_id,
+        equipe_id=team.id,
         date_debut=payload.date_debut,
         date_fin=payload.date_fin,
         allow_multi_poste=user.is_vacant_placeholder,
@@ -1338,6 +1186,40 @@ async def assign_agent_to_equipe_poste(
         active=is_active_today,
         is_vacant_placeholder=user.is_vacant_placeholder,
     )
+
+
+@router.post(
+    "/{team_id}/equipe-postes/{equipe_poste_id}/agents",
+    response_model=CompositionAgentOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def assign_agent_to_equipe_poste_by_id(
+    team_id: int,
+    equipe_poste_id: int,
+    payload: AgentPosteAssignRequest,
+    db: AsyncSession = Depends(get_db),
+) -> CompositionAgentOut:
+    """Affecte un agent à une instance de poste d'équipe sur une période sans chevauchement."""
+    team = await _get_team_or_404(db, team_id)
+    ep = await _get_equipe_poste_by_id_or_404(db, team_id, equipe_poste_id)
+    return await _assign_agent_impl(db, team, ep, payload)
+
+
+@router.post(
+    "/{team_id}/postes/{poste_id}/agents",
+    response_model=CompositionAgentOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def assign_agent_to_equipe_poste(
+    team_id: int,
+    poste_id: int,
+    payload: AgentPosteAssignRequest,
+    db: AsyncSession = Depends(get_db),
+) -> CompositionAgentOut:
+    """Affecte un agent à un poste unique d'une équipe (compatibilité)."""
+    team = await _get_team_or_404(db, team_id)
+    ep = await _get_equipe_poste_or_404(db, team_id, poste_id)
+    return await _assign_agent_impl(db, team, ep, payload)
 
 
 @router.put(
@@ -1409,8 +1291,7 @@ async def update_equipe_affectation(
             select(User)
             .join(AffectationAgentPoste, AffectationAgentPoste.user_id == User.id)
             .where(
-                AffectationAgentPoste.equipe_id == team_id,
-                AffectationAgentPoste.poste_id == aff.poste_id,
+                AffectationAgentPoste.equipe_poste_id == aff.equipe_poste_id,
                 AffectationAgentPoste.id != affectation_id,
                 AffectationAgentPoste.date_debut <= new_end,
                 or_(
@@ -1496,21 +1377,12 @@ async def delete_equipe_affectation(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.post(
-    "/{team_id}/postes/{poste_id}/plans-roulement",
-    response_model=CompositionPlanOut,
-    status_code=status.HTTP_201_CREATED,
-)
-async def assign_plan_to_equipe_poste(
-    team_id: int,
-    poste_id: int,
+async def _assign_plan_impl(
+    db: AsyncSession,
+    team: Team,
+    ep: EquipePoste,
     payload: PlanPosteAssignRequest,
-    db: AsyncSession = Depends(get_db),
 ) -> CompositionPlanOut:
-    """Affecte un plan de roulement à un poste d'équipe sur une période sans chevauchement."""
-    team = await _get_team_or_404(db, team_id)
-    await _get_equipe_poste_or_404(db, team_id, poste_id)
-
     plan = (
         await db.execute(
             select(PlanRoulement).where(PlanRoulement.id == payload.plan_roulement_id)
@@ -1537,8 +1409,7 @@ async def assign_plan_to_equipe_poste(
     overlap = (
         await db.execute(
             select(AffectationPlanPoste.id).where(
-                AffectationPlanPoste.equipe_id == team_id,
-                AffectationPlanPoste.poste_id == poste_id,
+                AffectationPlanPoste.equipe_poste_id == ep.id,
                 AffectationPlanPoste.date_debut <= new_end,
                 or_(
                     AffectationPlanPoste.date_fin.is_(None),
@@ -1557,8 +1428,9 @@ async def assign_plan_to_equipe_poste(
 
     aff = AffectationPlanPoste(
         plan_roulement_id=plan.id,
-        poste_id=poste_id,
-        equipe_id=team_id,
+        equipe_poste_id=ep.id,
+        poste_id=ep.poste_id,
+        equipe_id=team.id,
         date_debut=payload.date_debut,
         date_fin=payload.date_fin,
     )
@@ -1588,6 +1460,40 @@ async def assign_plan_to_equipe_poste(
         date_fin=aff.date_fin,
         active=is_active_today,
     )
+
+
+@router.post(
+    "/{team_id}/equipe-postes/{equipe_poste_id}/plans-roulement",
+    response_model=CompositionPlanOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def assign_plan_to_equipe_poste_by_id(
+    team_id: int,
+    equipe_poste_id: int,
+    payload: PlanPosteAssignRequest,
+    db: AsyncSession = Depends(get_db),
+) -> CompositionPlanOut:
+    """Affecte un plan de roulement à une instance de poste d'équipe sans chevauchement."""
+    team = await _get_team_or_404(db, team_id)
+    ep = await _get_equipe_poste_by_id_or_404(db, team_id, equipe_poste_id)
+    return await _assign_plan_impl(db, team, ep, payload)
+
+
+@router.post(
+    "/{team_id}/postes/{poste_id}/plans-roulement",
+    response_model=CompositionPlanOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def assign_plan_to_equipe_poste(
+    team_id: int,
+    poste_id: int,
+    payload: PlanPosteAssignRequest,
+    db: AsyncSession = Depends(get_db),
+) -> CompositionPlanOut:
+    """Affecte un plan de roulement à un poste unique d'équipe (compatibilité)."""
+    team = await _get_team_or_404(db, team_id)
+    ep = await _get_equipe_poste_or_404(db, team_id, poste_id)
+    return await _assign_plan_impl(db, team, ep, payload)
 
 
 @router.put(
@@ -1634,8 +1540,7 @@ async def update_equipe_plan_affectation(
     overlap = (
         await db.execute(
             select(AffectationPlanPoste.id).where(
-                AffectationPlanPoste.equipe_id == team_id,
-                AffectationPlanPoste.poste_id == aff.poste_id,
+                AffectationPlanPoste.equipe_poste_id == aff.equipe_poste_id,
                 AffectationPlanPoste.id != affectation_id,
                 AffectationPlanPoste.date_debut <= new_end,
                 or_(
@@ -1715,98 +1620,5 @@ async def delete_equipe_plan_affectation(
         )
 
     await db.delete(aff)
-    await db.commit()
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
-
-
-@router.post(
-    "/{team_id}/postes/{poste_id}/jours-feries",
-    response_model=CompositionJourFerieOut,
-    status_code=status.HTTP_201_CREATED,
-)
-async def attach_jour_ferie_to_equipe_poste(
-    team_id: int,
-    poste_id: int,
-    payload: EquipePosteJourFerieAttachRequest,
-    db: AsyncSession = Depends(get_db),
-) -> CompositionJourFerieOut:
-    """Associe un jour férié à un poste d'une équipe."""
-    team = await _get_team_or_404(db, team_id)
-    ep = await _get_equipe_poste_or_404(db, team_id, poste_id)
-
-    jf = (
-        await db.execute(
-            select(JourFerie).where(JourFerie.id == payload.jour_ferie_id)
-        )
-    ).scalar_one_or_none()
-    if jf is None:
-        raise AppError(
-            404, "Jour férié introuvable", "NOT_FOUND", field="jour_ferie_id"
-        )
-
-    dept = await _get_departement_or_404(db, team.departement_id)
-    if jf.service_id is not None and jf.service_id != dept.service_id:
-        raise AppError(
-            422,
-            "Ce jour férié n'appartient pas au service de l'équipe",
-            "JOUR_FERIE_SERVICE_MISMATCH",
-            field="jour_ferie_id",
-        )
-
-    link = EquipePosteJourFerie(equipe_poste_id=ep.id, jour_ferie_id=jf.id)
-    db.add(link)
-    try:
-        await db.commit()
-    except IntegrityError as exc:
-        await db.rollback()
-        raise AppError(
-            409,
-            "Ce jour férié est déjà associé à ce poste",
-            "CONFLICT_DUPLICATE",
-            field="jour_ferie_id",
-        ) from exc
-
-    return CompositionJourFerieOut(
-        id=jf.id,
-        nom=jf.nom,
-        jour=jf.jour,
-        mois=jf.mois,
-        date=jf.date,
-        type=jf.type.value,
-        service_id=jf.service_id,
-    )
-
-
-@router.delete(
-    "/{team_id}/postes/{poste_id}/jours-feries/{jour_ferie_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-)
-async def detach_jour_ferie_from_equipe_poste(
-    team_id: int,
-    poste_id: int,
-    jour_ferie_id: int,
-    db: AsyncSession = Depends(get_db),
-) -> Response:
-    """Dissocie un jour férié d'un poste d'une équipe."""
-    await _get_team_or_404(db, team_id)
-    ep = await _get_equipe_poste_or_404(db, team_id, poste_id)
-
-    link = (
-        await db.execute(
-            select(EquipePosteJourFerie).where(
-                EquipePosteJourFerie.equipe_poste_id == ep.id,
-                EquipePosteJourFerie.jour_ferie_id == jour_ferie_id,
-            )
-        )
-    ).scalar_one_or_none()
-    if link is None:
-        raise AppError(
-            404,
-            "Ce jour férié n'est pas associé à ce poste",
-            "NOT_FOUND",
-            field="jour_ferie_id",
-        )
-
-    await db.delete(link)
     await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

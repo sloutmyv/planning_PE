@@ -167,8 +167,14 @@ async def _seed_edit_env(db_session: AsyncSession) -> dict:
     db_session.add_all([admin, cadre_s1, mgr_a, agent_a1, agent_b1, agent_s2])
     await db_session.flush()
 
+    ep_a1 = EquipePoste(equipe_id=t1_a.id, poste_id=p1.id, ordre=10)
+    ep_b1 = EquipePoste(equipe_id=t1_b.id, poste_id=p2.id, ordre=10)
+    db_session.add_all([ep_a1, ep_b1])
+    await db_session.flush()
+
     aff_a1 = AffectationAgentPoste(
         user_id=agent_a1.id,
+        equipe_poste_id=ep_a1.id,
         poste_id=p1.id,
         equipe_id=t1_a.id,
         date_debut=date(2026, 5, 1),
@@ -176,6 +182,7 @@ async def _seed_edit_env(db_session: AsyncSession) -> dict:
     )
     aff_b1 = AffectationAgentPoste(
         user_id=agent_b1.id,
+        equipe_poste_id=ep_b1.id,
         poste_id=p2.id,
         equipe_id=t1_b.id,
         date_debut=date(2026, 5, 1),
@@ -1690,12 +1697,16 @@ async def test_vacant_placeholder_assignment_isolation_by_equipe_poste(
     db_session.add_all([p_vac1, p_vac2])
     await db_session.flush()
 
+    ep_vac1 = EquipePoste(equipe_id=env["t1_a"].id, poste_id=p_vac1.id, ordre=1)
+    ep_vac2 = EquipePoste(equipe_id=env["t1_a"].id, poste_id=p_vac2.id, ordre=2)
+    db_session.add_all([ep_vac1, ep_vac2])
+    await db_session.flush()
+
     db_session.add_all(
         [
-            EquipePoste(equipe_id=env["t1_a"].id, poste_id=p_vac1.id, ordre=1),
-            EquipePoste(equipe_id=env["t1_a"].id, poste_id=p_vac2.id, ordre=2),
             AffectationAgentPoste(
                 user_id=vacant.id,
+                equipe_poste_id=ep_vac1.id,
                 equipe_id=env["t1_a"].id,
                 poste_id=p_vac1.id,
                 date_debut=date(2026, 8, 1),
@@ -1703,6 +1714,7 @@ async def test_vacant_placeholder_assignment_isolation_by_equipe_poste(
             ),
             AffectationAgentPoste(
                 user_id=vacant.id,
+                equipe_poste_id=ep_vac2.id,
                 equipe_id=env["t1_a"].id,
                 poste_id=p_vac2.id,
                 date_debut=date(2026, 8, 1),

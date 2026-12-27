@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { AlertCircle, Loader2, Plus, Search } from "lucide-react";
+import { AlertCircle, Info, Loader2, Plus, Search, X } from "lucide-react";
 import { DeleteIconButton, EditIconButton } from "../../components/admin/ActionIconButtons";
 import ConfirmDialog from "../../components/admin/ConfirmDialog";
 import Modal from "../../components/admin/Modal";
@@ -84,6 +84,7 @@ export default function JoursFeriesPage() {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [blockedContext, setBlockedContext] = useState<DeletionBlockContext | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
 
   const loadServices = useCallback(async () => {
     try {
@@ -286,11 +287,15 @@ export default function JoursFeriesPage() {
 
     setIsSubmitting(true);
     try {
-      if (editingItem) {
-        await updateJourFerie(editingItem.id, payload);
-      } else {
-        await createJourFerie(payload);
-      }
+      const saved = editingItem
+        ? await updateJourFerie(editingItem.id, payload)
+        : await createJourFerie(payload);
+      const syncedCount = saved.synced_assignments ?? 0;
+      setSyncNotice(
+        syncedCount > 0
+          ? `Jour férié enregistré — ${syncedCount} créneau(x) de planning mis à jour automatiquement.`
+          : "Jour férié enregistré. Il s'appliquera automatiquement aux postes dont l'option jours fériés est cochée.",
+      );
       setIsModalOpen(false);
       setEditingItem(null);
       await Promise.all([fetchAnnuels(), fetchSpecifiques()]);
@@ -344,6 +349,9 @@ export default function JoursFeriesPage() {
     setBlockedContext(null);
     try {
       await deleteJourFerie(deletingItem.id);
+      setSyncNotice(
+        "Jour férié supprimé — le planning a été synchronisé automatiquement.",
+      );
       await handleAfterDelete(deletingItem.type);
     } catch (err) {
       const ctx = extractDeletionBlockContext(err);
@@ -389,9 +397,29 @@ export default function JoursFeriesPage() {
         <h1 className="text-2xl font-bold tracking-tight text-slate-900">Jours fériés</h1>
         <p className="mt-1 text-sm text-slate-600">
           Référentiel des jours fériés fixes annuels (récurrents) et des jours fériés spécifiques
-          (datés), globaux ou par service.
+          (datés), appliqués automatiquement aux postes dont l&apos;option jours fériés est activée.
         </p>
       </div>
+
+      {syncNotice && (
+        <div
+          role="status"
+          className="flex items-start justify-between gap-2.5 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-900"
+        >
+          <span className="flex items-start gap-2">
+            <Info className="h-4 w-4 mt-0.5 shrink-0 text-blue-600" aria-hidden="true" />
+            <span>{syncNotice}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setSyncNotice(null)}
+            aria-label="Fermer la notification"
+            className="rounded p-0.5 text-blue-500 hover:bg-blue-100 hover:text-blue-800"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {/* Barre de filtres commune */}
       <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">

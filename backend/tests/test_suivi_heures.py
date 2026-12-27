@@ -818,12 +818,14 @@ async def test_suivi_custom_rest_intersects_expected_plan_pe01(
         [
             AffectationAgentPoste(
                 user_id=agent.id,
+                equipe_poste_id=ep.id,
                 equipe_id=team.id,
                 poste_id=poste.id,
                 date_debut=date(2026, 12, 1),
             ),
             AffectationPlanPoste(
                 plan_roulement_id=plan.id,
+                equipe_poste_id=ep.id,
                 equipe_id=team.id,
                 poste_id=poste.id,
                 date_debut=date(2026, 12, 21),
@@ -925,15 +927,20 @@ async def test_suivi_custom_rest_night_shift_holiday_partial_and_off_only(
     db_session.add_all([poste_a, poste_b, pj_jour, pj_nuit, jf_noel])
     await db_session.flush()
 
-    ep_a = EquipePoste(equipe_id=env["t1_a"].id, poste_id=poste_a.id, ordre=1)
-    ep_b = EquipePoste(equipe_id=env["t1_b"].id, poste_id=poste_b.id, ordre=1)
+    ep_a = EquipePoste(
+        equipe_id=env["t1_a"].id,
+        poste_id=poste_a.id,
+        ordre=1,
+        appliquer_jours_feries=True,
+    )
+    ep_b = EquipePoste(
+        equipe_id=env["t1_b"].id,
+        poste_id=poste_b.id,
+        ordre=1,
+        appliquer_jours_feries=False,
+    )
     db_session.add_all([ep_a, ep_b])
     await db_session.flush()
-
-    # Rattacher Noël au poste A uniquement via EquipePosteJourFerie
-    db_session.add(
-        EquipePosteJourFerie(equipe_poste_id=ep_a.id, jour_ferie_id=jf_noel.id)
-    )
 
     # Plan A (semaine du lun 2026-12-21) :
     # - Lun 21 : Nuit (19:00-07:00, pause 00:00-02:00 -> 10h)
@@ -976,24 +983,28 @@ async def test_suivi_custom_rest_night_shift_holiday_partial_and_off_only(
         [
             AffectationAgentPoste(
                 user_id=agent_a.id,
+                equipe_poste_id=ep_a.id,
                 equipe_id=env["t1_a"].id,
                 poste_id=poste_a.id,
                 date_debut=date(2026, 12, 1),
             ),
             AffectationPlanPoste(
                 plan_roulement_id=plan_a.id,
+                equipe_poste_id=ep_a.id,
                 equipe_id=env["t1_a"].id,
                 poste_id=poste_a.id,
                 date_debut=date(2026, 12, 21),
             ),
             AffectationAgentPoste(
                 user_id=agent_b.id,
+                equipe_poste_id=ep_b.id,
                 equipe_id=env["t1_b"].id,
                 poste_id=poste_b.id,
                 date_debut=date(2026, 12, 1),
             ),
             AffectationPlanPoste(
                 plan_roulement_id=plan_b.id,
+                equipe_poste_id=ep_b.id,
                 equipe_id=env["t1_b"].id,
                 poste_id=poste_b.id,
                 date_debut=date(2026, 12, 21),

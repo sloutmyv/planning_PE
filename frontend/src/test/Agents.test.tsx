@@ -422,6 +422,7 @@ describe("Planning PE — CRUD Agents simplifié", () => {
         departement_nom: "Production",
         service_id: 1,
         service_nom: "Centrale Nouméa",
+        equipe_poste_id: 100,
         poste_id: 30,
         poste_nom: "Opérateur",
         date_debut: "2025-06-01",
@@ -438,6 +439,7 @@ describe("Planning PE — CRUD Agents simplifié", () => {
           poste_id: 40,
           nom: "Technicien",
           ordre: 10,
+          appliquer_jours_feries: false,
           agents: [],
           agents_historique: [],
           plans_roulement: [],
@@ -449,6 +451,7 @@ describe("Planning PE — CRUD Agents simplifié", () => {
           poste_id: 41,
           nom: "Chef d'équipe",
           ordre: 20,
+          appliquer_jours_feries: false,
           agents: [
             {
               affectation_id: 300,
@@ -565,7 +568,7 @@ describe("Planning PE — CRUD Agents simplifié", () => {
       within(posteSelect).getByRole("option", { name: "Chef d'équipe (Occupé par Luc Martin)" }),
     ).toBeInTheDocument();
 
-    await user.selectOptions(posteSelect, "40");
+    await user.selectOptions(posteSelect, "200");
     await user.click(within(dialog).getByRole("button", { name: "Valider la mutation" }));
 
     expect(await screen.findByText("Mutation enregistrée.")).toBeInTheDocument();
@@ -580,6 +583,7 @@ describe("Planning PE — CRUD Agents simplifié", () => {
             service_id: 2,
             departement_id: 11,
             equipe_id: 25,
+            equipe_poste_id: 200,
             poste_id: 40,
             date_effet: "2026-12-22",
           }),

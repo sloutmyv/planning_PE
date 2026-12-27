@@ -753,26 +753,26 @@ Gestion équipes. **Prérequis** : ≥ 1 Département.
 
 **Champs** : nom (unique par `(departement_id, nom)`), description, departement_id, departement_nom, `service_id`, `service_nom`, couleur, `ordre` (`int >= 0`, saisie libre `step=1`, défaut `10`), manager_id, effectif_cible (tri : `(ordre ASC, nom ASC, id ASC)` ; filtre query param `service_id` disponible sur `GET /admin/equipes` ; `code`, `date_cloture` et filtre `include_closed` retirés)
 
-#### Composition d'équipe (`EquipePoste`, `AffectationAgentPoste`, `AffectationPlanPoste`, `equipe_poste_jours_feries`)
+#### Composition d'équipe (`EquipePoste`, `AffectationAgentPoste`, `AffectationPlanPoste`)
 
-- `GET /admin/equipes/{id}/composition` — liste enrichie des postes rattachés (`equipe_postes`, tri `(ordre ASC, nom ASC, id ASC)`) avec, pour chaque poste :
-  - `ordre` (`int >= 0`, saisie libre `step=1`, défaut `10`)
+Depuis la migration `0018_ep_multi_and_jf_flag`, un même poste peut être associé plusieurs fois à une même équipe. Chaque instance est identifiée par `equipe_poste_id` (`equipe_postes.id`) et porte la case `appliquer_jours_feries` (remplaçant l'association unitaire des jours fériés).
+
+- `GET /admin/equipes/{id}/composition` — liste enrichie des instances de postes rattachées (`equipe_postes`, tri `(ordre ASC, nom ASC, id ASC)`) avec, pour chaque instance :
+  - `id` (`equipe_poste_id`), `poste_id`, `nom`, `ordre` (`int >= 0`), `appliquer_jours_feries` (`bool`)
   - `agents` — affectations actives / à venir (`date_fin` null ou `>= today`)
   - `agents_historique` — affectations passées (`date_fin < today`)
   - `plans_roulement` — affectations de plan actives / à venir (sans champ `type`)
   - `plans_roulement_historique` — affectations de plan passées (`date_fin < today`, sans champ `type`)
-  - `jours_feries` — jours fériés optionnels associés au couple `(equipe_id, poste_id)` (formatés `14 juillet` pour `date_annuel`, `06/04/2026` pour `chome_specifique`)
-- `POST /admin/equipes/{id}/postes` — rattacher un poste existant à l'équipe (`{"poste_id": 10, "ordre": 10}`)
-- `PUT /admin/equipes/{id}/postes/{poste_id}` — mettre à jour le lien équipe↔poste (notamment `ordre`)
-- `DELETE /admin/equipes/{id}/postes/{poste_id}` — détacher un poste de l'équipe
-- `POST /admin/equipes/{id}/postes/{poste_id}/agents` — affecter un agent à un poste de l'équipe (`user_id`, `date_debut`, `date_fin` nullable ; anti-chevauchement **par agent** ET **par `(equipe_id, poste_id)`** → `409 CONFLICT_OVERLAP`)
-- `PUT /admin/equipes/{id}/affectations/{affectation_id}` — modifier ou clôturer une période d'affectation agent↔poste sans supprimer l'historique (anti-chevauchement par agent et par `(equipe_id, poste_id)` → `409 CONFLICT_OVERLAP`)
+- `POST /admin/equipes/{id}/postes` — rattacher une nouvelle instance d'un poste existant à l'équipe (`{"poste_id": 10, "ordre": 10, "appliquer_jours_feries": false}` ; doublons autorisés)
+- `PUT /admin/equipes/{id}/equipe-postes/{equipe_poste_id}` — mettre à jour `ordre` et/ou `appliquer_jours_feries` (déclenche une synchronisation immédiate des créneaux auto-générés si `appliquer_jours_feries` change ; retourne `synced_assignments`)
+- `DELETE /admin/equipes/{id}/equipe-postes/{equipe_poste_id}` — détacher une instance de poste de l'équipe
+- `POST /admin/equipes/{id}/equipe-postes/{equipe_poste_id}/agents` — affecter un agent à une instance de poste (`user_id`, `date_debut`, `date_fin` nullable ; anti-chevauchement **par agent** ET **par `equipe_poste_id`** → `409 CONFLICT_OVERLAP`)
+- `PUT /admin/equipes/{id}/affectations/{affectation_id}` — modifier ou clôturer une période d'affectation agent↔poste sans supprimer l'historique (anti-chevauchement par agent et par `equipe_poste_id` → `409 CONFLICT_OVERLAP`)
 - `DELETE /admin/equipes/{id}/affectations/{affectation_id}` — supprimer une affectation agent↔poste d'équipe
-- `POST /admin/equipes/{id}/postes/{poste_id}/plans-roulement` — affecter un plan de roulement à un poste de l'équipe (`plan_roulement_id`, `date_debut`, `date_fin` nullable ; anti-chevauchement par `(equipe_id, poste_id)`, même `service_id`)
+- `POST /admin/equipes/{id}/equipe-postes/{equipe_poste_id}/plans-roulement` — affecter un plan de roulement à une instance de poste (`plan_roulement_id`, `date_debut`, `date_fin` nullable ; anti-chevauchement par `equipe_poste_id`, même `service_id`)
 - `PUT /admin/equipes/{id}/affectations-plan/{id}` — modifier ou clôturer une période d'affectation plan↔poste sans supprimer l'historique
 - `DELETE /admin/equipes/{id}/affectations-plan/{id}` — supprimer une affectation plan↔poste
-- `POST /admin/equipes/{id}/postes/{poste_id}/jours-feries` — associer un jour férié optionnel (`{"jour_ferie_id": 1}`) au couple équipe↔poste
-- `DELETE /admin/equipes/{id}/postes/{poste_id}/jours-feries/{jour_ferie_id}` — dissocier un jour férié du couple équipe↔poste
+- **Compatibilité legacy** : `PUT/DELETE /admin/equipes/{id}/postes/{poste_id}` et `POST .../agents` / `.../plans-roulement` restent acceptés uniquement s'il n'existe qu'une seule instance du poste dans l'équipe ; sinon → `409 AMBIGUOUS_POSTE`.
 
 ### CRUD /admin/postes
 
@@ -966,15 +966,15 @@ Gestion du référentiel des jours fériés (table `jours_feries`), répartis en
 - **`chome_specifique`** (spécifique daté) : `date` (`YYYY-MM-DD`), `jour: null`, `mois: null`.
 
 - `GET /admin/jours-feries` — liste paginée des jours fériés, triée : `date_annuel` d'abord par `(mois ASC, jour ASC, nom ASC, id ASC)`, puis `chome_specifique` par `(date ASC, nom ASC, id ASC)`
-- `POST /admin/jours-feries` — créer un jour férié
+- `POST /admin/jours-feries` — créer un jour férié et synchroniser immédiatement les créneaux auto-générés (`synced_assignments` dans la réponse ; auto-crée le type d'horaire `FERIE` si absent)
 - `GET /admin/jours-feries/{id}` — détail d'un jour férié
-- `PUT /admin/jours-feries/{id}` — modifier un jour férié
-- `DELETE /admin/jours-feries/{id}` — supprimer un jour férié (`409 CONFLICT_IN_USE` s'il est associé à des couples équipe/poste via `equipe_poste_jours_feries`)
-- `POST /admin/jours-feries/{id}/detach-links` — détacher les associations équipe/poste avant suppression
+- `PUT /admin/jours-feries/{id}` — modifier un jour férié et synchroniser immédiatement les créneaux auto-générés (`synced_assignments`)
+- `DELETE /admin/jours-feries/{id}` — supprimer un jour férié (`204`, restaure automatiquement les créneaux `FERIE` auto-générés vers leur `plan_journalier.type_horaire_id`)
+- `POST /admin/jours-feries/{id}/detach-links` — nettoyage éventuel d'anciens liens résiduels
 
-**Champs** : `nom`, `type` (`date_annuel` / `chome_specifique`), `jour` (`1..31` ou `null`), `mois` (`1..12` ou `null`), `date` (`YYYY-MM-DD` ou `null`)
+**Champs** : `nom`, `type` (`date_annuel` / `chome_specifique`), `jour` (`1..31` ou `null`), `mois` (`1..12` ou `null`), `date` (`YYYY-MM-DD` ou `null`), `service_id` (`int` ou `null`), `synced_assignments` (`int`, en écriture)
 
-**Association optionnelle équipe/poste** : via `POST /admin/equipes/{id}/postes/{poste_id}/jours-feries` et `DELETE /admin/equipes/{id}/postes/{poste_id}/jours-feries/{jour_ferie_id}` (table `equipe_poste_jours_feries`).
+**Application aux postes** : pilotée par la case `appliquer_jours_feries` sur chaque instance `equipe_postes` (`PUT /admin/equipes/{id}/equipe-postes/{equipe_poste_id}`).
 
 **Seed CLI Nouvelle-Calédonie (Code du travail NC art. Lp. 232-1)** :
 - `python -m app.cli seed-jours-feries [--start-year 2026 --end-year 2030]` (idempotent)

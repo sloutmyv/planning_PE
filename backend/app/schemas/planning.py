@@ -147,6 +147,7 @@ class AssignmentOut(BaseModel):
     user_prenom: str
     equipe_id: int | None
     equipe_nom: str | None
+    equipe_poste_id: int | None = None
     poste_id: int | None
     poste_nom: str | None
     date: datetime.date
@@ -274,6 +275,7 @@ class PlanningCellAssignmentOut(BaseModel):
     is_manual: bool
     description: str | None = None
     override_reason: str | None
+    equipe_poste_id: int | None = None
     poste_id: int | None
     equipe_id: int | None
 
@@ -300,6 +302,7 @@ class PlanningGridRowOut(BaseModel):
     equipe_id: int | None
     equipe_nom: str | None
     equipe_couleur: str | None
+    equipe_poste_id: int | None = None
     poste_id: int | None
     poste_nom: str | None
     poste_ordre: int | None

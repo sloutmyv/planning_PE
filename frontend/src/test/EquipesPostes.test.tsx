@@ -236,6 +236,7 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
           poste_id: 30,
           nom: "Chef de quart",
           ordre: 10,
+          appliquer_jours_feries: false,
           agents: [
             {
               affectation_id: 500,
@@ -440,7 +441,7 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
       name: /Composition de l'équipe — Équipe Quart A/i,
     });
     expect(await within(dialog).findByText("Poste(s) de l'équipe")).toBeInTheDocument();
-    expect(within(dialog).getByText("Chef de quart")).toBeInTheDocument();
+    expect(within(dialog).getAllByText("Chef de quart").length).toBeGreaterThanOrEqual(2);
     expect(within(dialog).getByText("#10")).toBeInTheDocument();
     // Absence de compteurs (1) et de la section "sans poste affecté"
     expect(within(dialog).queryByText(/sans poste affecté/i)).not.toBeInTheDocument();
@@ -456,13 +457,12 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
     );
     expect(await within(dialog).findByText("Agent(s)")).toBeInTheDocument();
     expect(within(dialog).getByText("Plan(s) de roulement")).toBeInTheDocument();
-    expect(within(dialog).getByText("Jour(s) férié(s)")).toBeInTheDocument();
+    expect(within(dialog).getByText("Jours fériés")).toBeInTheDocument();
     expect(within(dialog).getByText("Historique")).toBeInTheDocument();
     expect(within(dialog).getAllByText("Jean Dupont").length).toBeGreaterThanOrEqual(2);
     expect(within(dialog).getByText(/Claire Moreau/i)).toBeInTheDocument();
     expect(within(dialog).getAllByText("Cycle Quart 3x8").length).toBeGreaterThanOrEqual(2);
-    expect(within(dialog).getByText("Jour de l'An")).toBeInTheDocument();
-    expect(within(dialog).getByText("1er janvier")).toBeInTheDocument();
+    expect(within(dialog).queryByText("Jour de l'An")).not.toBeInTheDocument();
     expect(within(dialog).queryByRole("button", { name: "Détacher" })).not.toBeInTheDocument();
     expect(within(dialog).queryByRole("button", { name: "Clôturer" })).not.toBeInTheDocument();
 
@@ -726,6 +726,7 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
           poste_id: 7,
           nom: "Rondier",
           ordre: 10,
+          appliquer_jours_feries: false,
           agents: [],
           agents_historique: [],
           plans_roulement: [
@@ -866,5 +867,187 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
     expect(
       calledUrls.some((c) => c.url.includes("/equipes/1/plans-roulement/42")),
     ).toBe(false);
+  });
+
+  it("permet d'associer deux fois le même poste et de basculer la case jours fériés par instance", async () => {
+    const team: Team = {
+      id: 1,
+      nom: "Chimistes",
+      description: null,
+      departement_id: 10,
+      departement_nom: "Labo",
+      service_id: 1,
+      service_nom: "Centrale Nouméa",
+      couleur: "#10B981",
+      ordre: 10,
+      manager_id: null,
+      manager_nom: null,
+      effectif_cible: null,
+      postes_count: 2,
+      agents_count: 0,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+
+    const composition = {
+      team,
+      postes: [
+        {
+          id: 101,
+          poste_id: 7,
+          nom: "Chimiste",
+          ordre: 10,
+          appliquer_jours_feries: false,
+          agents: [],
+          agents_historique: [],
+          plans_roulement: [],
+          plans_roulement_historique: [],
+          jours_feries: [],
+        },
+        {
+          id: 102,
+          poste_id: 7,
+          nom: "Chimiste",
+          ordre: 20,
+          appliquer_jours_feries: true,
+          agents: [],
+          agents_historique: [],
+          plans_roulement: [],
+          plans_roulement_historique: [],
+          jours_feries: [],
+        },
+      ],
+      unassigned_agents: [],
+    };
+
+    const calledUrls: Array<{ method: string; url: string; body?: string }> = [];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      calledUrls.push({
+        method,
+        url,
+        body: init?.body ? String(init.body) : undefined,
+      });
+
+      if (url.endsWith("/api/v1/auth/refresh")) {
+        return jsonResponse(makeTokenResponse(), 200);
+      }
+      if (url.startsWith("/api/v1/admin/departements")) {
+        return jsonResponse(
+          {
+            items: [
+              {
+                id: 10,
+                code: "LAB",
+                nom: "Labo",
+                service_id: 1,
+                service_nom: "Centrale Nouméa",
+                ordre: 10,
+                date_cloture: null,
+                created_at: "2026-01-01T00:00:00Z",
+                updated_at: "2026-01-01T00:00:00Z",
+              },
+            ],
+            total: 1,
+            page: 1,
+            page_size: 200,
+            pages: 1,
+          },
+          200,
+        );
+      }
+      if (url.endsWith("/api/v1/admin/equipes/managers")) {
+        return jsonResponse([], 200);
+      }
+      if (url.endsWith("/api/v1/admin/equipes/1/composition") && method === "GET") {
+        return jsonResponse(composition, 200);
+      }
+      if (url.startsWith("/api/v1/admin/equipes") && method === "GET") {
+        return jsonResponse(
+          { items: [team], total: 1, page: 1, page_size: 20, pages: 1 },
+          200,
+        );
+      }
+      if (url.startsWith("/api/v1/admin/postes")) {
+        return jsonResponse(
+          {
+            items: [
+              {
+                id: 7,
+                nom: "Chimiste",
+                description: null,
+                created_at: "2026-01-01T00:00:00Z",
+                updated_at: "2026-01-01T00:00:00Z",
+              },
+            ],
+            total: 1,
+            page: 1,
+            page_size: 200,
+            pages: 1,
+          },
+          200,
+        );
+      }
+      if (url.startsWith("/api/v1/admin/agents")) {
+        return jsonResponse({ items: [], total: 0, page: 1, page_size: 200, pages: 1 }, 200);
+      }
+      if (url.startsWith("/api/v1/admin/plans-roulement")) {
+        return jsonResponse({ items: [], total: 0, page: 1, page_size: 200, pages: 1 }, 200);
+      }
+      if (url.endsWith("/api/v1/admin/equipes/1/equipe-postes/101") && method === "PUT") {
+        composition.postes[0].appliquer_jours_feries = true;
+        return jsonResponse(
+          {
+            id: 101,
+            equipe_id: 1,
+            poste_id: 7,
+            ordre: 10,
+            appliquer_jours_feries: true,
+            synced_assignments: 3,
+          },
+          200,
+        );
+      }
+      return jsonResponse({ detail: `Unexpected URL: ${method} ${url}` }, 500);
+    });
+
+    const user = userEvent.setup();
+    renderWithRouter("/admin/equipes");
+
+    expect(await screen.findByText("Chimistes")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Composition/i }));
+    const dialog = await screen.findByRole("dialog", { name: /Composition/i });
+
+    // Les deux instances sont désambiguïsées (#1 et #2) et le poste reste sélectionnable
+    expect(await within(dialog).findByText("Chimiste #1")).toBeInTheDocument();
+    expect(within(dialog).getByText("Chimiste #2")).toBeInTheDocument();
+    const attachSelect = within(dialog).getByLabelText("Sélectionner un poste à associer");
+    expect(within(attachSelect).getByRole("option", { name: "Chimiste" })).toBeInTheDocument();
+
+    // Déplier Chimiste #1 et cocher la case jours fériés
+    await user.click(
+      within(dialog).getByRole("button", { name: "Afficher le détail du poste Chimiste #1" }),
+    );
+    const checkbox = dialog.querySelector("#appliquer-jf-101") as HTMLInputElement;
+    expect(checkbox).not.toBeNull();
+    expect(checkbox).not.toBeChecked();
+    await user.click(checkbox);
+
+    await waitFor(() => {
+      const putCall = calledUrls.find(
+        (c) =>
+          c.method === "PUT" &&
+          c.url === "/api/v1/admin/equipes/1/equipe-postes/101",
+      );
+      expect(putCall).toBeTruthy();
+      expect(JSON.parse(putCall?.body ?? "{}")).toEqual({
+        appliquer_jours_feries: true,
+      });
+    });
+    expect(
+      await within(dialog).findByText(/Planning mis à jour \(3 créneau\(x\)\)/i),
+    ).toBeInTheDocument();
   });
 });
