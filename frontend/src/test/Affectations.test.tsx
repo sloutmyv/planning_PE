@@ -1102,4 +1102,64 @@ describe("Planning — Affectations périodiques (Bloc 3.1)", () => {
     });
     expect(assignmentsCall).toBeUndefined();
   });
+
+  it("recharge les équipes à l'ouverture de Nouvelle affectation plan", async () => {
+    const newTeam: Team = {
+      id: 105,
+      nom: "Équipe Nouméa Nuit",
+      description: null,
+      departement_id: 10,
+      departement_nom: "Conduite",
+      service_id: 1,
+      service_nom: "Centrale Nouméa",
+      ordre: 3,
+      couleur: "#6366F1",
+      manager_id: null,
+      manager_nom: null,
+      effectif_cible: 4,
+      postes_count: 1,
+      agents_count: 0,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+
+    let equipeFetchCount = 0;
+    const baseMock = setupDefaultFetchMock();
+    const currentImpl = baseMock.getMockImplementation()!;
+    baseMock.mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith("/api/v1/admin/equipes") && !url.includes("/composition")) {
+        equipeFetchCount += 1;
+        const items = equipeFetchCount === 1 ? TEAMS : [...TEAMS, newTeam];
+        return jsonResponse({
+          items,
+          total: items.length,
+          page: 1,
+          page_size: 200,
+          pages: 1,
+        });
+      }
+      return currentImpl(input, init);
+    });
+
+    const user = userEvent.setup();
+    renderWithRouter("/admin/affectations");
+    await screen.findByText("Jean Dupont");
+
+    await user.click(screen.getByRole("tab", { name: /Plans → Postes/i }));
+    await screen.findByText("Cycle 3x8 Nouméa");
+
+    await user.click(screen.getByRole("button", { name: /Nouvelle affectation plan/i }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Nouvelle affectation plan",
+    });
+
+    await user.selectOptions(within(dialog).getByLabelText("Service"), "1");
+    const equipeSelect = within(dialog).getByLabelText("Équipe");
+    expect(
+      await within(equipeSelect).findByRole("option", {
+        name: "Équipe Nouméa Nuit (Conduite)",
+      }),
+    ).toBeInTheDocument();
+  });
 });

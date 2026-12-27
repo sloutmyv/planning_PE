@@ -20,6 +20,7 @@ import {
   createPlanPosteAffectation,
   deleteAgentPosteAffectation,
   deletePlanPosteAffectation,
+  fetchAllPages,
   generatePlanning,
   getTeamComposition,
   listAffectations,
@@ -195,6 +196,7 @@ export default function AffectationsPage() {
 
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [refError, setRefError] = useState<string | null>(null);
 
   // Modale Agent -> Poste
   const [isAgentModalOpen, setIsAgentModalOpen] = useState(false);
@@ -262,47 +264,74 @@ export default function AffectationsPage() {
     null,
   );
 
-  // Chargement initial des référentiels
-  useEffect(() => {
-    let active = true;
+  // Chargement des référentiels (toutes pages)
+  const loadReferences = useCallback(async () => {
+    const [servicesRes, deptsRes, equipesRes, agentsRes, plansRes] =
+      await Promise.allSettled([
+        fetchAllPages(
+          (pageNum, pageSize) => listServices({ page: pageNum, page_size: pageSize }),
+          200,
+        ),
+        fetchAllPages(
+          (pageNum, pageSize) =>
+            listDepartements({
+              page: pageNum,
+              page_size: pageSize,
+              include_closed: true,
+            }),
+          200,
+        ),
+        fetchAllPages(
+          (pageNum, pageSize) => listEquipes({ page: pageNum, page_size: pageSize }),
+          200,
+        ),
+        fetchAllPages(
+          (pageNum, pageSize) => listAgents({ page: pageNum, page_size: pageSize }),
+          200,
+        ),
+        fetchAllPages(
+          (pageNum, pageSize) =>
+            listPlansRoulement({ page: pageNum, page_size: pageSize }),
+          200,
+        ),
+      ]);
 
-    async function loadReferences() {
-      const [servicesRes, deptsRes, equipesRes, agentsRes, plansRes] =
-        await Promise.allSettled([
-          listServices({ page: 1, page_size: 200 }),
-          listDepartements({ page: 1, page_size: 200, include_closed: true }),
-          listEquipes({ page: 1, page_size: 200 }),
-          listAgents({ page: 1, page_size: 200 }),
-          listPlansRoulement({ page: 1, page_size: 200 }),
-        ]);
-
-      if (!active) {
-        return;
-      }
-
-      if (servicesRes.status === "fulfilled") {
-        setServices(servicesRes.value.items);
-      }
-      if (deptsRes.status === "fulfilled") {
-        setDepartements(deptsRes.value.items);
-      }
-      if (equipesRes.status === "fulfilled") {
-        setEquipes(equipesRes.value.items);
-      }
-      if (agentsRes.status === "fulfilled") {
-        setAgents(agentsRes.value.items);
-      }
-      if (plansRes.status === "fulfilled") {
-        setPlans(plansRes.value.items);
-      }
+    const failures: string[] = [];
+    if (servicesRes.status === "fulfilled") {
+      setServices(servicesRes.value);
+    } else {
+      failures.push("services");
     }
-
-    void loadReferences();
-
-    return () => {
-      active = false;
-    };
+    if (deptsRes.status === "fulfilled") {
+      setDepartements(deptsRes.value);
+    } else {
+      failures.push("départements");
+    }
+    if (equipesRes.status === "fulfilled") {
+      setEquipes(equipesRes.value);
+    } else {
+      failures.push("équipes");
+    }
+    if (agentsRes.status === "fulfilled") {
+      setAgents(agentsRes.value);
+    } else {
+      failures.push("agents");
+    }
+    if (plansRes.status === "fulfilled") {
+      setPlans(plansRes.value);
+    } else {
+      failures.push("plans de roulement");
+    }
+    setRefError(
+      failures.length > 0
+        ? `Impossible de charger les référentiels : ${failures.join(", ")}.`
+        : null,
+    );
   }, []);
+
+  useEffect(() => {
+    void loadReferences();
+  }, [loadReferences]);
 
   // Mapping departement_id -> service_id pour filtrer équipes et plans par service
   const deptToServiceMap = useMemo(() => {
@@ -335,7 +364,9 @@ export default function AffectationsPage() {
     }
     const targetServiceId = Number(serviceFilter);
     return equipes.filter(
-      (team) => deptToServiceMap.get(team.departement_id) === targetServiceId,
+      (team) =>
+        (team.service_id ?? deptToServiceMap.get(team.departement_id)) ===
+        targetServiceId,
     );
   }, [equipes, serviceFilter, deptToServiceMap]);
 
@@ -346,7 +377,9 @@ export default function AffectationsPage() {
     }
     const targetServiceId = Number(agentForm.service_id);
     return equipes.filter(
-      (team) => deptToServiceMap.get(team.departement_id) === targetServiceId,
+      (team) =>
+        (team.service_id ?? deptToServiceMap.get(team.departement_id)) ===
+        targetServiceId,
     );
   }, [equipes, agentForm.service_id, deptToServiceMap]);
 
@@ -387,7 +420,9 @@ export default function AffectationsPage() {
     }
     const targetServiceId = Number(planForm.service_id);
     return equipes.filter(
-      (team) => deptToServiceMap.get(team.departement_id) === targetServiceId,
+      (team) =>
+        (team.service_id ?? deptToServiceMap.get(team.departement_id)) ===
+        targetServiceId,
     );
   }, [equipes, planForm.service_id, deptToServiceMap]);
 
@@ -530,8 +565,8 @@ export default function AffectationsPage() {
     if (equipeFilter) {
       const team = equipes.find((t) => String(t.id) === equipeFilter);
       if (team) {
-        const svcId = deptToServiceMap.get(team.departement_id);
-        if (svcId !== undefined) {
+        const svcId = team.service_id ?? deptToServiceMap.get(team.departement_id);
+        if (svcId !== undefined && svcId !== null) {
           return String(svcId);
         }
       }
@@ -541,6 +576,7 @@ export default function AffectationsPage() {
 
   // Ouverture modales création
   const openCreateAgentModal = () => {
+    void loadReferences();
     const initialServiceId = resolveInitialServiceId();
     setEditingAgentItem(null);
     setAgentForm({
@@ -556,6 +592,7 @@ export default function AffectationsPage() {
   };
 
   const openEditAgentModal = (item: AffectationAgentPoste) => {
+    void loadReferences();
     setEditingAgentItem(item);
     setAgentForm({
       service_id: String(item.service_id),
@@ -570,6 +607,7 @@ export default function AffectationsPage() {
   };
 
   const openCreatePlanModal = () => {
+    void loadReferences();
     const initialServiceId = resolveInitialServiceId();
     setEditingPlanItem(null);
     setPlanForm({
@@ -585,6 +623,7 @@ export default function AffectationsPage() {
   };
 
   const openEditPlanModal = (item: AffectationPlanPoste) => {
+    void loadReferences();
     setEditingPlanItem(item);
     setPlanForm({
       service_id: String(item.service_id),
@@ -899,7 +938,12 @@ export default function AffectationsPage() {
                 id={`tab-${tab.id}`}
                 aria-selected={isActive}
                 aria-controls={`panel-${tab.id}`}
-                onClick={() => setActiveTab(tab.id)}
+                onClick={() => {
+                  setActiveTab(tab.id);
+                  if (tab.id === "generation") {
+                    void loadReferences();
+                  }
+                }}
                 className={`inline-flex h-10 items-center gap-2 border-b-2 px-4 text-sm font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-blue-600 focus:ring-inset ${
                   isActive
                     ? "border-blue-600 text-blue-700"
@@ -1004,6 +1048,17 @@ export default function AffectationsPage() {
               </select>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Erreur de référentiels */}
+      {refError && (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
+          <span>{refError}</span>
         </div>
       )}
 
@@ -1966,7 +2021,9 @@ export default function AffectationsPage() {
                   <option value="">
                     {!agentForm.service_id
                       ? "Sélectionnez d'abord un service"
-                      : "Sélectionner une équipe"}
+                      : agentModalEquipes.length === 0
+                        ? "Aucune équipe pour ce service"
+                        : "Sélectionner une équipe"}
                   </option>
                   {agentModalEquipes.map((team) => (
                     <option key={team.id} value={team.id}>
@@ -2226,7 +2283,9 @@ export default function AffectationsPage() {
                   <option value="">
                     {!planForm.service_id
                       ? "Sélectionnez d'abord un service"
-                      : "Sélectionner une équipe"}
+                      : planModalEquipes.length === 0
+                        ? "Aucune équipe pour ce service"
+                        : "Sélectionner une équipe"}
                   </option>
                   {planModalEquipes.map((team) => (
                     <option key={team.id} value={team.id}>

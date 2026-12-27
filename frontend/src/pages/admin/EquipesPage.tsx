@@ -28,6 +28,7 @@ import {
   detachJourFerieFromTeamPoste,
   detachPosteFromTeam,
   extractDeletionBlockContext,
+  fetchAllPages,
   getTeamComposition,
   listAgents,
   listDepartements,
@@ -176,6 +177,7 @@ export default function EquipesPage() {
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [refError, setRefError] = useState<string | null>(null);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingTeam, setEditingTeam] = useState<Team | null>(null);
@@ -220,42 +222,47 @@ export default function EquipesPage() {
 
   const loadAllEquipes = useCallback(async () => {
     try {
-      const response = await listEquipes({ page: 1, page_size: 200 });
-      setAllEquipes(response.items);
+      const items = await fetchAllPages(
+        (pageNum, pageSize) => listEquipes({ page: pageNum, page_size: pageSize }),
+        200,
+      );
+      setAllEquipes(items);
     } catch {
       // Utilisé uniquement pour la réaffectation lors d'une suppression bloquée
     }
   }, []);
 
-  useEffect(() => {
-    let active = true;
-
-    async function loadReferences() {
-      try {
-        const [deptResponse, managerList] = await Promise.all([
-          listDepartements({ page: 1, page_size: 200 }),
-          listTeamManagers(),
-        ]);
-        if (active) {
-          setDepartements(deptResponse.items);
-          setManagers(managerList);
-        }
-      } catch {
-        // Les erreurs de liste principale sont gérées séparément
-      } finally {
-        if (active) {
-          setDeptsLoaded(true);
-        }
-      }
+  const loadReferences = useCallback(async () => {
+    const [deptRes, managerRes] = await Promise.allSettled([
+      fetchAllPages(
+        (pageNum, pageSize) => listDepartements({ page: pageNum, page_size: pageSize }),
+        200,
+      ),
+      listTeamManagers(),
+    ]);
+    const failures: string[] = [];
+    if (deptRes.status === "fulfilled") {
+      setDepartements(deptRes.value);
+    } else {
+      failures.push("départements");
     }
+    if (managerRes.status === "fulfilled") {
+      setManagers(managerRes.value);
+    } else {
+      failures.push("managers");
+    }
+    setRefError(
+      failures.length > 0
+        ? `Impossible de charger les référentiels : ${failures.join(", ")}.`
+        : null,
+    );
+    setDeptsLoaded(true);
+  }, []);
 
+  useEffect(() => {
     void loadReferences();
     void loadAllEquipes();
-
-    return () => {
-      active = false;
-    };
-  }, [loadAllEquipes]);
+  }, [loadReferences, loadAllEquipes]);
 
   const fetchEquipes = useCallback(async () => {
     setLoading(true);
@@ -281,7 +288,15 @@ export default function EquipesPage() {
     void fetchEquipes();
   }, [fetchEquipes]);
 
-  const missingDeptPrerequisite = deptsLoaded && departements.length === 0;
+  const departementsById = useMemo(() => {
+    const map = new Map<number, Departement>();
+    for (const dept of departements) {
+      map.set(dept.id, dept);
+    }
+    return map;
+  }, [departements]);
+
+  const missingDeptPrerequisite = deptsLoaded && !refError && departements.length === 0;
 
   const reassignOptions = useMemo(() => {
     if (!deletingTeam) {
@@ -318,26 +333,70 @@ export default function EquipesPage() {
     async (team: Team) => {
       setCompositionLoading(true);
       setCompositionError(null);
-      const teamServiceId = departements.find((d) => d.id === team.departement_id)?.service_id;
+      const teamServiceId =
+        team.service_id ?? departementsById.get(team.departement_id)?.service_id ?? undefined;
       try {
-        const [comp, postesRes, agentsRes, plansRes, jfRes] = await Promise.all([
+        const [comp, postesRes, agentsRes, plansRes, jfRes] = await Promise.allSettled([
           getTeamComposition(team.id),
-          listPostes({ page: 1, page_size: 200 }),
-          listAgents({ page: 1, page_size: 200 }),
-          listPlansRoulement({ service_id: teamServiceId, page: 1, page_size: 200 }),
-          listJoursFeries({
-            service_id: teamServiceId,
-            include_global: true,
-            page: 1,
-            page_size: 200,
-          }),
+          fetchAllPages(
+            (pageNum, pageSize) => listPostes({ page: pageNum, page_size: pageSize }),
+            200,
+          ),
+          fetchAllPages(
+            (pageNum, pageSize) => listAgents({ page: pageNum, page_size: pageSize }),
+            200,
+          ),
+          fetchAllPages(
+            (pageNum, pageSize) =>
+              listPlansRoulement({
+                service_id: teamServiceId,
+                page: pageNum,
+                page_size: pageSize,
+              }),
+            200,
+          ),
+          fetchAllPages(
+            (pageNum, pageSize) =>
+              listJoursFeries({
+                service_id: teamServiceId,
+                include_global: true,
+                page: pageNum,
+                page_size: pageSize,
+              }),
+            200,
+          ),
         ]);
-        setComposition(comp);
-        syncPosteOrderState(comp);
-        setAllPostes(postesRes.items);
-        setAllAgents(agentsRes.items);
-        setAllPlans(plansRes.items);
-        setAllJoursFeries(jfRes.items);
+        if (comp.status === "rejected") {
+          throw comp.reason;
+        }
+        setComposition(comp.value);
+        syncPosteOrderState(comp.value);
+        const failures: string[] = [];
+        if (postesRes.status === "fulfilled") {
+          setAllPostes(postesRes.value);
+        } else {
+          failures.push("postes");
+        }
+        if (agentsRes.status === "fulfilled") {
+          setAllAgents(agentsRes.value);
+        } else {
+          failures.push("agents");
+        }
+        if (plansRes.status === "fulfilled") {
+          setAllPlans(plansRes.value);
+        } else {
+          failures.push("plans de roulement");
+        }
+        if (jfRes.status === "fulfilled") {
+          setAllJoursFeries(jfRes.value);
+        } else {
+          failures.push("jours fériés");
+        }
+        if (failures.length > 0) {
+          setCompositionError(
+            `Certaines listes n'ont pas pu être actualisées : ${failures.join(", ")}.`,
+          );
+        }
       } catch (err) {
         setCompositionError(
           getErrorMessage(err, "Impossible de charger la composition de l'équipe."),
@@ -346,7 +405,7 @@ export default function EquipesPage() {
         setCompositionLoading(false);
       }
     },
-    [departements, syncPosteOrderState],
+    [departementsById, syncPosteOrderState],
   );
 
   const toggleTeamExpand = useCallback(
@@ -769,6 +828,7 @@ export default function EquipesPage() {
     if (missingDeptPrerequisite) {
       return;
     }
+    void loadReferences();
     const source = allEquipes.length > 0 ? allEquipes : equipes;
     setEditingTeam(null);
     setForm({
@@ -781,6 +841,7 @@ export default function EquipesPage() {
   };
 
   const openEditModal = (team: Team) => {
+    void loadReferences();
     setEditingTeam(team);
     setForm({
       nom: team.nom,
@@ -1011,12 +1072,23 @@ export default function EquipesPage() {
             <option value="">Tous les départements</option>
             {departements.map((dept) => (
               <option key={dept.id} value={dept.id}>
+                {dept.service_nom ? `${dept.service_nom} — ` : ""}
                 {dept.nom} ({dept.code})
               </option>
             ))}
           </select>
         </div>
       </div>
+
+      {refError && (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+        >
+          <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0 text-amber-600" aria-hidden="true" />
+          <span>{refError}</span>
+        </div>
+      )}
 
       {error && (
         <div
@@ -1155,7 +1227,16 @@ export default function EquipesPage() {
                           )}
                         </td>
                         <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
-                          {team.departement_nom ?? `Département #${team.departement_id}`}
+                          <div className="text-slate-900">
+                            {team.departement_nom ?? `Département #${team.departement_id}`}
+                          </div>
+                          {(team.service_nom ??
+                            departementsById.get(team.departement_id)?.service_nom) && (
+                            <div className="text-xs text-slate-500">
+                              {team.service_nom ??
+                                departementsById.get(team.departement_id)?.service_nom}
+                            </div>
+                          )}
                         </td>
                         <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
                           {team.manager_nom ?? "—"}
@@ -1362,6 +1443,7 @@ export default function EquipesPage() {
                 <option value="">Sélectionner un département...</option>
                 {departements.map((dept) => (
                   <option key={dept.id} value={dept.id}>
+                    {dept.service_nom ? `${dept.service_nom} — ` : ""}
                     {dept.nom} ({dept.code})
                   </option>
                 ))}

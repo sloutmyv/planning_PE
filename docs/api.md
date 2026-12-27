@@ -751,7 +751,7 @@ Gestion départements. **Prérequis** : ≥ 1 Service.
 
 Gestion équipes. **Prérequis** : ≥ 1 Département.
 
-**Champs** : nom (unique par `(departement_id, nom)`), description, departement_id, couleur, `ordre` (`int >= 0`, saisie libre `step=1`, défaut `10`), manager_id, effectif_cible (tri : `(ordre ASC, nom ASC, id ASC)` ; `code`, `date_cloture` et filtre `include_closed` retirés)
+**Champs** : nom (unique par `(departement_id, nom)`), description, departement_id, departement_nom, `service_id`, `service_nom`, couleur, `ordre` (`int >= 0`, saisie libre `step=1`, défaut `10`), manager_id, effectif_cible (tri : `(ordre ASC, nom ASC, id ASC)` ; filtre query param `service_id` disponible sur `GET /admin/equipes` ; `code`, `date_cloture` et filtre `include_closed` retirés)
 
 #### Composition d'équipe (`EquipePoste`, `AffectationAgentPoste`, `AffectationPlanPoste`, `equipe_poste_jours_feries`)
 

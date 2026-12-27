@@ -95,6 +95,8 @@ class TeamOut(BaseModel):
     description: str | None = None
     departement_id: int
     departement_nom: str | None = None
+    service_id: int | None = None
+    service_nom: str | None = None
     couleur: str | None = None
     ordre: int
     manager_id: int | None = None

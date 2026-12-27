@@ -10,6 +10,7 @@ import {
   deleteDepartement,
   detachDepartementLinks,
   extractDeletionBlockContext,
+  fetchAllPages,
   listDepartements,
   listServices,
   updateDepartement,
@@ -86,38 +87,34 @@ export default function DepartementsPage() {
 
   const loadAllDepartements = useCallback(async () => {
     try {
-      const response = await listDepartements({ page: 1, page_size: 200 });
-      setAllDepartements(response.items);
+      const items = await fetchAllPages(
+        (pageNum, pageSize) => listDepartements({ page: pageNum, page_size: pageSize }),
+        200,
+      );
+      setAllDepartements(items);
     } catch {
       // Utilisé uniquement pour la réaffectation lors d'une suppression bloquée
     }
   }, []);
 
-  useEffect(() => {
-    let active = true;
-
-    async function loadServices() {
-      try {
-        const response = await listServices({ page: 1, page_size: 200 });
-        if (active) {
-          setServices(response.items);
-        }
-      } catch {
-        // Les erreurs de liste principale sont gérées séparément
-      } finally {
-        if (active) {
-          setServicesLoaded(true);
-        }
-      }
+  const loadServices = useCallback(async () => {
+    try {
+      const items = await fetchAllPages(
+        (pageNum, pageSize) => listServices({ page: pageNum, page_size: pageSize }),
+        200,
+      );
+      setServices(items);
+    } catch {
+      // Les erreurs de liste principale sont gérées séparément
+    } finally {
+      setServicesLoaded(true);
     }
+  }, []);
 
+  useEffect(() => {
     void loadServices();
     void loadAllDepartements();
-
-    return () => {
-      active = false;
-    };
-  }, [loadAllDepartements]);
+  }, [loadServices, loadAllDepartements]);
 
   const fetchDepartements = useCallback(async () => {
     setLoading(true);
@@ -175,6 +172,7 @@ export default function DepartementsPage() {
     if (missingServicePrerequisite) {
       return;
     }
+    void loadServices();
     const source = allDepartements.length > 0 ? allDepartements : departements;
     setEditingDepartement(null);
     setForm({
@@ -187,6 +185,7 @@ export default function DepartementsPage() {
   };
 
   const openEditModal = (departement: Departement) => {
+    void loadServices();
     setEditingDepartement(departement);
     setForm({
       code: departement.code,

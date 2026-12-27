@@ -157,7 +157,9 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
     expect(await screen.findByText("Aucune équipe trouvée.")).toBeInTheDocument();
 
     await waitFor(() => {
-      expect(screen.getByRole("option", { name: /Production \(PROD\)/i })).toBeInTheDocument();
+      expect(
+        screen.getByRole("option", { name: "Centrale Nouméa — Production (PROD)" }),
+      ).toBeInTheDocument();
     });
 
     await user.click(screen.getByRole("button", { name: /Nouvelle équipe/i }));
@@ -168,6 +170,9 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
     expect(ordreInput).toHaveAttribute("step", "1");
     expect(within(dialog).queryByLabelText(/^Code/i)).not.toBeInTheDocument();
     expect(within(dialog).queryByLabelText(/Date de clôture/i)).not.toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("option", { name: "Centrale Nouméa — Production (PROD)" }),
+    ).toBeInTheDocument();
     await user.type(within(dialog).getByLabelText(/Nom/i), "Équipe Quart A");
     await user.selectOptions(within(dialog).getByLabelText(/^Département/i), "10");
     await user.selectOptions(within(dialog).getByLabelText(/^Manager$/i), "5");
@@ -176,6 +181,7 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
     await user.click(within(dialog).getByRole("button", { name: "Créer" }));
 
     expect(await screen.findByText("Équipe Quart A")).toBeInTheDocument();
+    expect(screen.getByText("Centrale Nouméa")).toBeInTheDocument();
     expect(screen.queryByRole("columnheader", { name: "Code" })).not.toBeInTheDocument();
     expect(screen.queryByRole("columnheader", { name: "Date clôture" })).not.toBeInTheDocument();
     expect(screen.queryByRole("columnheader", { name: "Postes / Agents" })).not.toBeInTheDocument();

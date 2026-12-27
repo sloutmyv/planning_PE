@@ -9,6 +9,7 @@ import {
   deleteJourFerie,
   detachJourFerieLinks,
   extractDeletionBlockContext,
+  fetchAllPages,
   listJoursFeries,
   listServices,
   updateJourFerie,
@@ -84,26 +85,21 @@ export default function JoursFeriesPage() {
   const [blockedContext, setBlockedContext] = useState<DeletionBlockContext | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
-  useEffect(() => {
-    let active = true;
-
-    async function loadServices() {
-      try {
-        const response = await listServices({ page: 1, page_size: 200 });
-        if (active) {
-          setServices(response.items);
-        }
-      } catch {
-        // Les erreurs de liste principale sont gérées séparément
-      }
+  const loadServices = useCallback(async () => {
+    try {
+      const items = await fetchAllPages(
+        (pageNum, pageSize) => listServices({ page: pageNum, page_size: pageSize }),
+        200,
+      );
+      setServices(items);
+    } catch {
+      // Les erreurs de liste principale sont gérées séparément
     }
-
-    void loadServices();
-
-    return () => {
-      active = false;
-    };
   }, []);
+
+  useEffect(() => {
+    void loadServices();
+  }, [loadServices]);
 
   const fetchAnnuels = useCallback(async () => {
     setLoadingAnnuel(true);
@@ -174,6 +170,7 @@ export default function JoursFeriesPage() {
   };
 
   const openCreateModal = (type: TypeJourFerie) => {
+    void loadServices();
     setEditingItem(null);
     setForm({
       ...INITIAL_FORM_STATE,
@@ -185,6 +182,7 @@ export default function JoursFeriesPage() {
   };
 
   const openEditModal = (item: JourFerie) => {
+    void loadServices();
     setEditingItem(item);
     setForm({
       nom: item.nom,

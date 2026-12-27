@@ -10,6 +10,7 @@ import {
   createPlanJournalier,
   deletePlanJournalier,
   extractDeletionBlockContext,
+  fetchAllPages,
   listPlansJournalier,
   listServices,
   listTypesHoraire,
@@ -178,34 +179,32 @@ export default function PlansJournalierPage() {
   const [blockedContext, setBlockedContext] = useState<DeletionBlockContext | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
-  useEffect(() => {
-    let active = true;
-
-    async function loadOptions() {
-      try {
-        const [servicesRes, typesRes] = await Promise.all([
-          listServices({ page: 1, page_size: 200 }),
-          listTypesHoraire({ page: 1, page_size: 200 }),
-        ]);
-        if (active) {
-          setServices(servicesRes.items);
-          setShiftTypes(typesRes.items);
-        }
-      } catch {
-        // Les erreurs de liste principale sont gérées séparément
-      } finally {
-        if (active) {
-          setRefsLoaded(true);
-        }
+  const loadOptions = useCallback(async () => {
+    try {
+      const [servicesRes, typesRes] = await Promise.allSettled([
+        fetchAllPages(
+          (pageNum, pageSize) => listServices({ page: pageNum, page_size: pageSize }),
+          200,
+        ),
+        fetchAllPages(
+          (pageNum, pageSize) => listTypesHoraire({ page: pageNum, page_size: pageSize }),
+          200,
+        ),
+      ]);
+      if (servicesRes.status === "fulfilled") {
+        setServices(servicesRes.value);
       }
+      if (typesRes.status === "fulfilled") {
+        setShiftTypes(typesRes.value);
+      }
+    } finally {
+      setRefsLoaded(true);
     }
-
-    void loadOptions();
-
-    return () => {
-      active = false;
-    };
   }, []);
+
+  useEffect(() => {
+    void loadOptions();
+  }, [loadOptions]);
 
   const fetchPlans = useCallback(async () => {
     setLoading(true);
@@ -268,6 +267,7 @@ export default function PlansJournalierPage() {
     if (missingPrerequisite) {
       return;
     }
+    void loadOptions();
     setEditingPlan(null);
     setForm({
       ...INITIAL_FORM_STATE,
@@ -278,6 +278,7 @@ export default function PlansJournalierPage() {
   };
 
   const openEditModal = (plan: PlanJournalier) => {
+    void loadOptions();
     setEditingPlan(plan);
     setForm({
       nom: plan.nom,

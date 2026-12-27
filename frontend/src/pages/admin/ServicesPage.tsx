@@ -9,6 +9,7 @@ import {
   deleteService,
   detachServiceLinks,
   extractDeletionBlockContext,
+  fetchAllPages,
   listServices,
   updateService,
   type DeletionBlockContext,
@@ -72,8 +73,11 @@ export default function ServicesPage() {
 
   const fetchAllServices = useCallback(async () => {
     try {
-      const response = await listServices({ page: 1, page_size: 200 });
-      setAllServices(response.items);
+      const items = await fetchAllPages(
+        (pageNum, pageSize) => listServices({ page: pageNum, page_size: pageSize }),
+        200,
+      );
+      setAllServices(items);
     } catch {
       // Utilisé uniquement pour la réaffectation lors d'une suppression bloquée
     }

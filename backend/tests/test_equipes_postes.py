@@ -50,7 +50,21 @@ async def test_equipes_crud_lifecycle_and_managers(
     admin_auth_headers: dict[str, str],
     db_session: AsyncSession,
 ) -> None:
-    _, d1, d2 = await _create_service_and_departements(api_client, admin_auth_headers)
+    service, d1, d2 = await _create_service_and_departements(api_client, admin_auth_headers)
+    service2 = (
+        await api_client.post(
+            "/api/v1/admin/services",
+            headers=admin_auth_headers,
+            json={"code": "S_EQ2", "nom": "Service Secondaire"},
+        )
+    ).json()
+    d_s2 = (
+        await api_client.post(
+            "/api/v1/admin/departements",
+            headers=admin_auth_headers,
+            json={"code": "D3", "nom": "Exploitation", "service_id": service2["id"]},
+        )
+    ).json()
 
     active_mgr = User(
         matricule="MGR_ACT",
@@ -112,6 +126,8 @@ async def test_equipes_crud_lifecycle_and_managers(
     assert created["description"] is None
     assert created["departement_id"] == d1["id"]
     assert created["departement_nom"] == "Exploitation"
+    assert created["service_id"] == service["id"]
+    assert created["service_nom"] == "Service Équipes"
     assert created["couleur"] == "#10B981"
     assert created["ordre"] == 10
     assert created["manager_id"] == active_mgr.id
@@ -128,6 +144,8 @@ async def test_equipes_crud_lifecycle_and_managers(
     )
     assert get_resp.status_code == 200
     assert get_resp.json()["manager_nom"] == "Claire Dupont"
+    assert get_resp.json()["service_id"] == service["id"]
+    assert get_resp.json()["service_nom"] == "Service Équipes"
 
     # Update (change département, description, retire manager, effectif_cible)
     upd_resp = await api_client.put(
@@ -147,6 +165,8 @@ async def test_equipes_crud_lifecycle_and_managers(
     assert updated["nom"] == "Équipe Quart A Modifiée"
     assert updated["description"] == "Rotation 3x8"
     assert updated["departement_nom"] == "Maintenance"
+    assert updated["service_id"] == service["id"]
+    assert updated["service_nom"] == "Service Équipes"
     assert updated["ordre"] == 3
     assert updated["manager_id"] is None
     assert updated["manager_nom"] is None
@@ -180,7 +200,21 @@ async def test_equipes_constraints_filters_and_pagination(
     api_client: httpx.AsyncClient,
     admin_auth_headers: dict[str, str],
 ) -> None:
-    _, d1, d2 = await _create_service_and_departements(api_client, admin_auth_headers)
+    service, d1, d2 = await _create_service_and_departements(api_client, admin_auth_headers)
+    service2 = (
+        await api_client.post(
+            "/api/v1/admin/services",
+            headers=admin_auth_headers,
+            json={"code": "S_EQ2", "nom": "Service Secondaire"},
+        )
+    ).json()
+    d_s2 = (
+        await api_client.post(
+            "/api/v1/admin/departements",
+            headers=admin_auth_headers,
+            json={"code": "D3", "nom": "Exploitation", "service_id": service2["id"]},
+        )
+    ).json()
 
     # departement_id inexistant -> 404
     bad_dept = await api_client.post(
@@ -270,6 +304,36 @@ async def test_equipes_constraints_filters_and_pagination(
     assert by_dept.status_code == 200
     assert by_dept.json()["total"] == 2
 
+    # Filtre service_id (exclut l'équipe du service secondaire)
+    r_s2 = await api_client.post(
+        "/api/v1/admin/equipes",
+        headers=admin_auth_headers,
+        json={"nom": "Equipe S2", "departement_id": d_s2["id"], "ordre": 50},
+    )
+    assert r_s2.status_code == 201
+    assert r_s2.json()["service_id"] == service2["id"]
+    assert r_s2.json()["service_nom"] == "Service Secondaire"
+
+    by_svc1 = await api_client.get(
+        f"/api/v1/admin/equipes?service_id={service['id']}",
+        headers=admin_auth_headers,
+    )
+    assert by_svc1.status_code == 200
+    assert by_svc1.json()["total"] == 3
+    assert all(
+        item["service_id"] == service["id"]
+        and item["service_nom"] == "Service Équipes"
+        for item in by_svc1.json()["items"]
+    )
+
+    by_svc2 = await api_client.get(
+        f"/api/v1/admin/equipes?service_id={service2['id']}",
+        headers=admin_auth_headers,
+    )
+    assert by_svc2.status_code == 200
+    assert by_svc2.json()["total"] == 1
+    assert by_svc2.json()["items"][0]["nom"] == "Equipe S2"
+
     # Filtre search sur nom
     by_search = await api_client.get(
         "/api/v1/admin/equipes?search=gam",
@@ -286,7 +350,7 @@ async def test_equipes_constraints_filters_and_pagination(
     )
     assert page_resp.status_code == 200
     body = page_resp.json()
-    assert body["total"] == 3
+    assert body["total"] == 4
     assert body["page"] == 1
     assert body["page_size"] == 2
     assert body["pages"] == 2

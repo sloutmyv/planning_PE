@@ -19,6 +19,7 @@ import {
   deletePlanRoulement,
   detachPlanRoulementLinks,
   extractDeletionBlockContext,
+  fetchAllPages,
   listPlansJournalier,
   listPlansRoulement,
   listServices,
@@ -188,38 +189,37 @@ export default function PlansRoulementPage() {
   const [blockedContext, setBlockedContext] = useState<DeletionBlockContext | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
-  useEffect(() => {
-    let active = true;
-
-    async function loadPrerequisites() {
-      try {
-        const [servicesRes, eligibleRes] = await Promise.all([
-          listServices({ page: 1, page_size: 200 }),
-          listPlansJournalier({
-            utilisable_dans_roulement: true,
-            page: 1,
-            page_size: 200,
-          }),
-        ]);
-        if (active) {
-          setServices(servicesRes.items);
-          setGlobalEligibleCount(eligibleRes.items.length);
-        }
-      } catch {
-        // Les erreurs de liste principale sont gérées séparément
-      } finally {
-        if (active) {
-          setPrereqsLoaded(true);
-        }
+  const loadPrerequisites = useCallback(async () => {
+    try {
+      const [servicesRes, eligibleRes] = await Promise.allSettled([
+        fetchAllPages(
+          (pageNum, pageSize) => listServices({ page: pageNum, page_size: pageSize }),
+          200,
+        ),
+        fetchAllPages(
+          (pageNum, pageSize) =>
+            listPlansJournalier({
+              utilisable_dans_roulement: true,
+              page: pageNum,
+              page_size: pageSize,
+            }),
+          200,
+        ),
+      ]);
+      if (servicesRes.status === "fulfilled") {
+        setServices(servicesRes.value);
       }
+      if (eligibleRes.status === "fulfilled") {
+        setGlobalEligibleCount(eligibleRes.value.length);
+      }
+    } finally {
+      setPrereqsLoaded(true);
     }
-
-    void loadPrerequisites();
-
-  return () => {
-      active = false;
-    };
   }, []);
+
+  useEffect(() => {
+    void loadPrerequisites();
+  }, [loadPrerequisites]);
 
   const fetchPlans = useCallback(async () => {
     setLoading(true);
@@ -263,17 +263,21 @@ export default function PlansRoulementPage() {
 
     async function loadEligiblePlans() {
       try {
-        const response = await listPlansJournalier({
-          service_id: serviceId,
-          utilisable_dans_roulement: true,
-          page: 1,
-          page_size: 200,
-        });
+        const items = await fetchAllPages(
+          (pageNum, pageSize) =>
+            listPlansJournalier({
+              service_id: serviceId,
+              utilisable_dans_roulement: true,
+              page: pageNum,
+              page_size: pageSize,
+            }),
+          200,
+        );
         if (!active) {
           return;
         }
-        setEligiblePlans(response.items);
-        const validIds = new Set(response.items.map((p) => p.id));
+        setEligiblePlans(items);
+        const validIds = new Set(items.map((p) => p.id));
         setSequence((prev) =>
           prev.map((week) => ({
             ...week,
@@ -423,6 +427,7 @@ export default function PlansRoulementPage() {
     if (missingPrerequisite) {
       return;
     }
+    void loadPrerequisites();
     setEditingPlan(null);
     setForm({
       ...INITIAL_FORM_STATE,
@@ -435,6 +440,7 @@ export default function PlansRoulementPage() {
   };
 
   const openEditModal = (plan: PlanRoulement) => {
+    void loadPrerequisites();
     setEditingPlan(plan);
     setForm({
       nom: plan.nom,

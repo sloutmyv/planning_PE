@@ -17,6 +17,7 @@ from app.models.equipe_poste_jour_ferie import EquipePosteJourFerie
 from app.models.jour_ferie import JourFerie, TypeJourFerie
 from app.models.plan_roulement import PlanRoulement
 from app.models.poste import Poste
+from app.models.service import Service
 from app.models.team import Team
 from app.models.user import User
 from app.schemas.common import PaginatedResponse, build_paginated
@@ -64,6 +65,8 @@ def _to_out(
     manager: User | None,
     postes_count: int = 0,
     agents_count: int = 0,
+    service_id: int | None = None,
+    service_nom: str | None = None,
 ) -> TeamOut:
     return TeamOut(
         id=team.id,
@@ -71,6 +74,8 @@ def _to_out(
         description=team.description,
         departement_id=team.departement_id,
         departement_nom=departement_nom,
+        service_id=service_id,
+        service_nom=service_nom,
         couleur=team.couleur,
         ordre=team.ordre,
         manager_id=team.manager_id,
@@ -190,21 +195,29 @@ async def list_equipes(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=200),
     search: str | None = Query(None),
+    service_id: int | None = Query(None),
     departement_id: int | None = Query(None),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[TeamOut]:
-    """Liste paginée des équipes avec filtres, département, responsable et compteurs."""
+    """Liste paginée des équipes avec filtres, département, service, responsable et compteurs."""
     filters = []
     if search is not None and search.strip():
         pattern = f"%{search.strip()}%"
         filters.append(Team.nom.ilike(pattern))
+    if service_id is not None:
+        filters.append(Departement.service_id == service_id)
     if departement_id is not None:
         filters.append(Team.departement_id == departement_id)
 
     count_stmt = select(func.count(Team.id))
+    if service_id is not None:
+        count_stmt = count_stmt.join(
+            Departement, Team.departement_id == Departement.id
+        )
     items_stmt = (
-        select(Team, Departement.nom, User)
+        select(Team, Departement.nom, Service.id, Service.nom, User)
         .join(Departement, Team.departement_id == Departement.id)
+        .join(Service, Departement.service_id == Service.id)
         .outerjoin(User, Team.manager_id == User.id)
     )
     if filters:
@@ -218,7 +231,7 @@ async def list_equipes(
         .limit(page_size)
     )
     rows = (await db.execute(items_stmt)).all()
-    team_ids = [team.id for team, _, _ in rows]
+    team_ids = [team.id for team, _, _, _, _ in rows]
     postes_counts, agents_counts = await _get_team_counts(db, team_ids)
 
     return build_paginated(
@@ -229,8 +242,10 @@ async def list_equipes(
                 manager,
                 postes_count=postes_counts.get(team.id, 0),
                 agents_count=agents_counts.get(team.id, 0),
+                service_id=svc_id,
+                service_nom=svc_nom,
             )
-            for team, dept_nom, manager in rows
+            for team, dept_nom, svc_id, svc_nom, manager in rows
         ],
         total=total,
         page=page,
@@ -245,15 +260,16 @@ async def get_equipe(
 ) -> TeamOut:
     """Retourne le détail d'une équipe par son identifiant."""
     result = await db.execute(
-        select(Team, Departement.nom, User)
+        select(Team, Departement.nom, Service.id, Service.nom, User)
         .join(Departement, Team.departement_id == Departement.id)
+        .join(Service, Departement.service_id == Service.id)
         .outerjoin(User, Team.manager_id == User.id)
         .where(Team.id == team_id)
     )
     row = result.one_or_none()
     if row is None:
         raise AppError(404, "Équipe introuvable", "NOT_FOUND", field="team_id")
-    team, dept_nom, manager = row
+    team, dept_nom, svc_id, svc_nom, manager = row
     postes_counts, agents_counts = await _get_team_counts(db, [team.id])
     return _to_out(
         team,
@@ -261,6 +277,8 @@ async def get_equipe(
         manager,
         postes_count=postes_counts.get(team.id, 0),
         agents_count=agents_counts.get(team.id, 0),
+        service_id=svc_id,
+        service_nom=svc_nom,
     )
 
 
@@ -271,6 +289,7 @@ async def create_equipe(
 ) -> TeamOut:
     """Crée une nouvelle équipe rattachée à un département existant."""
     departement = await _get_departement_or_404(db, payload.departement_id)
+    service = await db.get(Service, departement.service_id)
     manager: User | None = None
     if payload.manager_id is not None:
         manager = await _get_manager_or_404(db, payload.manager_id)
@@ -288,7 +307,13 @@ async def create_equipe(
             field="nom",
         ) from exc
     await db.refresh(team)
-    return _to_out(team, departement.nom, manager)
+    return _to_out(
+        team,
+        departement.nom,
+        manager,
+        service_id=departement.service_id,
+        service_nom=service.nom if service else None,
+    )
 
 
 @router.put("/{team_id}", response_model=TeamOut)
@@ -303,6 +328,7 @@ async def update_equipe(
 
     target_departement_id = updates.get("departement_id", team.departement_id)
     departement = await _get_departement_or_404(db, target_departement_id)
+    service = await db.get(Service, departement.service_id)
 
     target_manager_id = updates.get("manager_id", team.manager_id)
     manager: User | None = None
@@ -329,6 +355,8 @@ async def update_equipe(
         manager,
         postes_count=postes_counts.get(team.id, 0),
         agents_count=agents_counts.get(team.id, 0),
+        service_id=departement.service_id,
+        service_nom=service.nom if service else None,
     )
 
 

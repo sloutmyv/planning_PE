@@ -17,6 +17,7 @@ import {
   deleteAgent,
   detachAgentLinks,
   extractDeletionBlockContext,
+  fetchAllPages,
   getTeamComposition,
   listAgentAffectations,
   listAgents,
@@ -187,33 +188,49 @@ export default function AgentsPage() {
   const [transferPostesLoading, setTransferPostesLoading] = useState(false);
   const [transferError, setTransferError] = useState<string | null>(null);
   const [isTransferring, setIsTransferring] = useState(false);
+  const [refError, setRefError] = useState<string | null>(null);
+
+  const loadReferences = useCallback(async () => {
+    const [servicesRes, deptsRes, equipesRes] = await Promise.allSettled([
+      fetchAllPages(
+        (pageNum, pageSize) => listServices({ page: pageNum, page_size: pageSize }),
+        200,
+      ),
+      fetchAllPages(
+        (pageNum, pageSize) => listDepartements({ page: pageNum, page_size: pageSize }),
+        200,
+      ),
+      fetchAllPages(
+        (pageNum, pageSize) => listEquipes({ page: pageNum, page_size: pageSize }),
+        200,
+      ),
+    ]);
+    const failures: string[] = [];
+    if (servicesRes.status === "fulfilled") {
+      setServices(servicesRes.value);
+    } else {
+      failures.push("services");
+    }
+    if (deptsRes.status === "fulfilled") {
+      setDepartements(deptsRes.value);
+    } else {
+      failures.push("départements");
+    }
+    if (equipesRes.status === "fulfilled") {
+      setEquipes(equipesRes.value);
+    } else {
+      failures.push("équipes");
+    }
+    setRefError(
+      failures.length > 0
+        ? `Impossible de charger les référentiels : ${failures.join(", ")}.`
+        : null,
+    );
+  }, []);
 
   useEffect(() => {
-    let active = true;
-
-    async function loadReferences() {
-      try {
-        const [servicesRes, deptsRes, equipesRes] = await Promise.all([
-          listServices({ page: 1, page_size: 200 }),
-          listDepartements({ page: 1, page_size: 200 }),
-          listEquipes({ page: 1, page_size: 200 }),
-        ]);
-        if (active) {
-          setServices(servicesRes.items);
-          setDepartements(deptsRes.items);
-          setEquipes(equipesRes.items);
-        }
-      } catch {
-        // Les erreurs de liste principale sont gérées séparément
-      }
-    }
-
     void loadReferences();
-
-    return () => {
-      active = false;
-    };
-  }, []);
+  }, [loadReferences]);
 
   const fetchAgents = useCallback(async () => {
     setLoading(true);
@@ -241,6 +258,14 @@ export default function AgentsPage() {
     void fetchAgents();
   }, [fetchAgents]);
 
+  const deptById = useMemo(() => {
+    const map = new Map<number, Departement>();
+    for (const dept of departements) {
+      map.set(dept.id, dept);
+    }
+    return map;
+  }, [departements]);
+
   const filteredDepartements = useMemo(() => {
     if (!form.service_id) {
       return departements;
@@ -250,12 +275,19 @@ export default function AgentsPage() {
   }, [departements, form.service_id]);
 
   const filteredEquipes = useMemo(() => {
-    if (!form.departement_id) {
-      return equipes;
+    if (form.departement_id) {
+      const deptId = Number(form.departement_id);
+      return equipes.filter((eq) => eq.departement_id === deptId);
     }
-    const deptId = Number(form.departement_id);
-    return equipes.filter((eq) => eq.departement_id === deptId);
-  }, [equipes, form.departement_id]);
+    if (form.service_id) {
+      const serviceId = Number(form.service_id);
+      return equipes.filter((eq) => {
+        const eqServiceId = eq.service_id ?? deptById.get(eq.departement_id)?.service_id;
+        return eqServiceId === serviceId;
+      });
+    }
+    return equipes;
+  }, [equipes, deptById, form.departement_id, form.service_id]);
 
   const transferFilteredDepartements = useMemo(() => {
     if (!transferForm.service_id) {
@@ -273,11 +305,15 @@ export default function AgentsPage() {
     if (!transferForm.service_id) {
       return [];
     }
+    const serviceId = Number(transferForm.service_id);
     const serviceDeptIds = new Set(transferFilteredDepartements.map((dept) => dept.id));
-    return equipes.filter((eq) => serviceDeptIds.has(eq.departement_id));
+    return equipes.filter(
+      (eq) => eq.service_id === serviceId || serviceDeptIds.has(eq.departement_id),
+    );
   }, [equipes, transferFilteredDepartements, transferForm.departement_id, transferForm.service_id]);
 
   const openTransferModal = (agent: Agent) => {
+    void loadReferences();
     const today = getTodayIso();
     setSuccessMessage(null);
     setTransferringAgent(agent);
@@ -442,6 +478,7 @@ export default function AgentsPage() {
   };
 
   const openCreateModal = () => {
+    void loadReferences();
     setEditingAgent(null);
     setForm(INITIAL_FORM_STATE);
     setFormError(null);
@@ -449,6 +486,7 @@ export default function AgentsPage() {
   };
 
   const openEditModal = (agent: Agent) => {
+    void loadReferences();
     setEditingAgent(agent);
     setForm({
       matricule: agent.matricule,
@@ -488,8 +526,20 @@ export default function AgentsPage() {
         )
           ? ""
           : prev.departement_id;
+      const selectedTeam = prev.equipe_id
+        ? equipes.find((e) => String(e.id) === prev.equipe_id)
+        : undefined;
+      const selectedTeamServiceId = selectedTeam
+        ? (selectedTeam.service_id ?? deptById.get(selectedTeam.departement_id)?.service_id)
+        : undefined;
       const nextEquipeId =
-        prev.equipe_id && nextDeptId !== prev.departement_id ? "" : prev.equipe_id;
+        prev.equipe_id &&
+        ((nextDeptId && selectedTeam && String(selectedTeam.departement_id) !== nextDeptId) ||
+          (serviceId &&
+            selectedTeamServiceId !== undefined &&
+            String(selectedTeamServiceId) !== serviceId))
+          ? ""
+          : prev.equipe_id;
       return {
         ...prev,
         service_id: serviceId,
@@ -501,6 +551,9 @@ export default function AgentsPage() {
 
   const handleDepartementChange = (departementId: string) => {
     setForm((prev) => {
+      const dept = departementId ? deptById.get(Number(departementId)) : undefined;
+      const nextServiceId =
+        !prev.service_id && dept ? String(dept.service_id) : prev.service_id;
       const nextEquipeId =
         prev.equipe_id &&
         departementId &&
@@ -511,8 +564,32 @@ export default function AgentsPage() {
           : prev.equipe_id;
       return {
         ...prev,
+        service_id: nextServiceId,
         departement_id: departementId,
         equipe_id: nextEquipeId,
+      };
+    });
+  };
+
+  const handleEquipeChange = (equipeId: string) => {
+    setForm((prev) => {
+      if (!equipeId) {
+        return { ...prev, equipe_id: "" };
+      }
+      const team = equipes.find((e) => String(e.id) === equipeId);
+      if (!team) {
+        return { ...prev, equipe_id: equipeId };
+      }
+      const dept = deptById.get(team.departement_id);
+      const nextDeptId = prev.departement_id || String(team.departement_id);
+      const teamServiceId = team.service_id ?? dept?.service_id;
+      const nextServiceId =
+        prev.service_id || (teamServiceId !== undefined ? String(teamServiceId) : "");
+      return {
+        ...prev,
+        service_id: nextServiceId,
+        departement_id: nextDeptId,
+        equipe_id: equipeId,
       };
     });
   };
@@ -747,6 +824,16 @@ export default function AgentsPage() {
             aria-hidden="true"
           />
           <span>{successMessage}</span>
+        </div>
+      )}
+
+      {refError && (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+        >
+          <AlertCircle className="h-4 w-4 mt-0.5 shrink-0 text-amber-600" aria-hidden="true" />
+          <span>{refError}</span>
         </div>
       )}
 
@@ -1170,6 +1257,7 @@ export default function AgentsPage() {
                   <option value="">— Aucun département —</option>
                   {filteredDepartements.map((dept) => (
                     <option key={dept.id} value={dept.id}>
+                      {!form.service_id && dept.service_nom ? `${dept.service_nom} — ` : ""}
                       {dept.nom} ({dept.code})
                     </option>
                   ))}
@@ -1183,17 +1271,27 @@ export default function AgentsPage() {
                 <select
                   id="agent-equipe"
                   value={form.equipe_id}
-                  onChange={(event) =>
-                    setForm((prev) => ({ ...prev, equipe_id: event.target.value }))
-                  }
+                  onChange={(event) => handleEquipeChange(event.target.value)}
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
                 >
                   <option value="">— Aucune équipe —</option>
-                  {filteredEquipes.map((team) => (
-                    <option key={team.id} value={team.id}>
-                      {team.nom}
-                    </option>
-                  ))}
+                  {filteredEquipes.map((team) => {
+                    const dept = deptById.get(team.departement_id);
+                    const deptLabel = team.departement_nom ?? dept?.nom ?? null;
+                    const serviceLabel =
+                      team.service_nom ?? dept?.service_nom ?? null;
+                    const context = !form.departement_id
+                      ? [deptLabel, !form.service_id ? serviceLabel : null]
+                          .filter(Boolean)
+                          .join(" · ")
+                      : "";
+                    return (
+                      <option key={team.id} value={team.id}>
+                        {team.nom}
+                        {context ? ` (${context})` : ""}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
             </div>
@@ -1431,6 +1529,9 @@ export default function AgentsPage() {
                 {transferFilteredEquipes.map((team) => (
                   <option key={team.id} value={team.id}>
                     {team.nom}
+                    {!transferForm.departement_id && team.departement_nom
+                      ? ` (${team.departement_nom})`
+                      : ""}
                   </option>
                 ))}
               </select>

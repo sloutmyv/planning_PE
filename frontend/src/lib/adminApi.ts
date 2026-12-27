@@ -124,6 +124,8 @@ export interface Team {
   description: string | null;
   departement_id: number;
   departement_nom: string | null;
+  service_id?: number | null;
+  service_nom?: string | null;
   ordre: number;
   couleur: string | null;
   manager_id: number | null;
@@ -346,6 +348,7 @@ export interface ListEquipesParams {
   page?: number;
   page_size?: number;
   search?: string;
+  service_id?: number;
   departement_id?: number;
 }
 
@@ -589,6 +592,7 @@ export async function listEquipes(
     page: params.page,
     page_size: params.page_size,
     search: params.search,
+    service_id: params.service_id,
     departement_id: params.departement_id,
   });
   return apiFetch<PaginatedResponse<Team>>(`/admin/equipes${qs}`);

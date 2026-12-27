@@ -588,4 +588,185 @@ describe("Planning PE — CRUD Agents simplifié", () => {
       expect(listCalls).toBe(2);
     });
   });
+
+  it("désambiguïse les départements homonymes, filtre les équipes par service seul et recharge les équipes à l'ouverture de la modal", async () => {
+    const services: Service[] = [
+      {
+        id: 1,
+        code: "PRNY",
+        nom: "Centrale Prony",
+        fuseau_horaire: "Pacific/Noumea",
+        adresse: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: 2,
+        code: "YAT",
+        nom: "Barrage Yaté",
+        fuseau_horaire: "Pacific/Noumea",
+        adresse: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+    const departements: Departement[] = [
+      {
+        id: 10,
+        code: "EXP",
+        nom: "Exploitation",
+        service_id: 1,
+        service_nom: "Centrale Prony",
+        ordre: 10,
+        date_cloture: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: 20,
+        code: "EXP",
+        nom: "Exploitation",
+        service_id: 2,
+        service_nom: "Barrage Yaté",
+        ordre: 10,
+        date_cloture: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+    const initialTeams: Team[] = [
+      {
+        id: 100,
+        nom: "QUART A",
+        description: null,
+        departement_id: 10,
+        departement_nom: "Exploitation",
+        service_id: 1,
+        service_nom: "Centrale Prony",
+        ordre: 10,
+        couleur: "#0EA5E9",
+        manager_id: null,
+        manager_nom: null,
+        effectif_cible: 6,
+        postes_count: 1,
+        agents_count: 1,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: 200,
+        nom: "QUART Y",
+        description: null,
+        departement_id: 20,
+        departement_nom: "Exploitation",
+        service_id: 2,
+        service_nom: "Barrage Yaté",
+        ordre: 10,
+        couleur: "#10B981",
+        manager_id: null,
+        manager_nom: null,
+        effectif_cible: 4,
+        postes_count: 1,
+        agents_count: 1,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+    const updatedTeams: Team[] = [
+      ...initialTeams,
+      {
+        id: 101,
+        nom: "QUART B",
+        description: null,
+        departement_id: 10,
+        departement_nom: "Exploitation",
+        service_id: 1,
+        service_nom: "Centrale Prony",
+        ordre: 20,
+        couleur: "#3B82F6",
+        manager_id: null,
+        manager_nom: null,
+        effectif_cible: 6,
+        postes_count: 0,
+        agents_count: 0,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+
+    let teamCalls = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (url.endsWith("/api/v1/auth/refresh")) {
+        return jsonResponse(makeTokenResponse(), 200);
+      }
+      if (url.startsWith("/api/v1/admin/services") && method === "GET") {
+        return jsonResponse(
+          { items: services, total: services.length, page: 1, page_size: 200, pages: 1 },
+          200,
+        );
+      }
+      if (url.startsWith("/api/v1/admin/departements") && method === "GET") {
+        return jsonResponse(
+          { items: departements, total: departements.length, page: 1, page_size: 200, pages: 1 },
+          200,
+        );
+      }
+      if (url.startsWith("/api/v1/admin/equipes") && method === "GET") {
+        teamCalls += 1;
+        const items = teamCalls === 1 ? initialTeams : updatedTeams;
+        return jsonResponse(
+          { items, total: items.length, page: 1, page_size: 200, pages: 1 },
+          200,
+        );
+      }
+      if (url.startsWith("/api/v1/admin/agents") && method === "GET") {
+        return jsonResponse(
+          { items: [ACTIVE_AGENT], total: 1, page: 1, page_size: 20, pages: 1 },
+          200,
+        );
+      }
+      return jsonResponse({ detail: `Unexpected URL: ${method} ${url}` }, 500);
+    });
+
+    const user = userEvent.setup();
+    renderWithRouter("/admin/agents");
+    expect(await screen.findByText("Dupont Jean")).toBeInTheDocument();
+
+    // Ouvrir la modal déclenche un rechargement des référentiels (QUART B devient visible)
+    await user.click(screen.getByRole("button", { name: /Nouvel agent/i }));
+    const dialog = await screen.findByRole("dialog", { name: "Nouvel agent" });
+
+    const serviceSelect = within(dialog).getByLabelText("Service");
+    const deptSelect = within(dialog).getByLabelText("Département");
+    const equipeSelect = within(dialog).getByLabelText("Équipe");
+
+    // Sans filtre service : les départements homonymes affichent le nom du service
+    expect(
+      within(deptSelect).getByRole("option", { name: "Centrale Prony — Exploitation (EXP)" }),
+    ).toBeInTheDocument();
+    expect(
+      within(deptSelect).getByRole("option", { name: "Barrage Yaté — Exploitation (EXP)" }),
+    ).toBeInTheDocument();
+    expect(
+      await within(equipeSelect).findByRole("option", {
+        name: "QUART B (Exploitation · Centrale Prony)",
+      }),
+    ).toBeInTheDocument();
+
+    // Sélectionner uniquement Service = 1 filtre les équipes sans exiger Département
+    await user.selectOptions(serviceSelect, "1");
+    expect(
+      within(equipeSelect).getByRole("option", { name: "QUART A (Exploitation)" }),
+    ).toBeInTheDocument();
+    expect(
+      within(equipeSelect).getByRole("option", { name: "QUART B (Exploitation)" }),
+    ).toBeInTheDocument();
+    expect(
+      within(equipeSelect).queryByRole("option", { name: /QUART Y/i }),
+    ).not.toBeInTheDocument();
+  });
 });
