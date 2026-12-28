@@ -1,9 +1,12 @@
 """Schémas Pydantic pour la ressource ShiftType (types d'horaire)."""
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.schemas.common import validate_required_hex_color
+
+ShiftTypeCategorie = Literal["travail", "repos", "astreinte"]
 
 
 def _validate_non_empty_str(value: str, field_label: str) -> str:
@@ -20,6 +23,7 @@ class ShiftTypeBase(BaseModel):
     nom: str = Field(..., max_length=100)
     couleur: str
     utilisable_dans_roulement: bool = False
+    categorie: ShiftTypeCategorie | None = None
     est_heure_repos: bool = False
 
     @field_validator("code", mode="before")
@@ -37,6 +41,14 @@ class ShiftTypeBase(BaseModel):
     def validate_couleur(cls, value: str) -> str:
         return validate_required_hex_color(value)
 
+    @model_validator(mode="after")
+    def sync_categorie_and_repos(self) -> "ShiftTypeBase":
+        if self.categorie is not None:
+            self.est_heure_repos = self.categorie == "repos"
+        else:
+            self.categorie = "repos" if self.est_heure_repos else "travail"
+        return self
+
 
 class ShiftTypeCreate(ShiftTypeBase):
     pass
@@ -47,6 +59,7 @@ class ShiftTypeUpdate(BaseModel):
     nom: str | None = Field(default=None, max_length=100)
     couleur: str | None = None
     utilisable_dans_roulement: bool | None = None
+    categorie: ShiftTypeCategorie | None = None
     est_heure_repos: bool | None = None
 
     @field_validator("code", mode="before")
@@ -77,6 +90,7 @@ class ShiftTypeUpdate(BaseModel):
             "nom",
             "couleur",
             "utilisable_dans_roulement",
+            "categorie",
             "est_heure_repos",
         ):
             if field_name in self.model_fields_set and getattr(self, field_name) is None:
@@ -92,6 +106,7 @@ class ShiftTypeOut(BaseModel):
     nom: str
     couleur: str
     utilisable_dans_roulement: bool
+    categorie: ShiftTypeCategorie = "travail"
     est_heure_repos: bool = False
     created_at: datetime
     updated_at: datetime

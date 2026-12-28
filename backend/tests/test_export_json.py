@@ -1112,3 +1112,112 @@ async def test_json_export_import_duplicate_postes_and_appliquer_jours_feries(
         )
     ).scalar_one()
     assert leg_ep_replace.appliquer_jours_feries is True
+
+
+@pytest.mark.asyncio
+async def test_json_export_import_shift_type_categorie(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Vérifie le roundtrip JSON de shift_types.categorie et la rétrocompatibilité des dumps sans categorie."""
+    env = await _seed_full_json_env(db_session, admin_password="CatSecret!")
+    headers = _auth_headers(env["admin"])
+
+    st_as = ShiftType(
+        code="AS_EXP",
+        nom="Astreinte Export",
+        couleur="#F59E0B",
+        utilisable_dans_roulement=True,
+        categorie="astreinte",
+    )
+    db_session.add(st_as)
+    await db_session.commit()
+
+    exp = await api_client.get("/api/v1/export/json", headers=headers)
+    assert exp.status_code == 200
+    payload = exp.json()
+    exported_as = next(
+        st for st in payload["data"]["shift_types"] if st["code"] == "AS_EXP"
+    )
+    assert exported_as["categorie"] == "astreinte"
+    assert exported_as["est_heure_repos"] is False
+
+    # Replace roundtrip
+    r_rep = await api_client.post(
+        "/api/v1/export/json/import",
+        params={"mode": "replace", "dry_run": "false"},
+        json=payload,
+        headers=headers,
+    )
+    assert r_rep.status_code == 200, r_rep.text
+    db_session.expire_all()
+    reloaded = (
+        await db_session.execute(select(ShiftType).where(ShiftType.code == "AS_EXP"))
+    ).scalar_one()
+    assert reloaded.categorie == "astreinte"
+    assert reloaded.est_heure_repos is False
+
+    # Dump sans champ `categorie` : infère 'repos' si est_heure_repos=True, sinon 'travail'
+    legacy_payload = {
+        "format_version": "1.0",
+        "exported_at": "2026-06-01T08:00:00Z",
+        "exported_by": "LEG",
+        "config": {"app_env": "test", "seuil_hebdo_heures": 39.0},
+        "data": {
+            "services": [],
+            "departements": [],
+            "postes": [],
+            "shift_types": [
+                {
+                    "id": 7001,
+                    "code": "LEG_R",
+                    "nom": "Repos Legacy",
+                    "couleur": "#10B981",
+                    "utilisable_dans_roulement": False,
+                    "est_heure_repos": True,
+                },
+                {
+                    "id": 7002,
+                    "code": "LEG_T",
+                    "nom": "Travail Legacy",
+                    "couleur": "#3B82F6",
+                    "utilisable_dans_roulement": True,
+                    "est_heure_repos": False,
+                },
+            ],
+            "jours_feries": [],
+            "teams": [],
+            "users": [
+                {
+                    "id": 7010,
+                    "matricule": "J_ADM",
+                    "nom": "Admin",
+                    "prenom": "Json",
+                    "role": "admin",
+                    "is_active": True,
+                }
+            ],
+            "plans_roulement_journalier": [],
+            "plans_roulement": [],
+            "equipe_postes": [],
+            "equipe_poste_jours_feries": [],
+            "affectations_agent_poste": [],
+            "affectations_plan_poste": [],
+            "assignments": [],
+        },
+    }
+    r_leg = await api_client.post(
+        "/api/v1/export/json/import",
+        params={"mode": "merge", "dry_run": "false"},
+        json=legacy_payload,
+        headers=headers,
+    )
+    assert r_leg.status_code == 200, r_leg.text
+    db_session.expire_all()
+    leg_r = (
+        await db_session.execute(select(ShiftType).where(ShiftType.code == "LEG_R"))
+    ).scalar_one()
+    leg_t = (
+        await db_session.execute(select(ShiftType).where(ShiftType.code == "LEG_T"))
+    ).scalar_one()
+    assert leg_r.categorie == "repos"
+    assert leg_t.categorie == "travail"

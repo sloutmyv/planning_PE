@@ -3,6 +3,8 @@ import datetime
 
 from pydantic import BaseModel
 
+from app.schemas.shift_type import ShiftTypeCategorie
+
 
 class SuiviPeriodeOut(BaseModel):
     start: datetime.date
@@ -14,6 +16,7 @@ class SuiviTypeHoraireCompteurOut(BaseModel):
     type_horaire_code: str
     type_horaire_nom: str
     type_horaire_couleur: str
+    categorie: ShiftTypeCategorie = "travail"
     est_heure_repos: bool
     heures: float
     minutes: int
@@ -34,6 +37,7 @@ class SuiviAgentHeuresOut(BaseModel):
     equipe_nom: str | None
     heures_travaillees: float
     heures_repos: float
+    heures_astreinte: float = 0.0
     total_heures: float
     jours_travailles: int
     compteurs: list[SuiviTypeHoraireCompteurOut]
@@ -45,6 +49,7 @@ class SuiviEquipeHeuresOut(BaseModel):
     nb_agents: int
     heures_travaillees: float
     heures_repos: float
+    heures_astreinte: float = 0.0
     total_heures: float
 
 
@@ -52,6 +57,7 @@ class SuiviTotauxOut(BaseModel):
     nb_agents: int
     heures_travaillees: float
     heures_repos: float
+    heures_astreinte: float = 0.0
     total_heures: float
 
 

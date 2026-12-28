@@ -62,10 +62,12 @@ def is_worked_shift(
     type_horaire_code: str,
     statut: AssignmentStatut,
     est_heure_repos: bool = False,
+    categorie: str | None = None,
 ) -> bool:
     """Indique si un créneau correspond à du temps travaillé."""
+    is_worked_cat = categorie == "travail" if categorie is not None else not est_heure_repos
     return (
-        not est_heure_repos
+        is_worked_cat
         and type_horaire_code not in NON_WORKED_SHIFT_CODES
         and statut not in NON_WORKED_STATUTS
     )
@@ -103,13 +105,19 @@ async def check_assignment_conflicts(
     exclude_assignment_id: int | None = None,
     replace_mode: Literal["auto", "add", "replace"] = "auto",
     est_heure_repos: bool = False,
+    categorie: str | None = None,
     is_vacant: bool = False,
     equipe_id: int | None = None,
     poste_id: int | None = None,
     equipe_poste_id: int | None = None,
 ) -> list[dict[str, Any]]:
     """Vérifie les conflits d'amplitude journalière et de repos quotidien pour un créneau."""
-    if not is_worked_shift(type_horaire_code, statut, est_heure_repos=est_heure_repos):
+    if not is_worked_shift(
+        type_horaire_code,
+        statut,
+        est_heure_repos=est_heure_repos,
+        categorie=categorie,
+    ):
         return []
 
     filters = [
@@ -150,7 +158,12 @@ async def check_assignment_conflicts(
     worked_others = [
         (other, st)
         for other, st in rows
-        if is_worked_shift(st.code, other.statut, est_heure_repos=st.est_heure_repos)
+        if is_worked_shift(
+            st.code,
+            other.statut,
+            est_heure_repos=st.est_heure_repos,
+            categorie=st.categorie,
+        )
     ]
 
     cand_start, cand_end = shift_interval(
@@ -516,7 +529,12 @@ async def compute_deviations_for_users(
 
     shifts_by_user: dict[int, list[_WorkedShift]] = defaultdict(list)
     for assign, st in rows:
-        if not is_worked_shift(st.code, assign.statut, est_heure_repos=st.est_heure_repos):
+        if not is_worked_shift(
+            st.code,
+            assign.statut,
+            est_heure_repos=st.est_heure_repos,
+            categorie=st.categorie,
+        ):
             continue
         start_dt, end_dt = shift_interval(
             assign.date, assign.demi_journee, assign.heure_debut, assign.heure_fin

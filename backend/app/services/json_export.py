@@ -453,6 +453,7 @@ async def build_json_dump(db: AsyncSession, current_user: User) -> JsonExportDum
                 nom=st.nom,
                 couleur=st.couleur,
                 utilisable_dans_roulement=st.utilisable_dans_roulement,
+                categorie=st.categorie,
                 est_heure_repos=st.est_heure_repos,
             )
             for st in shift_types
@@ -727,6 +728,12 @@ async def _run_merge_import(
     }
     shift_type_id_map: dict[int, int] = {}
     for row in data.shift_types:
+        target_cat = (
+            row.categorie
+            if row.categorie is not None
+            else ("repos" if row.est_heure_repos else "travail")
+        )
+        target_repos = target_cat == "repos"
         obj = existing_shift_types.get(row.code)
         if obj is None:
             obj = ShiftType(
@@ -734,7 +741,8 @@ async def _run_merge_import(
                 nom=row.nom,
                 couleur=row.couleur,
                 utilisable_dans_roulement=row.utilisable_dans_roulement,
-                est_heure_repos=row.est_heure_repos,
+                categorie=target_cat,
+                est_heure_repos=target_repos,
             )
             db.add(obj)
             await db.flush()
@@ -747,7 +755,8 @@ async def _run_merge_import(
                     "nom": row.nom,
                     "couleur": row.couleur,
                     "utilisable_dans_roulement": row.utilisable_dans_roulement,
-                    "est_heure_repos": row.est_heure_repos,
+                    "categorie": target_cat,
+                    "est_heure_repos": target_repos,
                 },
             )
             if changed:
@@ -1404,7 +1413,16 @@ async def _run_replace_import(
                     "nom": r.nom,
                     "couleur": r.couleur,
                     "utilisable_dans_roulement": r.utilisable_dans_roulement,
-                    "est_heure_repos": r.est_heure_repos,
+                    "categorie": (
+                        r.categorie
+                        if r.categorie is not None
+                        else ("repos" if r.est_heure_repos else "travail")
+                    ),
+                    "est_heure_repos": (
+                        r.categorie == "repos"
+                        if r.categorie is not None
+                        else r.est_heure_repos
+                    ),
                 }
                 for r in data.shift_types
             ],

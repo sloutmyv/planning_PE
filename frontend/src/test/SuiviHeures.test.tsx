@@ -1063,3 +1063,186 @@ describe("SuiviHeuresPage — filtre multi-agents", () => {
     }
   });
 });
+
+describe("SuiviHeuresPage — catégorie astreinte", () => {
+  it("affiche la colonne Astreintes, les badges Astreinte et filtre par catégorie astreinte (API + PDF)", async () => {
+    const astreinteResponse: SuiviHeuresResponse = {
+      periode: { start: "2026-12-01", end: "2026-12-31" },
+      agents: [
+        {
+          user_id: 1,
+          matricule: "E1001",
+          nom: "Dupont",
+          prenom: "Jean",
+          service_id: 1,
+          service_nom: "Production",
+          departement_id: 1,
+          departement_nom: "Centrale",
+          equipe_id: 1,
+          equipe_nom: "Équipe A",
+          heures_travaillees: 11,
+          heures_repos: 12,
+          heures_astreinte: 22,
+          total_heures: 45,
+          jours_travailles: 1,
+          compteurs: [
+            {
+              type_horaire_id: 10,
+              type_horaire_code: "AD",
+              type_horaire_nom: "Astreinte à domicile",
+              type_horaire_couleur: "#fbbf24",
+              categorie: "astreinte",
+              est_heure_repos: false,
+              heures: 10,
+              minutes: 600,
+              jours: 1,
+              creneaux: 1,
+            },
+            {
+              type_horaire_id: 11,
+              type_horaire_code: "AS",
+              type_horaire_nom: "Astreinte sur site",
+              type_horaire_couleur: "#f59e0b",
+              categorie: "astreinte",
+              est_heure_repos: false,
+              heures: 12,
+              minutes: 720,
+              jours: 1,
+              creneaux: 1,
+            },
+          ],
+        },
+      ],
+      par_equipe: [
+        {
+          equipe_id: 1,
+          equipe_nom: "Équipe A",
+          nb_agents: 1,
+          heures_travaillees: 11,
+          heures_repos: 12,
+          heures_astreinte: 22,
+          total_heures: 45,
+        },
+      ],
+      par_type_horaire: [
+        {
+          type_horaire_id: 10,
+          type_horaire_code: "AD",
+          type_horaire_nom: "Astreinte à domicile",
+          type_horaire_couleur: "#fbbf24",
+          categorie: "astreinte",
+          est_heure_repos: false,
+          heures: 10,
+          minutes: 600,
+          jours: 1,
+          creneaux: 1,
+        },
+        {
+          type_horaire_id: 11,
+          type_horaire_code: "AS",
+          type_horaire_nom: "Astreinte sur site",
+          type_horaire_couleur: "#f59e0b",
+          categorie: "astreinte",
+          est_heure_repos: false,
+          heures: 12,
+          minutes: 720,
+          jours: 1,
+          creneaux: 1,
+        },
+      ],
+      totaux: {
+        nb_agents: 1,
+        heures_travaillees: 11,
+        heures_repos: 12,
+        heures_astreinte: 22,
+        total_heures: 45,
+      },
+    };
+
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    const revokeObjectURLMock = vi.fn();
+    Object.defineProperty(URL, "createObjectURL", {
+      value: vi.fn(() => "blob:mock-ast-pdf"),
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(URL, "revokeObjectURL", {
+      value: revokeObjectURLMock,
+      configurable: true,
+      writable: true,
+    });
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    const { fetchMock, suiviUrls } = setupFetchMock(makeUser(), astreinteResponse);
+    const baseImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/v1/export/pdf")) {
+        return new Response(new Blob(["%PDF-1.4"], { type: "application/pdf" }), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/pdf",
+            "Content-Disposition": 'attachment; filename="suivi_astreinte.pdf"',
+          },
+        });
+      }
+      return baseImpl(input);
+    });
+
+    try {
+      renderRoute("/suivi");
+      const agentPanel = await screen.findByRole("tabpanel", { name: "Par agent" });
+      expect(within(agentPanel).getByRole("columnheader", { name: "Astreintes" })).toBeInTheDocument();
+      expect(within(agentPanel).getByText("22 h")).toBeInTheDocument();
+
+      // Déplier le détail agent : badge Astreinte visible
+      fireEvent.click(
+        within(agentPanel).getByRole("button", { name: /Afficher le détail de Jean Dupont/i }),
+      );
+      expect(within(agentPanel).getAllByText("Astreinte")).toHaveLength(2);
+
+      // Onglet Par équipe : colonne Astreintes + valeur 22 h
+      fireEvent.click(screen.getByRole("tab", { name: "Par équipe" }));
+      const teamPanel = screen.getByRole("tabpanel", { name: "Par équipe" });
+      expect(within(teamPanel).getByRole("columnheader", { name: "Astreintes" })).toBeInTheDocument();
+      expect(within(teamPanel).getByText("22 h")).toBeInTheDocument();
+
+      // Onglet Par type horaire : badges Astreinte
+      fireEvent.click(screen.getByRole("tab", { name: "Par type horaire" }));
+      const typePanel = screen.getByRole("tabpanel", { name: "Par type horaire" });
+      expect(within(typePanel).getAllByText("Astreinte")).toHaveLength(2);
+
+      // Filtre Catégorie = astreinte -> envoyé à /suivi/heures et /export/pdf
+      fireEvent.change(screen.getByLabelText("Catégorie"), { target: { value: "astreinte" } });
+      await waitFor(() => {
+        const lastUrl = new URL(suiviUrls[suiviUrls.length - 1], "http://localhost");
+        expect(lastUrl.searchParams.get("categorie")).toBe("astreinte");
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: /Exporter PDF/i }));
+      await waitFor(() => {
+        const calledUrls = fetchMock.mock.calls.map(([input]) =>
+          typeof input === "string" ? input : input.toString(),
+        );
+        const exportUrl = calledUrls.find((u) => u.includes("/api/v1/export/pdf"));
+        expect(exportUrl).toBeDefined();
+        const parsed = new URL(exportUrl!, "http://localhost");
+        expect(parsed.searchParams.get("categorie")).toBe("astreinte");
+        expect(revokeObjectURLMock).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      Object.defineProperty(URL, "createObjectURL", {
+        value: originalCreateObjectURL,
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(URL, "revokeObjectURL", {
+        value: originalRevokeObjectURL,
+        configurable: true,
+        writable: true,
+      });
+      clickSpy.mockRestore();
+    }
+  });
+});

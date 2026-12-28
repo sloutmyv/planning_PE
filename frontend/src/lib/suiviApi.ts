@@ -1,10 +1,12 @@
 import { apiFetch } from "./api";
+import type { ShiftTypeCategorie } from "./adminApi";
 
 export interface SuiviTypeHoraireCompteur {
   type_horaire_id: number;
   type_horaire_code: string;
   type_horaire_nom: string;
   type_horaire_couleur: string;
+  categorie?: ShiftTypeCategorie;
   est_heure_repos: boolean;
   heures: number;
   minutes: number;
@@ -25,6 +27,7 @@ export interface SuiviAgentHeures {
   equipe_nom: string | null;
   heures_travaillees: number;
   heures_repos: number;
+  heures_astreinte?: number;
   total_heures: number;
   jours_travailles: number;
   compteurs: SuiviTypeHoraireCompteur[];
@@ -36,6 +39,7 @@ export interface SuiviEquipeHeures {
   nb_agents: number;
   heures_travaillees: number;
   heures_repos: number;
+  heures_astreinte?: number;
   total_heures: number;
 }
 
@@ -43,6 +47,7 @@ export interface SuiviTotaux {
   nb_agents: number;
   heures_travaillees: number;
   heures_repos: number;
+  heures_astreinte?: number;
   total_heures: number;
 }
 
@@ -66,6 +71,7 @@ export interface GetSuiviHeuresParams {
   user_id?: number;
   user_ids?: number[];
   type_horaire_id?: number;
+  categorie?: ShiftTypeCategorie;
 }
 
 export async function getSuiviHeures(
@@ -88,6 +94,9 @@ export async function getSuiviHeures(
   }
   if (params.type_horaire_id !== undefined) {
     query.set("type_horaire_id", String(params.type_horaire_id));
+  }
+  if (params.categorie) {
+    query.set("categorie", params.categorie);
   }
 
   const qs = query.toString();

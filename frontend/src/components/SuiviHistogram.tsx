@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import type { ShiftTypeCategorie } from "../lib/adminApi";
 import type { SuiviHeuresResponse, SuiviTypeHoraireCompteur } from "../lib/suiviApi";
 
 export type HistogramMetric = "heures" | "creneaux";
@@ -75,7 +76,7 @@ interface BarDatum {
   agentLabel: string;
   typeCode: string;
   typeNom: string;
-  estRepos: boolean;
+  categorie: ShiftTypeCategorie;
   heures: number;
   creneaux: number;
   jours: number;
@@ -156,7 +157,7 @@ export default function SuiviHistogram({ data }: SuiviHistogramProps) {
             agentLabel,
             typeCode: cat.type_horaire_code,
             typeNom: cat.type_horaire_nom,
-            estRepos: cat.est_heure_repos,
+            categorie: cat.categorie ?? (cat.est_heure_repos ? "repos" : "travail"),
             heures: counter.heures,
             creneaux: counter.creneaux,
             jours: counter.jours,
@@ -179,7 +180,7 @@ export default function SuiviHistogram({ data }: SuiviHistogramProps) {
             agentLabel: singleAgent ? `${singleAgent.nom} ${singleAgent.prenom}` : "Total",
             typeCode: cat.type_horaire_code,
             typeNom: cat.type_horaire_nom,
-            estRepos: cat.est_heure_repos,
+            categorie: cat.categorie ?? (cat.est_heure_repos ? "repos" : "travail"),
             heures: source.heures,
             creneaux: source.creneaux,
             jours: source.jours,
@@ -536,9 +537,14 @@ export default function SuiviHistogram({ data }: SuiviHistogramProps) {
                   <span className="font-medium truncate">
                     {tooltip.bar.typeCode} — {tooltip.bar.typeNom}
                   </span>
-                  {tooltip.bar.estRepos && (
+                  {tooltip.bar.categorie === "repos" && (
                     <span className="shrink-0 rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
                       Repos
+                    </span>
+                  )}
+                  {tooltip.bar.categorie === "astreinte" && (
+                    <span className="shrink-0 rounded-full bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 ring-1 ring-inset ring-amber-600/20">
+                      Astreinte
                     </span>
                   )}
                 </div>

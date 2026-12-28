@@ -216,7 +216,7 @@ Table `affectations_plan_poste`. Un seul plan valable sur une période pour un p
 
 **Note** : `FERIE` n'est pas utilisable dans roulement car il remplace automatiquement le type généré (§4.4).
 
-**Heures de repos (`est_heure_repos`)** : chaque type d'horaire dispose d'un indicateur booléen **`est_heure_repos`** (défaut `false`). Les créneaux portant un type marqué « Heures de repos » sont **exclus du temps de travail effectif** (base du calcul des heures supplémentaires). Par migration, les 12 codes suivants sont marqués `est_heure_repos = true` (ainsi que leurs alias seed par défaut) : `CP`, `JF`, `RC`, `AI`, `M`, `AS`, `AD`, `NS`, `CPP`, `CS`, `G`, `PV`.
+**Catégorie (`categorie`) et heures de repos (`est_heure_repos`)** : depuis la migration `0019_shift_type_categorie`, chaque type d'horaire appartient à l'une des trois catégories **`travail`**, **`repos`** ou **`astreinte`** (`est_heure_repos` reste exposé en rétrocompatibilité et vaut `categorie == "repos"`). Les astreintes (`AD`, `AS`, `AS_SITE`, `AS_DOM`) sont classées dans la catégorie **`astreinte`**, distincte des heures travaillées et des heures de repos dans le suivi des heures et l'export PDF. Les types `repos` (`CP`, `JF`, `RC`, `AI`, `M`, `NS`, `CPP`, `CS`, `G`, `PV`, `FERIE`) et `astreinte` sont exclus du temps de travail effectif (base du calcul des heures supplémentaires).
 
 ### 3.9 Roulements journaliers
 

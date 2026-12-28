@@ -397,6 +397,7 @@ async def test_suivi_hs_in_compteurs_without_weekly_threshold(
         "nb_agents": 1,
         "heures_travaillees": 50.0,
         "heures_repos": 0.0,
+        "heures_astreinte": 0.0,
         "total_heures": 50.0,
     }
     assert "hs_total" not in payload["par_equipe"][0]
@@ -1304,3 +1305,191 @@ async def test_suivi_multi_agents_filter_rbac_and_pdf(
     )
     assert r_pdf_denied.status_code == 403
     assert r_pdf_denied.json()["code"] == "SERVICE_ACCESS_DENIED"
+
+
+@pytest.mark.asyncio
+async def test_suivi_categorie_astreinte_ad_as_and_filter(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Sépare AD/AS dans la catégorie astreinte (hors travail et hors repos, sans intersection repos)."""
+    env = await _seed_suivi_env(db_session)
+    agent = env["agent_a1"]
+
+    poste = Poste(nom="Poste Astreinte")
+    st_ad = ShiftType(
+        code="AD",
+        nom="Astreinte à domicile",
+        couleur="#FBBF24",
+        utilisable_dans_roulement=True,
+        categorie="astreinte",
+    )
+    st_as = ShiftType(
+        code="AS",
+        nom="Astreinte sur site",
+        couleur="#F5EC00",
+        utilisable_dans_roulement=True,
+        categorie="astreinte",
+    )
+    db_session.add_all([poste, st_ad, st_as])
+    await db_session.flush()
+    assert st_ad.est_heure_repos is False
+    assert st_as.est_heure_repos is False
+
+    ep = EquipePoste(equipe_id=env["t1_a"].id, poste_id=poste.id, ordre=10)
+    db_session.add(ep)
+    await db_session.flush()
+
+    pj_as = PlanRoulementJournalier(
+        nom="AS01",
+        type_horaire_id=st_as.id,
+        heure_debut=time(19, 0),
+        heure_fin=time(7, 0),
+        service_id=env["s1"].id,
+    )
+    plan_travail = PlanRoulement(
+        nom="Cycle JT",
+        duree_semaines=1,
+        service_id=env["s1"].id,
+        sequence=[
+            {
+                "semaine": 1,
+                "jours": [{"jour": 1, "plan_journalier_ids": [env["plan_pause"].id]}],
+            }
+        ],
+    )
+    db_session.add_all([pj_as, plan_travail])
+    await db_session.flush()
+
+    # L'agent a un plan actif le lundi 2026-12-07 seulement :
+    # - un AD manuel sans plan_journalier_id le mardi 2026-12-08 (hors plan attendu)
+    #   ne doit PAS être annulé par la règle d'intersection des repos sur mesure !
+    db_session.add_all(
+        [
+            AffectationAgentPoste(
+                user_id=agent.id,
+                equipe_poste_id=ep.id,
+                equipe_id=env["t1_a"].id,
+                poste_id=poste.id,
+                date_debut=date(2026, 12, 1),
+            ),
+            AffectationPlanPoste(
+                plan_roulement_id=plan_travail.id,
+                equipe_poste_id=ep.id,
+                equipe_id=env["t1_a"].id,
+                poste_id=poste.id,
+                date_debut=date(2026, 12, 7),
+            ),
+            # JT avec pause 1h -> 11h travail
+            Assignment(
+                user_id=agent.id,
+                equipe_id=env["t1_a"].id,
+                date=date(2026, 12, 7),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=env["st_jt"].id,
+                plan_journalier_id=env["plan_pause"].id,
+                heure_debut=time(7, 0),
+                heure_fin=time(19, 0),
+                statut=AssignmentStatut.confirme,
+            ),
+            # AS de nuit liée à pj_as -> 12h astreinte
+            Assignment(
+                user_id=agent.id,
+                equipe_id=env["t1_a"].id,
+                date=date(2026, 12, 7),
+                demi_journee=DemiJournee.nuit,
+                type_horaire_id=st_as.id,
+                plan_journalier_id=pj_as.id,
+                heure_debut=time(19, 0),
+                heure_fin=time(7, 0),
+                statut=AssignmentStatut.confirme,
+            ),
+            # AD manuelle sans plan_journalier_id le mardi (jour OFF) -> 10h astreinte conservée
+            Assignment(
+                user_id=agent.id,
+                equipe_id=env["t1_a"].id,
+                date=date(2026, 12, 8),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=st_ad.id,
+                plan_journalier_id=None,
+                heure_debut=time(7, 0),
+                heure_fin=time(17, 0),
+                statut=AssignmentStatut.confirme,
+            ),
+            # CP 12h le lundi 2026-12-14 (jour travaillé avec pause 1h) -> 11h repos après intersection
+            Assignment(
+                user_id=agent.id,
+                equipe_id=env["t1_a"].id,
+                date=date(2026, 12, 14),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=env["st_cp"].id,
+                plan_journalier_id=None,
+                heure_debut=time(7, 0),
+                heure_fin=time(19, 0),
+                statut=AssignmentStatut.confirme,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    base_params = {"start_date": "2026-12-01", "end_date": "2026-12-31"}
+    r_all = await api_client.get(
+        "/api/v1/suivi/heures",
+        params=base_params,
+        headers=_auth_headers(env["admin"]),
+    )
+    assert r_all.status_code == 200
+    data = r_all.json()
+
+    assert len(data["agents"]) == 1
+    ag = data["agents"][0]
+    assert ag["heures_travaillees"] == 11.0
+    assert ag["heures_repos"] == 11.0
+    assert ag["heures_astreinte"] == 22.0
+    assert ag["total_heures"] == 44.0
+    assert ag["jours_travailles"] == 1
+
+    eq = data["par_equipe"][0]
+    assert eq["heures_travaillees"] == 11.0
+    assert eq["heures_repos"] == 11.0
+    assert eq["heures_astreinte"] == 22.0
+    assert eq["total_heures"] == 44.0
+
+    assert data["totaux"] == {
+        "nb_agents": 1,
+        "heures_travaillees": 11.0,
+        "heures_repos": 11.0,
+        "heures_astreinte": 22.0,
+        "total_heures": 44.0,
+    }
+
+    by_code = {t["type_horaire_code"]: t for t in data["par_type_horaire"]}
+    assert by_code["AD"]["categorie"] == "astreinte"
+    assert by_code["AD"]["heures"] == 10.0
+    assert by_code["AS"]["categorie"] == "astreinte"
+    assert by_code["AS"]["heures"] == 12.0
+    assert by_code["CP"]["categorie"] == "repos"
+    assert by_code["JT"]["categorie"] == "travail"
+
+    # Filtre categorie=astreinte sur /suivi/heures
+    r_ast = await api_client.get(
+        "/api/v1/suivi/heures",
+        params={**base_params, "categorie": "astreinte"},
+        headers=_auth_headers(env["admin"]),
+    )
+    assert r_ast.status_code == 200
+    ast_data = r_ast.json()
+    assert ast_data["totaux"]["heures_travaillees"] == 0.0
+    assert ast_data["totaux"]["heures_repos"] == 0.0
+    assert ast_data["totaux"]["heures_astreinte"] == 22.0
+    assert ast_data["totaux"]["total_heures"] == 22.0
+    assert [t["type_horaire_code"] for t in ast_data["par_type_horaire"]] == ["AD", "AS"]
+
+    # Export PDF suivi filtré sur categorie=astreinte
+    r_pdf = await api_client.get(
+        "/api/v1/export/pdf",
+        params={"type": "suivi", **base_params, "categorie": "astreinte"},
+        headers=_auth_headers(env["admin"]),
+    )
+    assert r_pdf.status_code == 200
+    assert r_pdf.headers["content-type"] == "application/pdf"
+    assert r_pdf.content.startswith(b"%PDF")

@@ -375,12 +375,15 @@ export interface ListAgentsParams {
   equipe_id?: number;
 }
 
+export type ShiftTypeCategorie = "travail" | "repos" | "astreinte";
+
 export interface ShiftType {
   id: number;
   code: string;
   nom: string;
   couleur: string;
   utilisable_dans_roulement: boolean;
+  categorie?: ShiftTypeCategorie;
   est_heure_repos?: boolean;
   created_at: string;
   updated_at: string;
@@ -391,6 +394,7 @@ export interface ShiftTypePayload {
   nom: string;
   couleur: string;
   utilisable_dans_roulement: boolean;
+  categorie?: ShiftTypeCategorie;
   est_heure_repos?: boolean;
 }
 
@@ -399,6 +403,7 @@ export interface ListTypesHoraireParams {
   page_size?: number;
   search?: string;
   utilisable_dans_roulement?: boolean;
+  categorie?: ShiftTypeCategorie;
 }
 
 export interface PlanJournalier {
@@ -859,6 +864,7 @@ export async function listTypesHoraire(
     page_size: params.page_size,
     search: params.search,
     utilisable_dans_roulement: params.utilisable_dans_roulement,
+    categorie: params.categorie,
   });
   return apiFetch<PaginatedResponse<ShiftType>>(`/admin/types-horaire${qs}`);
 }

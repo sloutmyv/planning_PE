@@ -12,7 +12,12 @@ from app.models.plan_roulement_journalier import PlanRoulementJournalier
 from app.models.shift_type import ShiftType
 from app.models.user import User
 from app.schemas.common import PaginatedResponse, build_paginated
-from app.schemas.shift_type import ShiftTypeCreate, ShiftTypeOut, ShiftTypeUpdate
+from app.schemas.shift_type import (
+    ShiftTypeCategorie,
+    ShiftTypeCreate,
+    ShiftTypeOut,
+    ShiftTypeUpdate,
+)
 from app.services.deletion_guard import build_link_group, raise_conflict_in_use
 
 router = APIRouter(
@@ -45,6 +50,7 @@ async def list_types_horaire(
     page_size: int = Query(20, ge=1, le=200),
     search: str | None = Query(None),
     utilisable_dans_roulement: bool | None = Query(None),
+    categorie: ShiftTypeCategorie | None = Query(None),
     db: AsyncSession = Depends(get_db),
 ) -> PaginatedResponse[ShiftTypeOut]:
     """Liste paginée des types d'horaire avec recherche et filtre."""
@@ -58,6 +64,8 @@ async def list_types_horaire(
         filters.append(
             ShiftType.utilisable_dans_roulement == utilisable_dans_roulement
         )
+    if categorie is not None:
+        filters.append(ShiftType.categorie == categorie)
 
     count_stmt = select(func.count(ShiftType.id))
     items_stmt = select(ShiftType)
@@ -123,6 +131,8 @@ async def update_type_horaire(
     """Met à jour un type d'horaire existant."""
     shift_type = await _get_shift_type_or_404(db, type_horaire_id)
     updates = payload.model_dump(exclude_unset=True)
+    if "categorie" in updates:
+        updates["est_heure_repos"] = updates["categorie"] == "repos"
     for field_name, value in updates.items():
         setattr(shift_type, field_name, value)
     try:

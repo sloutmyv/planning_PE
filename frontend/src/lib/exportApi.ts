@@ -1,4 +1,5 @@
 import { ApiError, getAccessToken, refreshSession } from "./api";
+import type { ShiftTypeCategorie } from "./adminApi";
 
 export type PdfExportType = "planning" | "transport" | "base-vie" | "suivi";
 
@@ -12,6 +13,7 @@ export interface DownloadPdfParams {
   poste_id?: number | null;
   user_id?: number | null;
   user_ids?: number[] | null;
+  categorie?: ShiftTypeCategorie | null;
 }
 
 const EXPORT_PDF_URL = "/api/v1/export/pdf";
@@ -122,6 +124,9 @@ function buildExportQuery(params: DownloadPdfParams): string {
     for (const id of params.user_ids) {
       searchParams.append("user_ids", String(id));
     }
+  }
+  if (params.categorie) {
+    searchParams.set("categorie", params.categorie);
   }
 
   return searchParams.toString();

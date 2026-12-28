@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.models.assignment import AssignmentStatut, DemiJournee
 from app.models.transport import TransportStatut, TypeTransport
+from app.schemas.shift_type import ShiftTypeCategorie
 
 JoursFeriesMode = Literal["poste", "tous", "aucun"]
 
@@ -156,6 +157,7 @@ class AssignmentOut(BaseModel):
     type_horaire_code: str
     type_horaire_nom: str
     type_horaire_couleur: str
+    categorie: ShiftTypeCategorie = "travail"
     est_heure_repos: bool = False
     plan_journalier_id: int | None
     custom_group_id: str | None = None
@@ -213,6 +215,7 @@ class PlanningMetaShiftTypeOut(BaseModel):
     nom: str
     couleur: str
     utilisable_dans_roulement: bool
+    categorie: ShiftTypeCategorie = "travail"
     est_heure_repos: bool = False
 
 
@@ -264,6 +267,7 @@ class PlanningCellAssignmentOut(BaseModel):
     type_horaire_code: str
     type_horaire_nom: str
     type_horaire_couleur: str
+    categorie: ShiftTypeCategorie = "travail"
     est_heure_repos: bool = False
     plan_journalier_id: int | None = None
     custom_group_id: str | None = None

@@ -364,13 +364,16 @@ async def test_seed_default_shift_types_idempotent(
         "VACANT",
         "REPOS",
         "FERIE",
-        "AS_SITE",
-        "AS_DOM",
         "NUIT_SUP",
     ):
         assert all_types[repos_code].est_heure_repos is True
+        assert all_types[repos_code].categorie == "repos"
+    for ast_code in ("AS_SITE", "AS_DOM"):
+        assert all_types[ast_code].categorie == "astreinte"
+        assert all_types[ast_code].est_heure_repos is False
     for work_code in ("JT", "JTC", "JTT", "NUIT", "J43", "HS"):
         assert all_types[work_code].est_heure_repos is False
+        assert all_types[work_code].categorie == "travail"
 
     vacant1 = await seed_vacant_agent(db_session)
     vacant2 = await seed_vacant_agent(db_session)
@@ -516,3 +519,60 @@ async def test_plans_journalier_pause_and_durations(
         json={"pause_debut": "12:00:00"},
     )
     assert bad_put.status_code == 422
+
+
+async def test_shift_type_categorie_crud_filter_and_retrocompat(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+) -> None:
+    """Vérifie la catégorie travail/repos/astreinte, le filtre GET et la rétrocompatibilité est_heure_repos."""
+    # 1. Création avec categorie='astreinte' -> est_heure_repos forcé à False
+    r_ast = await api_client.post(
+        "/api/v1/admin/types-horaire",
+        headers=admin_auth_headers,
+        json={
+            "code": "AS_CAT",
+            "nom": "Astreinte site",
+            "couleur": "#F59E0B",
+            "utilisable_dans_roulement": True,
+            "categorie": "astreinte",
+            "est_heure_repos": True,
+        },
+    )
+    assert r_ast.status_code == 201
+    ast_body = r_ast.json()
+    assert ast_body["categorie"] == "astreinte"
+    assert ast_body["est_heure_repos"] is False
+
+    # 2. Rétrocompatibilité sans categorie : est_heure_repos=True -> categorie='repos'
+    r_rep = await api_client.post(
+        "/api/v1/admin/types-horaire",
+        headers=admin_auth_headers,
+        json={
+            "code": "CP_CAT",
+            "nom": "Congés",
+            "couleur": "#10B981",
+            "est_heure_repos": True,
+        },
+    )
+    assert r_rep.status_code == 201
+    assert r_rep.json()["categorie"] == "repos"
+    assert r_rep.json()["est_heure_repos"] is True
+
+    # 3. Filtre GET ?categorie=astreinte
+    r_list = await api_client.get(
+        "/api/v1/admin/types-horaire?categorie=astreinte",
+        headers=admin_auth_headers,
+    )
+    assert r_list.status_code == 200
+    assert [it["code"] for it in r_list.json()["items"]] == ["AS_CAT"]
+
+    # 4. PUT catégorie astreinte -> repos synchronise est_heure_repos=True
+    r_upd = await api_client.put(
+        f"/api/v1/admin/types-horaire/{ast_body['id']}",
+        headers=admin_auth_headers,
+        json={"categorie": "repos", "est_heure_repos": False},
+    )
+    assert r_upd.status_code == 200
+    assert r_upd.json()["categorie"] == "repos"
+    assert r_upd.json()["est_heure_repos"] is True

@@ -1,7 +1,7 @@
 """Service de calcul des compteurs d'heures (Blocs 5.1 et 5.4)."""
 from collections import defaultdict
 from datetime import date, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -47,6 +47,7 @@ def _empty_suivi_response(start_date: date, end_date: date) -> dict[str, Any]:
             "nb_agents": 0,
             "heures_travaillees": 0.0,
             "heures_repos": 0.0,
+            "heures_astreinte": 0.0,
             "total_heures": 0.0,
         },
     }
@@ -265,7 +266,7 @@ async def _load_expected_working_schedule(
                 if pj_pair is None:
                     continue
                 pj, st = pj_pair
-                if st.est_heure_repos:
+                if st.categorie != "travail" or st.est_heure_repos:
                     continue
                 work_segments = _build_expected_work_segments(cur_day, pj)
                 if work_segments:
@@ -300,6 +301,7 @@ def _ensure_agent_and_compteur(
             "equipe_nom": team.nom if team is not None else None,
             "worked_min": 0,
             "rest_min": 0,
+            "astreinte_min": 0,
             "worked_dates": set(),
             "compteurs": {},
         }
@@ -482,6 +484,7 @@ async def compute_suivi_heures(
     user_id: int | None = None,
     user_ids: list[int] | None = None,
     type_horaire_id: int | None = None,
+    categorie: Literal["travail", "repos", "astreinte"] | None = None,
 ) -> dict[str, Any]:
     """Calcule les compteurs d'heures par agent, par équipe et par type horaire sur une période."""
     if end_date < start_date:
@@ -562,6 +565,8 @@ async def compute_suivi_heures(
         stmt = stmt.where(User.id.in_(target_user_ids))
     if type_horaire_id is not None:
         stmt = stmt.where(Assignment.type_horaire_id == type_horaire_id)
+    if categorie is not None:
+        stmt = stmt.where(ShiftType.categorie == categorie)
 
     rows = (await db.execute(stmt)).all()
     if not rows:
@@ -570,7 +575,8 @@ async def compute_suivi_heures(
     custom_rest_user_ids = {
         user.id
         for assign, user, st, _plan_j, _team, _dept, _svc in rows
-        if st.est_heure_repos and assign.plan_journalier_id is None
+        if (st.categorie == "repos" or (st.categorie != "astreinte" and st.est_heure_repos))
+        and assign.plan_journalier_id is None
     }
     if custom_rest_user_ids:
         active_plan_days, expected_shifts_by_user_day = (
@@ -588,7 +594,10 @@ async def compute_suivi_heures(
     global_type_agent_dates: dict[int, set[tuple[int, date]]] = defaultdict(set)
 
     for assign, user, st, plan_j, team, dept, svc in rows:
-        if st.est_heure_repos and assign.plan_journalier_id is None:
+        if (
+            st.categorie == "repos"
+            or (st.categorie != "astreinte" and st.est_heure_repos)
+        ) and assign.plan_journalier_id is None:
             if assign.date in active_plan_days.get(user.id, set()):
                 a_start, a_end = shift_interval(
                     assign.date,
@@ -675,7 +684,9 @@ async def compute_suivi_heures(
         global_type_agent_dates[st.id].add((user.id, assign.date))
         global_type_slot_keys[st.id].add((user.id, "raw", assign.id))
 
-        if st.est_heure_repos:
+        if st.categorie == "astreinte":
+            acc["astreinte_min"] += eff_min
+        elif st.categorie == "repos" or st.est_heure_repos:
             acc["rest_min"] += eff_min
         else:
             acc["worked_min"] += eff_min
@@ -689,11 +700,13 @@ async def compute_suivi_heures(
     equipes_acc: dict[tuple[int | None, str], dict[str, Any]] = {}
     tot_worked_min = 0
     tot_rest_min = 0
+    tot_astreinte_min = 0
 
     for acc in agents_acc.values():
         user_obj: User = acc["user"]
         worked_min: int = acc["worked_min"]
         rest_min: int = acc["rest_min"]
+        astreinte_min: int = acc["astreinte_min"]
 
         compteurs_out = [
             {
@@ -701,6 +714,7 @@ async def compute_suivi_heures(
                 "type_horaire_code": c["st"].code,
                 "type_horaire_nom": c["st"].nom,
                 "type_horaire_couleur": c["st"].couleur,
+                "categorie": c["st"].categorie,
                 "est_heure_repos": c["st"].est_heure_repos,
                 "heures": _minutes_to_hours(c["minutes"]),
                 "minutes": c["minutes"],
@@ -730,7 +744,8 @@ async def compute_suivi_heures(
             "equipe_nom": acc["equipe_nom"],
             "heures_travaillees": _minutes_to_hours(worked_min),
             "heures_repos": _minutes_to_hours(rest_min),
-            "total_heures": _minutes_to_hours(worked_min + rest_min),
+            "heures_astreinte": _minutes_to_hours(astreinte_min),
+            "total_heures": _minutes_to_hours(worked_min + rest_min + astreinte_min),
             "jours_travailles": len(acc["worked_dates"]),
             "compteurs": compteurs_out,
         }
@@ -745,14 +760,17 @@ async def compute_suivi_heures(
                 "nb_agents": 0,
                 "worked_min": 0,
                 "rest_min": 0,
+                "astreinte_min": 0,
             }
             equipes_acc[eq_key] = eq_acc
         eq_acc["nb_agents"] += 1
         eq_acc["worked_min"] += worked_min
         eq_acc["rest_min"] += rest_min
+        eq_acc["astreinte_min"] += astreinte_min
 
         tot_worked_min += worked_min
         tot_rest_min += rest_min
+        tot_astreinte_min += astreinte_min
 
     agents_out.sort(key=lambda a: (a["nom"].lower(), a["prenom"].lower(), a["user_id"]))
 
@@ -763,7 +781,10 @@ async def compute_suivi_heures(
             "nb_agents": eq["nb_agents"],
             "heures_travaillees": _minutes_to_hours(eq["worked_min"]),
             "heures_repos": _minutes_to_hours(eq["rest_min"]),
-            "total_heures": _minutes_to_hours(eq["worked_min"] + eq["rest_min"]),
+            "heures_astreinte": _minutes_to_hours(eq["astreinte_min"]),
+            "total_heures": _minutes_to_hours(
+                eq["worked_min"] + eq["rest_min"] + eq["astreinte_min"]
+            ),
         }
         for eq in sorted(
             equipes_acc.values(),
@@ -777,6 +798,7 @@ async def compute_suivi_heures(
             "type_horaire_code": st.code,
             "type_horaire_nom": st.nom,
             "type_horaire_couleur": st.couleur,
+            "categorie": st.categorie,
             "est_heure_repos": st.est_heure_repos,
             "heures": _minutes_to_hours(global_type_minutes[st.id]),
             "minutes": global_type_minutes[st.id],
@@ -798,6 +820,9 @@ async def compute_suivi_heures(
             "nb_agents": len(agents_out),
             "heures_travaillees": _minutes_to_hours(tot_worked_min),
             "heures_repos": _minutes_to_hours(tot_rest_min),
-            "total_heures": _minutes_to_hours(tot_worked_min + tot_rest_min),
+            "heures_astreinte": _minutes_to_hours(tot_astreinte_min),
+            "total_heures": _minutes_to_hours(
+                tot_worked_min + tot_rest_min + tot_astreinte_min
+            ),
         },
     }

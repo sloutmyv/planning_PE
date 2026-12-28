@@ -38,6 +38,7 @@ async def ensure_ferie_shift_type(db: AsyncSession) -> ShiftType:
             nom="Jour férié",
             couleur="#9CA3AF",
             utilisable_dans_roulement=False,
+            categorie="repos",
             est_heure_repos=True,
         )
         db.add(ferie_st)
@@ -140,7 +141,11 @@ async def sync_holidays_for_assignments(
         if should_be_ferie:
             if ferie_st is not None and assign.type_horaire_id == ferie_st.id:
                 continue
-            if current_st.code.upper() == "REPOS" or current_st.est_heure_repos:
+            if (
+                current_st.code.upper() == "REPOS"
+                or current_st.categorie != "travail"
+                or current_st.est_heure_repos
+            ):
                 continue
             if ferie_st is None:
                 ferie_st = await ensure_ferie_shift_type(db)

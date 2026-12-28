@@ -15,6 +15,7 @@ import {
 import AgentMultiSelect from "../components/AgentMultiSelect";
 import SuiviHistogram from "../components/SuiviHistogram";
 import { useAuth } from "../context/AuthContext";
+import type { ShiftTypeCategorie } from "../lib/adminApi";
 import { ApiError, type UserRole } from "../lib/api";
 import { downloadPdfExport } from "../lib/exportApi";
 import {
@@ -59,6 +60,13 @@ function parseOptionalPositiveInt(value: string): number | undefined {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
 }
 
+function resolveShiftCategorie(item: {
+  categorie?: ShiftTypeCategorie;
+  est_heure_repos?: boolean;
+}): ShiftTypeCategorie {
+  return item.categorie ?? (item.est_heure_repos ? "repos" : "travail");
+}
+
 export default function SuiviHeuresPage() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
@@ -74,6 +82,7 @@ export default function SuiviHeuresPage() {
   const [departementId, setDepartementId] = useState<string>("");
   const [equipeId, setEquipeId] = useState<string>("");
   const [selectedAgentIds, setSelectedAgentIds] = useState<number[]>([]);
+  const [categorieFilter, setCategorieFilter] = useState<"" | ShiftTypeCategorie>("");
   const [typeHoraireId, setTypeHoraireId] = useState<string>("");
 
   const [meta, setMeta] = useState<PlanningMeta | null>(null);
@@ -132,6 +141,7 @@ export default function SuiviHeuresPage() {
         if (parsedDepartementId !== undefined) params.departement_id = parsedDepartementId;
         if (parsedEquipeId !== undefined) params.equipe_id = parsedEquipeId;
         if (selectedAgentIds.length > 0) params.user_ids = selectedAgentIds;
+        if (categorieFilter) params.categorie = categorieFilter;
         if (parsedTypeHoraireId !== undefined) params.type_horaire_id = parsedTypeHoraireId;
 
         const response = await getSuiviHeures(params);
@@ -163,6 +173,7 @@ export default function SuiviHeuresPage() {
     departementId,
     equipeId,
     selectedAgentIds,
+    categorieFilter,
     typeHoraireId,
     isAdmin,
   ]);
@@ -211,10 +222,14 @@ export default function SuiviHeuresPage() {
   }, [meta, serviceId, departementId, equipeId]);
 
   const sortedShiftTypes = useMemo(() => {
-    return [...(meta?.shift_types ?? [])].sort((a, b) =>
+    const list = meta?.shift_types ?? [];
+    const filtered = categorieFilter
+      ? list.filter((st) => resolveShiftCategorie(st) === categorieFilter)
+      : list;
+    return [...filtered].sort((a, b) =>
       a.code.localeCompare(b.code, "fr", { sensitivity: "base" }),
     );
-  }, [meta]);
+  }, [meta, categorieFilter]);
 
   const handleLogout = async () => {
     await logout();
@@ -233,6 +248,7 @@ export default function SuiviHeuresPage() {
         departement_id: parseOptionalPositiveInt(departementId),
         equipe_id: parseOptionalPositiveInt(equipeId),
         user_ids: selectedAgentIds.length > 0 ? selectedAgentIds : undefined,
+        categorie: categorieFilter || undefined,
       });
     } catch (err) {
       if (err instanceof ApiError) {
@@ -543,6 +559,34 @@ export default function SuiviHeuresPage() {
               />
             </div>
 
+            <div className="flex flex-col gap-1 min-w-[160px]">
+              <label htmlFor="suivi-categorie" className="text-xs font-medium text-slate-600">
+                Catégorie
+              </label>
+              <select
+                id="suivi-categorie"
+                value={categorieFilter}
+                onChange={(e) => {
+                  const nextCat = e.target.value as "" | ShiftTypeCategorie;
+                  setCategorieFilter(nextCat);
+                  if (nextCat && typeHoraireId) {
+                    const currentSt = (meta?.shift_types ?? []).find(
+                      (st) => String(st.id) === typeHoraireId,
+                    );
+                    if (currentSt && resolveShiftCategorie(currentSt) !== nextCat) {
+                      setTypeHoraireId("");
+                    }
+                  }
+                }}
+                className="h-9 rounded-md border border-slate-300 bg-white px-2.5 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+              >
+                <option value="">Toutes les catégories</option>
+                <option value="travail">Travail</option>
+                <option value="repos">Repos</option>
+                <option value="astreinte">Astreinte</option>
+              </select>
+            </div>
+
             <div className="flex flex-col gap-1 min-w-[180px]">
               <label htmlFor="suivi-type-horaire" className="text-xs font-medium text-slate-600">
                 Type horaire
@@ -692,6 +736,9 @@ export default function SuiviHeuresPage() {
                           Repos
                         </th>
                         <th className="px-4 py-3 text-right" scope="col">
+                          Astreintes
+                        </th>
+                        <th className="px-4 py-3 text-right" scope="col">
                           Total
                         </th>
                         <th className="px-4 py-3 text-right" scope="col">
@@ -735,6 +782,9 @@ export default function SuiviHeuresPage() {
                               <td className="px-4 py-3 whitespace-nowrap text-right text-slate-700">
                                 {formatHeures(agent.heures_repos)}
                               </td>
+                              <td className="px-4 py-3 whitespace-nowrap text-right text-amber-800">
+                                {formatHeures(agent.heures_astreinte ?? 0)}
+                              </td>
                               <td className="px-4 py-3 whitespace-nowrap text-right font-semibold text-slate-900">
                                 {formatHeures(agent.total_heures)}
                               </td>
@@ -744,7 +794,7 @@ export default function SuiviHeuresPage() {
                             </tr>
                             {isExpanded && (
                               <tr className="bg-slate-50/80">
-                                <td colSpan={7} className="px-6 py-3">
+                                <td colSpan={8} className="px-6 py-3">
                                   {agent.compteurs.length === 0 ? (
                                     <p className="text-xs text-slate-500">
                                       Aucun compteur par type horaire.
@@ -764,11 +814,24 @@ export default function SuiviHeuresPage() {
                                           <span className="font-semibold text-slate-900">
                                             {c.type_horaire_code} — {c.type_horaire_nom}
                                           </span>
-                                          {c.est_heure_repos && (
-                                            <span className="rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
-                                              Repos
-                                            </span>
-                                          )}
+                                          {(() => {
+                                            const cat = resolveShiftCategorie(c);
+                                            if (cat === "repos") {
+                                              return (
+                                                <span className="rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
+                                                  Repos
+                                                </span>
+                                              );
+                                            }
+                                            if (cat === "astreinte") {
+                                              return (
+                                                <span className="rounded-full bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 ring-1 ring-inset ring-amber-600/20">
+                                                  Astreinte
+                                                </span>
+                                              );
+                                            }
+                                            return null;
+                                          })()}
                                           <span className="text-slate-700 font-medium">
                                             {formatHeures(c.heures)}
                                           </span>
@@ -822,6 +885,9 @@ export default function SuiviHeuresPage() {
                           Repos
                         </th>
                         <th className="px-4 py-3 text-right" scope="col">
+                          Astreintes
+                        </th>
+                        <th className="px-4 py-3 text-right" scope="col">
                           Total
                         </th>
                       </tr>
@@ -838,6 +904,9 @@ export default function SuiviHeuresPage() {
                           </td>
                           <td className="px-4 py-3 text-right text-slate-700">
                             {formatHeures(eq.heures_repos)}
+                          </td>
+                          <td className="px-4 py-3 text-right text-amber-800">
+                            {formatHeures(eq.heures_astreinte ?? 0)}
                           </td>
                           <td className="px-4 py-3 text-right font-semibold text-slate-900">
                             {formatHeures(eq.total_heures)}
@@ -898,15 +967,28 @@ export default function SuiviHeuresPage() {
                             </div>
                           </td>
                           <td className="px-4 py-3">
-                            {t.est_heure_repos ? (
-                              <span className="inline-flex rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
-                                Repos
-                              </span>
-                            ) : (
-                              <span className="inline-flex rounded-full bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700 ring-1 ring-inset ring-blue-600/20">
-                                Travail
-                              </span>
-                            )}
+                            {(() => {
+                              const cat = resolveShiftCategorie(t);
+                              if (cat === "astreinte") {
+                                return (
+                                  <span className="inline-flex rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800 ring-1 ring-inset ring-amber-600/20">
+                                    Astreinte
+                                  </span>
+                                );
+                              }
+                              if (cat === "repos") {
+                                return (
+                                  <span className="inline-flex rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
+                                    Repos
+                                  </span>
+                                );
+                              }
+                              return (
+                                <span className="inline-flex rounded-full bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700 ring-1 ring-inset ring-blue-600/20">
+                                  Travail
+                                </span>
+                              );
+                            })()}
                           </td>
                           <td className="px-4 py-3 text-right font-semibold text-slate-900">
                             {formatHeures(t.heures)}

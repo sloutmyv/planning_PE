@@ -1,4 +1,5 @@
 import { apiFetch } from "./api";
+import type { ShiftTypeCategorie } from "./adminApi";
 import type { TransportStatut, TypeTransport } from "./transportApi";
 
 export type PlanningPeriod = "1j" | "1w" | "1m" | "3m" | "1y" | "custom";
@@ -41,6 +42,7 @@ export interface PlanningMetaShiftType {
   couleur: string;
   utilisable_dans_roulement: boolean;
   est_heure_repos?: boolean;
+  categorie?: ShiftTypeCategorie;
 }
 
 export interface PlanningMetaPlanJournalier {
@@ -101,6 +103,7 @@ export interface PlanningCellAssignment {
   duree_pause_minutes?: number | null;
   plan_journalier_id?: number | null;
   est_heure_repos?: boolean;
+  categorie?: ShiftTypeCategorie;
   custom_group_id?: string | null;
   statut: AssignmentStatut;
   is_manual: boolean;

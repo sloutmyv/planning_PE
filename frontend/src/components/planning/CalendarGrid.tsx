@@ -1216,9 +1216,11 @@ export default function CalendarGrid({
                         <ul className="space-y-0.5">
                           {cellAssignments.map((a) => {
                             const details = computeAssignmentEffectiveDetails(a);
-                            const valueText = details.isRest
-                              ? "Repos (0h)"
-                              : `${formatDurationHours(details.effectiveMinutes)}${details.pauseMinutes > 0 ? ` (pause ${formatDurationHours(details.pauseMinutes)})` : ""}`;
+                            const valueText = details.isAstreinte
+                              ? "Astreinte"
+                              : details.isRest
+                                ? "Repos (0h)"
+                                : `${formatDurationHours(details.effectiveMinutes)}${details.pauseMinutes > 0 ? ` (pause ${formatDurationHours(details.pauseMinutes)})` : ""}`;
                             return (
                               <li key={a.id} className="flex items-start gap-1.5">
                                 <span
@@ -1260,8 +1262,14 @@ export default function CalendarGrid({
                     (acc, item) => acc + (item.duree_pause_minutes ?? 0),
                     0,
                   );
+                  const isAstreinteGroup =
+                    groupAssignments.some((a) => a.categorie === "astreinte") &&
+                    groupSummary.totalEffectiveMinutes === 0;
                   const isRestGroup =
-                    groupAssignments.some((a) => a.est_heure_repos) &&
+                    !isAstreinteGroup &&
+                    groupAssignments.some(
+                      (a) => a.categorie === "repos" || (!a.categorie && a.est_heure_repos),
+                    ) &&
                     groupSummary.totalEffectiveMinutes === 0;
                   const groupDescription =
                     groupAssignments.find((a) => a.description?.trim())?.description?.trim() ??
@@ -1281,9 +1289,11 @@ export default function CalendarGrid({
                         {formatShortDateDdMm(groupRange.dateFin)} {groupRange.heureFin})
                       </div>
                       <div className="text-slate-200">
-                        {isRestGroup
-                          ? "Repos · Travail effectif période : 0h"
-                          : `Travail effectif période : ${formatDurationHours(groupSummary.totalEffectiveMinutes)}${pauseTotal > 0 ? ` (pause ${formatDurationHours(pauseTotal)})` : ""}`}
+                        {isAstreinteGroup
+                          ? "Astreinte · Travail effectif période : 0h"
+                          : isRestGroup
+                            ? "Repos · Travail effectif période : 0h"
+                            : `Travail effectif période : ${formatDurationHours(groupSummary.totalEffectiveMinutes)}${pauseTotal > 0 ? ` (pause ${formatDurationHours(pauseTotal)})` : ""}`}
                       </div>
                       {groupDescription && (
                         <div className="text-[10px] text-slate-300 whitespace-pre-wrap break-words">
@@ -1294,9 +1304,11 @@ export default function CalendarGrid({
                         <ul className="space-y-0.5 border-t border-white/10 pt-1">
                           {otherList.map(({ assignment: other }) => {
                             const details = computeAssignmentEffectiveDetails(other);
-                            const valueText = details.isRest
-                              ? "Repos (0h)"
-                              : `${formatDurationHours(details.effectiveMinutes)}${details.pauseMinutes > 0 ? ` (pause ${formatDurationHours(details.pauseMinutes)})` : ""}`;
+                            const valueText = details.isAstreinte
+                              ? "Astreinte"
+                              : details.isRest
+                                ? "Repos (0h)"
+                                : `${formatDurationHours(details.effectiveMinutes)}${details.pauseMinutes > 0 ? ` (pause ${formatDurationHours(details.pauseMinutes)})` : ""}`;
                             return (
                               <li key={other.id} className="flex items-start gap-1.5">
                                 <span

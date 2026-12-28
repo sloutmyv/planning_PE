@@ -117,6 +117,7 @@ export interface AssignmentEffectiveDetails {
   effectiveMinutes: number;
   pauseMinutes: number;
   isRest: boolean;
+  isAstreinte: boolean;
   isCustom: boolean;
   timeRange: string;
 }
@@ -197,18 +198,22 @@ export function computeHalfDayGeometry(
 export function computeAssignmentEffectiveDetails(
   assignment: PlanningCellAssignment,
 ): AssignmentEffectiveDetails {
-  const isRest = Boolean(assignment.est_heure_repos);
+  const isAstreinte = assignment.categorie === "astreinte";
+  const isRest =
+    assignment.categorie === "repos" ||
+    (!assignment.categorie && Boolean(assignment.est_heure_repos));
   const isCustom = Boolean(assignment.is_manual && !assignment.plan_journalier_id);
   const timeRange =
     assignment.heure_debut && assignment.heure_fin
       ? ` (${assignment.heure_debut.slice(0, 5)}–${assignment.heure_fin.slice(0, 5)})`
       : "";
 
-  if (isRest) {
+  if (isRest || isAstreinte) {
     return {
       effectiveMinutes: 0,
       pauseMinutes: 0,
-      isRest: true,
+      isRest,
+      isAstreinte,
       isCustom,
       timeRange,
     };
@@ -227,6 +232,7 @@ export function computeAssignmentEffectiveDetails(
     effectiveMinutes,
     pauseMinutes,
     isRest: false,
+    isAstreinte: false,
     isCustom,
     timeRange,
   };

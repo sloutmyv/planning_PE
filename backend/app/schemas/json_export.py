@@ -56,6 +56,7 @@ class JsonExportShiftType(BaseModel):
     nom: str = Field(..., min_length=1, max_length=100)
     couleur: str = Field(..., min_length=1, max_length=7)
     utilisable_dans_roulement: bool = False
+    categorie: Literal["travail", "repos", "astreinte"] | None = None
     est_heure_repos: bool = False
 
 

@@ -269,6 +269,7 @@ async def generate_transports(
                     Assignment.statut.notin_(
                         [AssignmentStatut.annule, AssignmentStatut.absent]
                     ),
+                    ShiftType.categorie == "travail",
                     ShiftType.est_heure_repos.is_(False),
                     User.is_vacant_placeholder.is_(False),
                 )

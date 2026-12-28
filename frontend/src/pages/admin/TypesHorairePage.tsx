@@ -13,6 +13,7 @@ import {
   updateTypeHoraire,
   type DeletionBlockContext,
   type ShiftType,
+  type ShiftTypeCategorie,
   type ShiftTypePayload,
 } from "../../lib/adminApi";
 import { ApiError } from "../../lib/api";
@@ -22,13 +23,14 @@ const DEFAULT_COLOR = "#3B82F6";
 const HEX_COLOR_REGEX = /^#[0-9A-Fa-f]{6}$/;
 
 type RoulementFilter = "all" | "true" | "false";
+type CategorieFilter = "all" | ShiftTypeCategorie;
 
 interface TypeHoraireFormState {
   code: string;
   nom: string;
   couleur: string | null;
   utilisable_dans_roulement: boolean;
-  est_heure_repos: boolean;
+  categorie: ShiftTypeCategorie;
 }
 
 const INITIAL_FORM_STATE: TypeHoraireFormState = {
@@ -36,8 +38,15 @@ const INITIAL_FORM_STATE: TypeHoraireFormState = {
   nom: "",
   couleur: DEFAULT_COLOR,
   utilisable_dans_roulement: true,
-  est_heure_repos: false,
+  categorie: "travail",
 };
+
+function resolveShiftTypeCategorie(shiftType: {
+  categorie?: ShiftTypeCategorie;
+  est_heure_repos?: boolean;
+}): ShiftTypeCategorie {
+  return shiftType.categorie ?? (shiftType.est_heure_repos ? "repos" : "travail");
+}
 
 function getErrorMessage(err: unknown, fallback: string): string {
   if (err instanceof ApiError) {
@@ -54,6 +63,7 @@ export default function TypesHorairePage() {
 
   const [search, setSearch] = useState("");
   const [roulementFilter, setRoulementFilter] = useState<RoulementFilter>("all");
+  const [categorieFilter, setCategorieFilter] = useState<CategorieFilter>("all");
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -81,6 +91,7 @@ export default function TypesHorairePage() {
         page_size: PAGE_SIZE,
         search: search.trim() || undefined,
         utilisable_dans_roulement: utilisableDansRoulement,
+        categorie: categorieFilter === "all" ? undefined : categorieFilter,
       });
       setTypesHoraire(response.items);
       setTotal(response.total);
@@ -90,7 +101,7 @@ export default function TypesHorairePage() {
     } finally {
       setLoading(false);
     }
-  }, [page, search, roulementFilter]);
+  }, [page, search, roulementFilter, categorieFilter]);
 
   useEffect(() => {
     void fetchTypesHoraire();
@@ -103,6 +114,11 @@ export default function TypesHorairePage() {
 
   const handleRoulementFilterChange = (value: RoulementFilter) => {
     setRoulementFilter(value);
+    setPage(1);
+  };
+
+  const handleCategorieFilterChange = (value: CategorieFilter) => {
+    setCategorieFilter(value);
     setPage(1);
   };
 
@@ -120,7 +136,7 @@ export default function TypesHorairePage() {
       nom: shiftType.nom,
       couleur: shiftType.couleur,
       utilisable_dans_roulement: shiftType.utilisable_dans_roulement,
-      est_heure_repos: Boolean(shiftType.est_heure_repos),
+      categorie: resolveShiftTypeCategorie(shiftType),
     });
     setFormError(null);
     setIsModalOpen(true);
@@ -158,7 +174,8 @@ export default function TypesHorairePage() {
       nom: trimmedNom,
       couleur: trimmedColor.toUpperCase(),
       utilisable_dans_roulement: form.utilisable_dans_roulement,
-      est_heure_repos: form.est_heure_repos,
+      categorie: form.categorie,
+      est_heure_repos: form.categorie === "repos",
     };
 
     setIsSubmitting(true);
@@ -267,6 +284,18 @@ export default function TypesHorairePage() {
             <option value="true">Utilisable en roulement</option>
             <option value="false">Non utilisable</option>
           </select>
+
+          <select
+            value={categorieFilter}
+            onChange={(event) => handleCategorieFilterChange(event.target.value as CategorieFilter)}
+            aria-label="Filtrer par catégorie"
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+          >
+            <option value="all">Toutes les catégories</option>
+            <option value="travail">Travail</option>
+            <option value="repos">Repos</option>
+            <option value="astreinte">Astreinte</option>
+          </select>
         </div>
       </div>
 
@@ -314,7 +343,7 @@ export default function TypesHorairePage() {
                   scope="col"
                   className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
                 >
-                  Heures de repos
+                  Catégorie
                 </th>
                 <th
                   scope="col"
@@ -369,15 +398,28 @@ export default function TypesHorairePage() {
                       )}
                     </td>
                     <td className="px-4 py-3 whitespace-nowrap">
-                      {shiftType.est_heure_repos ? (
-                        <span className="inline-flex items-center rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-800 ring-1 ring-inset ring-amber-600/20">
-                          Oui
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600 ring-1 ring-inset ring-slate-500/10">
-                          Non
-                        </span>
-                      )}
+                      {(() => {
+                        const cat = resolveShiftTypeCategorie(shiftType);
+                        if (cat === "astreinte") {
+                          return (
+                            <span className="inline-flex items-center rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-800 ring-1 ring-inset ring-amber-600/20">
+                              Astreinte
+                            </span>
+                          );
+                        }
+                        if (cat === "repos") {
+                          return (
+                            <span className="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
+                              Repos
+                            </span>
+                          );
+                        }
+                        return (
+                          <span className="inline-flex items-center rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700 ring-1 ring-inset ring-blue-600/20">
+                            Travail
+                          </span>
+                        );
+                      })()}
                     </td>
                     <td className="px-4 py-3 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1">
@@ -474,23 +516,31 @@ export default function TypesHorairePage() {
               <span>Utilisable dans roulement</span>
             </label>
 
-            <div className="space-y-1">
-              <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={form.est_heure_repos}
-                  onChange={(event) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      est_heure_repos: event.target.checked,
-                    }))
-                  }
-                  className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
-                />
-                <span>Heures de repos</span>
+            <div className="space-y-1.5">
+              <label htmlFor="type-categorie" className="block text-sm font-medium text-slate-700">
+                Catégorie
               </label>
-              <p className="pl-6 text-xs text-slate-500">
-                Non comptabilisé dans les heures travaillées (calcul des heures supplémentaires)
+              <select
+                id="type-categorie"
+                value={form.categorie}
+                onChange={(event) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    categorie: event.target.value as ShiftTypeCategorie,
+                  }))
+                }
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+              >
+                <option value="travail">Travail</option>
+                <option value="repos">Repos</option>
+                <option value="astreinte">Astreinte</option>
+              </select>
+              <p className="text-xs text-slate-500">
+                {form.categorie === "astreinte"
+                  ? "Comptabilisé séparément dans la catégorie Astreinte (non inclus dans les heures travaillées ni les repos)."
+                  : form.categorie === "repos"
+                    ? "Non comptabilisé dans les heures travaillées (calcul des heures supplémentaires)."
+                    : "Comptabilisé dans les heures travaillées effectives."}
               </p>
             </div>
           </div>

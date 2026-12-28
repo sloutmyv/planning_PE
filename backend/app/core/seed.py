@@ -10,35 +10,35 @@ from app.models.user import TypeAgent, User, UserRole, UserStatut
 
 VACANT_AGENT_MATRICULE = "POSTE_VACANT"
 
-DEFAULT_SHIFT_TYPES: list[tuple[str, str, str, bool, bool]] = [
-    ("JT", "Jour travaillé", "#3B82F6", True, False),
-    ("JTC", "Jour travaillé conduite", "#2563EB", True, False),
-    ("JTT", "Jour travaillé télétravail", "#60A5FA", True, False),
-    ("NUIT", "Nuit travail conduite", "#1E40AF", True, False),
-    ("J43", "Travail 43 journée", "#1D4ED8", True, False),
-    ("AS_SITE", "Astreinte sur site", "#F59E0B", True, True),
-    ("AS_DOM", "Astreinte à domicile", "#FBBF24", True, True),
-    ("REPOS", "Repos", "#6B7280", True, True),
-    ("FERIE", "Jour férié", "#9CA3AF", False, True),
-    ("CP", "Congés payés", "#10B981", False, True),
-    ("CP_PREV", "Congés payés prévisionnel", "#34D399", False, True),
-    ("RC", "Repos compensateur", "#059669", False, True),
-    ("JF", "Journée flottante", "#6EE7B7", False, True),
-    ("CS", "Congés spéciaux", "#A7F3D0", False, True),
-    ("NUIT_SUP", "Nuit supplémentaire", "#D1D5DB", False, True),
-    ("MALADIE", "Maladie", "#EF4444", False, True),
-    ("ABS_INJ", "Absence injustifiée", "#DC2626", False, True),
-    ("DELEG", "Délégation du personnel", "#F87171", False, False),
-    ("CE", "Comité d'entreprise", "#FCA5A5", False, False),
-    ("CHSCT", "Comité hygiène sécurité", "#FECACA", False, False),
-    ("FORM_SITE", "Formation sur site", "#8B5CF6", False, False),
-    ("FORM_EXT", "Formation à l'extérieur", "#A78BFA", False, False),
-    ("JIM", "Journée information mission", "#C4B5FD", False, False),
-    ("MISS_EXT", "Mission à l'extérieur", "#DDD6FE", False, False),
-    ("RQC", "Remplacement De Quart chimie", "#EDE9FE", False, False),
-    ("GREVE", "Grève", "#F3F4F6", False, True),
-    ("HS", "Heure supplémentaire", "#F97316", False, False),
-    ("VACANT", "Poste vacant", "#E5E7EB", False, True),
+DEFAULT_SHIFT_TYPES: list[tuple[str, str, str, bool, str]] = [
+    ("JT", "Jour travaillé", "#3B82F6", True, "travail"),
+    ("JTC", "Jour travaillé conduite", "#2563EB", True, "travail"),
+    ("JTT", "Jour travaillé télétravail", "#60A5FA", True, "travail"),
+    ("NUIT", "Nuit travail conduite", "#1E40AF", True, "travail"),
+    ("J43", "Travail 43 journée", "#1D4ED8", True, "travail"),
+    ("AS_SITE", "Astreinte sur site", "#F59E0B", True, "astreinte"),
+    ("AS_DOM", "Astreinte à domicile", "#FBBF24", True, "astreinte"),
+    ("REPOS", "Repos", "#6B7280", True, "repos"),
+    ("FERIE", "Jour férié", "#9CA3AF", False, "repos"),
+    ("CP", "Congés payés", "#10B981", False, "repos"),
+    ("CP_PREV", "Congés payés prévisionnel", "#34D399", False, "repos"),
+    ("RC", "Repos compensateur", "#059669", False, "repos"),
+    ("JF", "Journée flottante", "#6EE7B7", False, "repos"),
+    ("CS", "Congés spéciaux", "#A7F3D0", False, "repos"),
+    ("NUIT_SUP", "Nuit supplémentaire", "#D1D5DB", False, "repos"),
+    ("MALADIE", "Maladie", "#EF4444", False, "repos"),
+    ("ABS_INJ", "Absence injustifiée", "#DC2626", False, "repos"),
+    ("DELEG", "Délégation du personnel", "#F87171", False, "travail"),
+    ("CE", "Comité d'entreprise", "#FCA5A5", False, "travail"),
+    ("CHSCT", "Comité hygiène sécurité", "#FECACA", False, "travail"),
+    ("FORM_SITE", "Formation sur site", "#8B5CF6", False, "travail"),
+    ("FORM_EXT", "Formation à l'extérieur", "#A78BFA", False, "travail"),
+    ("JIM", "Journée information mission", "#C4B5FD", False, "travail"),
+    ("MISS_EXT", "Mission à l'extérieur", "#DDD6FE", False, "travail"),
+    ("RQC", "Remplacement De Quart chimie", "#EDE9FE", False, "travail"),
+    ("GREVE", "Grève", "#F3F4F6", False, "repos"),
+    ("HS", "Heure supplémentaire", "#F97316", False, "travail"),
+    ("VACANT", "Poste vacant", "#E5E7EB", False, "repos"),
 ]
 
 
@@ -54,9 +54,10 @@ async def seed_default_shift_types(session: AsyncSession) -> int:
             nom=nom,
             couleur=couleur,
             utilisable_dans_roulement=utilisable,
-            est_heure_repos=est_heure_repos,
+            categorie=categorie,
+            est_heure_repos=(categorie == "repos"),
         )
-        for code, nom, couleur, utilisable, est_heure_repos in DEFAULT_SHIFT_TYPES
+        for code, nom, couleur, utilisable, categorie in DEFAULT_SHIFT_TYPES
         if code not in existing_codes
     ]
     if not to_create:

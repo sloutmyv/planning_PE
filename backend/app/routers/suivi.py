@@ -1,6 +1,7 @@
 """Endpoints API de suivi et compteurs d'heures (/api/v1/suivi)."""
 import calendar
 import datetime
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,10 +25,11 @@ async def get_suivi_heures(
     user_id: int | None = Query(None),
     user_ids: list[int] | None = Query(None),
     type_horaire_id: int | None = Query(None),
+    categorie: Literal["travail", "repos", "astreinte"] | None = Query(None),
     current_user: User = Depends(require_suivi_access),
     db: AsyncSession = Depends(get_db),
 ) -> SuiviHeuresOut:
-    """Retourne les compteurs d'heures travaillées et de repos."""
+    """Retourne les compteurs d'heures travaillées, de repos et d'astreinte."""
     today = datetime.date.today()
     resolved_start = start_date if start_date is not None else today.replace(day=1)
     if end_date is not None:
@@ -47,5 +49,6 @@ async def get_suivi_heures(
         user_id=user_id,
         user_ids=user_ids,
         type_horaire_id=type_horaire_id,
+        categorie=categorie,
     )
     return SuiviHeuresOut(**result)

@@ -114,7 +114,9 @@ export default function ShiftBadge({
       tooltip = overrideTooltip;
     } else {
       const details = computeAssignmentEffectiveDetails(assignment);
-      if (details.isRest) {
+      if (details.isAstreinte) {
+        tooltip = `${assignment.type_horaire_code} — ${assignment.type_horaire_nom}${details.timeRange} · Astreinte · Travail effectif : 0h`;
+      } else if (details.isRest) {
         tooltip = `${assignment.type_horaire_code} — ${assignment.type_horaire_nom}${details.timeRange} · Repos · Travail effectif : 0h`;
       } else {
         const durationPart =

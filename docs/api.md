@@ -837,9 +837,9 @@ Endpoints de détachement / réaffectation préalable :
 
 Gestion types horaire.
 
-**Champs** : `code`, `nom`, `couleur`, `utilisable_dans_roulement`, `est_heure_repos` (`bool`, défaut `false` — exclut le créneau du temps de travail effectif servant de base au calcul des heures supplémentaires).
+**Champs** : `code`, `nom`, `couleur`, `utilisable_dans_roulement`, `categorie` (`"travail"` | `"repos"` | `"astreinte"`, migration `0019_shift_type_categorie`), `est_heure_repos` (`bool`, synchronisé automatiquement avec `categorie == "repos"`).
 
-**Migration `est_heure_repos = true`** : appliquée par défaut aux **12 codes** suivants (plus les alias seed par défaut correspondants) : `CP`, `JF`, `RC`, `AI`, `M`, `AS`, `AD`, `NS`, `CPP`, `CS`, `G`, `PV`.
+**Migration `0019_shift_type_categorie`** : les astreintes (`AD`, `AS`, `AS_SITE`, `AS_DOM`) sont classées en `categorie = "astreinte"` (`est_heure_repos = false`) ; les types précédemment marqués `est_heure_repos = true` passent en `categorie = "repos"` (`CP`, `JF`, `RC`, `AI`, `M`, `NS`, `CPP`, `CS`, `G`, `PV`, `FERIE`).
 
 ### CRUD /admin/plans-journalier
 
@@ -1117,7 +1117,7 @@ Exporte le planning, le listing transport, le listing base vie ou le suivi d'heu
 - `type` : `"planning"` (défaut) | `"transport"` | `"base-vie"` | `"suivi"`
 - `start_date` (`YYYY-MM-DD`, défaut : 1er jour du mois courant)
 - `end_date` (`YYYY-MM-DD`, défaut : dernier jour du mois courant ; max **93 jours** pour `planning`, **366 jours** pour les autres types)
-- Filtres de périmètre : `service_id`, `departement_id`, `equipe_id`, `poste_id`, `user_id`, `user_ids` (paramètre répétable pour `type=suivi`)
+- Filtres de périmètre : `service_id`, `departement_id`, `equipe_id`, `poste_id`, `user_id`, `user_ids` (paramètre répétable pour `type=suivi`), `categorie` (`travail` | `repos` | `astreinte`, pour `type=suivi`)
 
 **RBAC** : authentification obligatoire (`401`). Périmètre strict appliqué selon le rôle : `admin` (global), `cadre` (son service), `manager` (ses équipes), `agent` (ses propres données uniquement pour `planning` / `transport` / `base-vie` ; **`403 SUIVI_ACCESS_DENIED`** pour `type=suivi`). Tout filtre hors périmètre renvoie `403`.
 
@@ -1171,11 +1171,11 @@ Restaure ou fusionne un dump JSON `v1.0` dans la base de données de façon atom
 
 Compteurs d'heures et de créneaux par agent, par équipe et par type d'horaire (les heures supplémentaires sont comptabilisées directement sous le type d'horaire `HS`, sans seuil hebdomadaire ni calcul de dépassement).
 
-**Query params** : `start_date` (défaut : 1er du mois courant), `end_date` (défaut : dernier jour du mois courant, max 366j), `service_id`, `departement_id`, `equipe_id`, `user_id`, `user_ids` (paramètre répétable pour filtrer plusieurs agents), `type_horaire_id`.
+**Query params** : `start_date` (défaut : 1er du mois courant), `end_date` (défaut : dernier jour du mois courant, max 366j), `service_id`, `departement_id`, `equipe_id`, `user_id`, `user_ids` (paramètre répétable pour filtrer plusieurs agents), `type_horaire_id`, `categorie` (`travail` | `repos` | `astreinte`).
 
 **RBAC** : **`manager`**, **`cadre`**, **`admin`** uniquement (`require_suivi_access`). `agent` reçoit **`403 SUIVI_ACCESS_DENIED`**. Exclut `POSTE_VACANT` et les statuts `annule` / `absent`.
 
-**Règle repos sur mesure multi-jours** : tout créneau de repos (`est_heure_repos = true`) saisi sans roulement journalier (`plan_journalier_id = null`) est intersecté avec le plan de roulement attendu de l'agent (hors jours OFF, pauses et jours fériés `equipe_poste_jours_feries`), et dédupliqué par quart couvert afin qu'un congé continu couvrant un quart de nuit ne compte qu'1 créneau. Les tranches sans intersection (0 h) sont ignorées ; en l'absence de plan actif à la date, la durée brute est utilisée.
+**Règle repos sur mesure multi-jours** : tout créneau de repos (`categorie = "repos"`) saisi sans roulement journalier (`plan_journalier_id = null`) est intersecté avec le plan de roulement attendu de l'agent (hors jours OFF, pauses et jours fériés), et dédupliqué par quart couvert afin qu'un congé continu couvrant un quart de nuit ne compte qu'1 créneau. Les astreintes (`categorie = "astreinte"`) ne sont pas soumises à cette intersection et sont agrégées dans `heures_astreinte`.
 
 **Response 200 (`SuiviHeuresOut`)**
 ```json

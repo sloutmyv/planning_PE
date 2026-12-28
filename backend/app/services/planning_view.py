@@ -125,6 +125,7 @@ async def get_planning_meta(db: AsyncSession, current_user: User) -> dict[str, A
             "nom": st.nom,
             "couleur": st.couleur,
             "utilisable_dans_roulement": st.utilisable_dans_roulement,
+            "categorie": st.categorie,
             "est_heure_repos": st.est_heure_repos,
         }
         for st in shift_types_rows
@@ -598,7 +599,7 @@ async def get_planning_grid(
             assign.heure_debut,
             assign.heure_fin,
             plan_j,
-            est_heure_repos=st.est_heure_repos,
+            est_heure_repos=(st.categorie != "travail" or st.est_heure_repos),
         )
         rows_by_key[key]["assignments"].append(
             {
@@ -609,6 +610,7 @@ async def get_planning_grid(
                 "type_horaire_code": st.code,
                 "type_horaire_nom": st.nom,
                 "type_horaire_couleur": st.couleur,
+                "categorie": st.categorie,
                 "est_heure_repos": st.est_heure_repos,
                 "plan_journalier_id": assign.plan_journalier_id,
                 "custom_group_id": assign.custom_group_id,

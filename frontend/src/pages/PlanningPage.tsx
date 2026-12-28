@@ -478,6 +478,7 @@ export default function PlanningPage() {
       duree_travail_minutes: saved.duree_travail_minutes,
       duree_pause_minutes: saved.duree_pause_minutes,
       plan_journalier_id: saved.plan_journalier_id,
+      categorie: saved.categorie,
       est_heure_repos: saved.est_heure_repos,
       custom_group_id: saved.custom_group_id,
       statut: saved.statut,

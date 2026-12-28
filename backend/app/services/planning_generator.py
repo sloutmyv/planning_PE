@@ -327,7 +327,11 @@ async def compute_target_assignments(
                 is_holiday_replaced = False
                 target_type_horaire_id = st.id
                 if active_agent.is_vacant_placeholder:
-                    if not st.est_heure_repos and st.code != "REPOS":
+                    if (
+                        st.categorie == "travail"
+                        and not st.est_heure_repos
+                        and st.code.upper() != "REPOS"
+                    ):
                         if pv_shift_type is not None:
                             target_type_horaire_id = pv_shift_type.id
                         elif not pv_missing_reported:
@@ -347,6 +351,7 @@ async def compute_target_assignments(
                             )
                 elif (
                     is_day_holiday
+                    and st.categorie == "travail"
                     and st.code.upper() != "REPOS"
                     and not st.est_heure_repos
                 ):

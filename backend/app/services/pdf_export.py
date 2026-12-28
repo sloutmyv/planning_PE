@@ -622,6 +622,7 @@ def render_suivi_pdf(suivi_data: dict[str, Any]) -> bytes:
             _p("Équipe", styles["header"]),
             _p("Travaillées (h)", num_hdr_style),
             _p("Repos (h)", num_hdr_style),
+            _p("Astreintes (h)", num_hdr_style),
             _p("Total (h)", num_hdr_style),
             _p("Détail types", styles["header"]),
         ]
@@ -643,6 +644,7 @@ def render_suivi_pdf(suivi_data: dict[str, Any]) -> bytes:
                 _p(ag.get("equipe_nom") or "Sans équipe", styles["cell"]),
                 _p(f"{float(ag.get('heures_travaillees') or 0.0):.2f}", num_cell_style),
                 _p(f"{float(ag.get('heures_repos') or 0.0):.2f}", num_cell_style),
+                _p(f"{float(ag.get('heures_astreinte') or 0.0):.2f}", num_cell_style),
                 _p(f"{float(ag.get('total_heures') or 0.0):.2f}", num_bold_style),
                 _p(detail_str, styles["cell"]),
             ]
@@ -665,6 +667,7 @@ def render_suivi_pdf(suivi_data: dict[str, Any]) -> bytes:
             _p("", styles["cell_bold"]),
             _p(f"{float(totaux.get('heures_travaillees') or 0.0):.2f}", num_bold_style),
             _p(f"{float(totaux.get('heures_repos') or 0.0):.2f}", num_bold_style),
+            _p(f"{float(totaux.get('heures_astreinte') or 0.0):.2f}", num_bold_style),
             _p(f"{float(totaux.get('total_heures') or 0.0):.2f}", num_bold_style),
             _p(tot_detail, styles["cell_bold"]),
         ]
@@ -675,7 +678,7 @@ def render_suivi_pdf(suivi_data: dict[str, Any]) -> bytes:
     style.add("FONTNAME", (0, tot_row_idx), (-1, tot_row_idx), font_bold)
     style.add("LINEABOVE", (0, tot_row_idx), (-1, tot_row_idx), 1.0, _COLOR_HEADER_BG)
 
-    col_widths = [120, 68, 95, 68, 56, 58, 320]
+    col_widths = [115, 65, 90, 65, 55, 65, 55, 275]
     table = Table(table_data, colWidths=col_widths, repeatRows=1)
     table.setStyle(style)
     story.append(table)
