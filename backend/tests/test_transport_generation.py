@@ -1100,7 +1100,7 @@ async def test_generate_transports_exact_match_and_child_chain(
     db_session.add_all([admin, u_match_parent, u_match_child, u_no_match, st_jt, a_p1, a_f1])
     await db_session.flush()
 
-    # Aller : Fille1 -> (20m relais) -> Parent1 -> (30m service) ; Site 07:00 => Parent1 06:30, Fille1 06:10
+    # Aller : Parent1 (06:30) -> (30m service) -> Site 07:00 ; Fille1 en relais part à l'arrivée du parent (07:00)
     p_aller = Trajet(
         nom="P Aller",
         direction=DirectionTrajet.vers_centrale,
@@ -1217,7 +1217,7 @@ async def test_generate_transports_exact_match_and_child_chain(
     assert by_user_type[(u1_id, TypeTransport.retour)].heure_estimee == time(19, 25)
 
     assert by_user_type[(u2_id, TypeTransport.aller)].trajet_id == f_aller_id
-    assert by_user_type[(u2_id, TypeTransport.aller)].heure_estimee == time(6, 10)
+    assert by_user_type[(u2_id, TypeTransport.aller)].heure_estimee == time(7, 0)
     assert by_user_type[(u2_id, TypeTransport.retour)].trajet_id == f_retour_id
     assert by_user_type[(u2_id, TypeTransport.retour)].heure_estimee == time(19, 40)
 

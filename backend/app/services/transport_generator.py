@@ -16,7 +16,13 @@ from app.models.plan_roulement_journalier import PlanRoulementJournalier
 from app.models.service import Service
 from app.models.shift_type import ShiftType
 from app.models.team import Team
-from app.models.trajet import DirectionTrajet, Trajet, TrajetArret, TrajetHoraire
+from app.models.trajet import (
+    DirectionTrajet,
+    Trajet,
+    TrajetArret,
+    TrajetHoraire,
+    TrajetParent,
+)
 from app.models.transport import Transport, TransportStatut, TypeTransport
 from app.models.user import User
 from app.services.planning_rules import shift_interval
@@ -333,9 +339,26 @@ async def generate_transports(
 
         if trajets:
             active_ids = {t.id for t in trajets}
-            parent_ids = {
-                t.parent_trajet_id for t in trajets if t.parent_trajet_id is not None
-            }
+            tp_rows = (
+                await db.execute(
+                    select(TrajetParent.enfant_trajet_id, TrajetParent.parent_trajet_id)
+                    .where(TrajetParent.enfant_trajet_id.in_(active_ids))
+                    .order_by(TrajetParent.id.asc())
+                )
+            ).all()
+            parent_ids_by_enfant: dict[int, list[int]] = {}
+            for eid, pid in tp_rows:
+                bucket = parent_ids_by_enfant.setdefault(eid, [])
+                if pid not in bucket:
+                    bucket.append(pid)
+            for t in trajets:
+                if t.id not in parent_ids_by_enfant and t.parent_trajet_id is not None:
+                    parent_ids_by_enfant[t.id] = [t.parent_trajet_id]
+
+            parent_ids: set[int] = set()
+            for pid_list in parent_ids_by_enfant.values():
+                parent_ids.update(pid_list)
+
             all_ids = active_ids | parent_ids
             parents_by_id: dict[int, Trajet] = {
                 t.id: t for t in trajets if t.id in parent_ids
@@ -415,13 +438,12 @@ async def generate_transports(
 
             for trajet in trajets:
                 spec = specs_by_id[trajet.id]
-                parent_spec = (
-                    specs_by_id.get(trajet.parent_trajet_id)
-                    if trajet.parent_trajet_id is not None
-                    else None
-                )
+                p_ids = parent_ids_by_enfant.get(trajet.id, [])
+                parent_specs = [
+                    specs_by_id[pid] for pid in p_ids if pid in specs_by_id
+                ]
                 _duree, _own, eff_horaires = compute_trajet_schedule(
-                    spec, parent_spec=parent_spec
+                    spec, parent_specs=parent_specs
                 )
                 if eff_horaires:
                     # Correspondance exacte uniquement (A4) : ne pas inscrire dans le fallback legacy.

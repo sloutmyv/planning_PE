@@ -102,6 +102,50 @@ class Trajet(TimestampMixin, Base):
         cascade="all, delete-orphan",
         order_by="TrajetHoraire.heure_sur_site",
     )
+    parent_links: Mapped[list["TrajetParent"]] = relationship(
+        "TrajetParent",
+        foreign_keys="TrajetParent.enfant_trajet_id",
+        back_populates="enfant_trajet",
+        cascade="all, delete-orphan",
+        order_by="TrajetParent.id",
+    )
+
+
+class TrajetParent(TimestampMixin, Base):
+    __tablename__ = "trajet_parents"
+    __table_args__ = (
+        CheckConstraint(
+            "enfant_trajet_id <> parent_trajet_id",
+            name="no_self",
+        ),
+        UniqueConstraint(
+            "enfant_trajet_id",
+            "parent_trajet_id",
+            name="uq_trajet_parents_enfant_parent",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    enfant_trajet_id: Mapped[int] = mapped_column(
+        ForeignKey("trajets.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    parent_trajet_id: Mapped[int] = mapped_column(
+        ForeignKey("trajets.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+
+    enfant_trajet: Mapped["Trajet"] = relationship(
+        "Trajet",
+        foreign_keys=[enfant_trajet_id],
+        back_populates="parent_links",
+    )
+    parent_trajet: Mapped["Trajet"] = relationship(
+        "Trajet",
+        foreign_keys=[parent_trajet_id],
+    )
 
 
 class TrajetArret(TimestampMixin, Base):

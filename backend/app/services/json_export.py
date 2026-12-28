@@ -28,7 +28,7 @@ from app.models.poste import Poste
 from app.models.service import Service
 from app.models.shift_type import ShiftType
 from app.models.team import Team
-from app.models.trajet import Trajet, TrajetArret, TrajetHoraire
+from app.models.trajet import Trajet, TrajetArret, TrajetHoraire, TrajetParent
 from app.models.transport import Transport
 from app.models.transport_config import TransportConfig
 from app.models.user import User, UserRole
@@ -1348,6 +1348,7 @@ async def _run_replace_import(
         AffectationAgentArret,
         TrajetHoraire,
         TrajetArret,
+        TrajetParent,
         Trajet,
         ArretNavette,
         TransportConfig,

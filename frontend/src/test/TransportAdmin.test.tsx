@@ -188,6 +188,7 @@ function buildTrajetFromBody(
     arrets?: Array<{ arret_navette_id: number; ordre?: number; temps_precedent_minutes: number }>;
     horaires?: Array<{ heure_sur_site: string; heure_depart_theorique?: string | null }>;
     parent_trajet_id?: number | null;
+    parent_trajet_ids?: number[] | null;
     temps_vers_service_minutes?: number;
     service_id: number;
     actif: boolean;
@@ -200,9 +201,15 @@ function buildTrajetFromBody(
     ordre: idx + 1,
     temps_precedent_minutes: 0,
   }));
-  const parent = body.parent_trajet_id
-    ? allTrajets.find((t) => t.id === body.parent_trajet_id) ?? null
-    : null;
+  const parentIds =
+    body.parent_trajet_ids && body.parent_trajet_ids.length > 0
+      ? body.parent_trajet_ids
+      : body.parent_trajet_id
+        ? [body.parent_trajet_id]
+        : [];
+  const parentObjs = parentIds
+    .map((pid) => allTrajets.find((t) => t.id === pid))
+    .filter((t): t is Trajet => Boolean(t));
   const preview = computeTrajetPreview({
     direction: body.direction,
     arrets: arretsList.map((item, idx) => ({
@@ -215,22 +222,20 @@ function buildTrajetFromBody(
       heure_sur_site: h.heure_sur_site,
       heure_depart_theorique: h.heure_depart_theorique ?? null,
     })),
-    parent: parent
-      ? {
-          direction: parent.direction,
-          arrets: parent.arrets_details.map((d, idx) => ({
-            arret_navette_id: d.id,
-            nom: d.nom,
-            temps_precedent_minutes: idx === 0 ? 0 : d.temps_precedent_minutes,
-          })),
-          temps_vers_service_minutes: parent.temps_vers_service_minutes,
-          horaires: parent.horaires.map((h) => ({
-            heure_sur_site: h.heure_sur_site,
-            heure_depart_theorique: h.heure_depart_theorique,
-          })),
-          horaires_effectifs: parent.horaires_effectifs,
-        }
-      : null,
+    parents: parentObjs.map((parent) => ({
+      direction: parent.direction,
+      arrets: parent.arrets_details.map((d, idx) => ({
+        arret_navette_id: d.id,
+        nom: d.nom,
+        temps_precedent_minutes: idx === 0 ? 0 : d.temps_precedent_minutes,
+      })),
+      temps_vers_service_minutes: parent.temps_vers_service_minutes,
+      horaires: parent.horaires.map((h) => ({
+        heure_sur_site: h.heure_sur_site,
+        heure_depart_theorique: h.heure_depart_theorique,
+      })),
+      horaires_effectifs: parent.horaires_effectifs,
+    })),
   });
   const ownHoraires: TrajetHoraire[] = preview.isInheritingParent ? [] : preview.horairesEffectifs;
   return {
@@ -251,8 +256,10 @@ function buildTrajetFromBody(
     }),
     service_id: body.service_id,
     service_nom: SERVICES.find((s) => s.id === body.service_id)?.nom ?? null,
-    parent_trajet_id: body.parent_trajet_id ?? null,
-    parent_trajet_nom: parent?.nom ?? null,
+    parent_trajet_id: parentObjs[0]?.id ?? null,
+    parent_trajet_nom: parentObjs[0]?.nom ?? null,
+    parent_trajet_ids: parentObjs.map((p) => p.id),
+    parents: parentObjs.map((p) => ({ id: p.id, nom: p.nom, actif: p.actif })),
     enfants: [],
     temps_vers_service_minutes: body.temps_vers_service_minutes ?? 0,
     duree_totale_minutes: preview.dureeTotaleMinutes,
@@ -466,8 +473,8 @@ describe("Admin Transport — Référentiels, page_size & Trajets hiérarchiques
         const body = JSON.parse(String(init?.body)) as Parameters<typeof buildTrajetFromBody>[1];
         postedPayloads.push(body);
         const created = buildTrajetFromBody(50 + trajets.length, body, arrets, trajets);
-        if (created.parent_trajet_id !== null) {
-          const parent = trajets.find((t) => t.id === created.parent_trajet_id);
+        for (const pid of created.parent_trajet_ids) {
+          const parent = trajets.find((t) => t.id === pid);
           if (parent) {
             parent.enfants = [
               ...parent.enfants,
@@ -540,19 +547,18 @@ describe("Admin Transport — Référentiels, page_size & Trajets hiérarchiques
     await user.clear(deltaInput);
     await user.type(deltaInput, "15");
 
-    const linkInput = within(dialog).getByLabelText(/Temps de trajet : dernier arrêt → Service/i);
+    // Absence de l'encart "dernier arrêt → Service" et "dernier arrêt → Relais parent"
     expect(
-      within(dialog).getByText(
-        /Temps mis par la navette pour rejoindre le service depuis le dernier arrêt/i,
-      ),
-    ).toBeInTheDocument();
-    await user.clear(linkInput);
-    await user.type(linkInput, "30");
+      within(dialog).queryByLabelText(/dernier arrêt → Service/i),
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).queryByLabelText(/dernier arrêt → Relais parent/i),
+    ).not.toBeInTheDocument();
 
     // Absence des libellés confus ("Surcharge départ", bouton "Auto", badge "Manuel")
     expect(within(dialog).queryByText(/Surcharge départ/i)).not.toBeInTheDocument();
 
-    // Ajouter 07:00 (auto -> 06:15) et 19:00 (départ 18:00), puis modifier 19:00 inline -> 18:05
+    // Ajouter 07:00 (auto -> 06:45) et 19:00 (départ 18:00), puis modifier 19:00 inline -> 18:05
     await user.type(within(dialog).getByLabelText("Heure d'arrivée sur site"), "07:00");
     await user.click(within(dialog).getByRole("button", { name: /Ajouter l'horaire/i }));
 
@@ -573,14 +579,12 @@ describe("Admin Transport — Référentiels, page_size & Trajets hiérarchiques
     await user.type(editDepInput, "18:05");
     await user.click(within(dialog).getByRole("button", { name: "Valider" }));
 
-    // Aperçu temps réel visible avec temps de trajet ET heures d'arrivée
-    expect(within(dialog).getByText(/Durée totale du tronçon : 45 min/i)).toBeInTheDocument();
-    expect(within(dialog).getByText(/Départ navette 06:15/)).toBeInTheDocument();
+    // Aperçu temps réel visible sans "Service (+0m · ...)"
+    expect(within(dialog).getByText(/Durée totale du tronçon : 15 min/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Départ navette 06:45/)).toBeInTheDocument();
     expect(within(dialog).getByText(/Départ navette 18:05/)).toBeInTheDocument();
-    expect(
-      within(dialog).getByText(/Gare Moselle \(\+15m · 06:30\)/),
-    ).toBeInTheDocument();
-    expect(within(dialog).getByText(/Service \(\+30m · 07:00\)/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Gare Moselle \(\+15m · 07:00\)/)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/Service \(\+0m/i)).not.toBeInTheDocument();
 
     await user.click(within(dialog).getByRole("button", { name: "Créer" }));
     expect(await screen.findByText("Navette Matin")).toBeInTheDocument();
@@ -588,8 +592,9 @@ describe("Admin Transport — Référentiels, page_size & Trajets hiérarchiques
       service_id: 1,
       nom: "Navette Matin",
       direction: "vers_centrale",
+      parent_trajet_ids: [],
       parent_trajet_id: null,
-      temps_vers_service_minutes: 30,
+      temps_vers_service_minutes: 0,
       actif: true,
       arrets: [
         { arret_navette_id: 2, ordre: 1, temps_precedent_minutes: 0 },
@@ -603,40 +608,70 @@ describe("Admin Transport — Référentiels, page_size & Trajets hiérarchiques
       heure_depart: null,
     });
 
-    // Tableau : colonne Horaires affiche uniquement l'heure de départ, colonne Service le code court,
-    // et Arrêts & durée affiche temps de trajet + heure d'arrivée sans coupure
+    // Tableau : colonne Horaires affiche uniquement l'heure de départ, colonne Service le code court
     const createdParentRow = screen.getByText("Navette Matin").closest("tr")!;
     expect(within(createdParentRow).queryByText("Manuel")).not.toBeInTheDocument();
     expect(within(createdParentRow).queryByText(/Arrivée site/i)).not.toBeInTheDocument();
-    expect(within(createdParentRow).getByText("06:15")).toBeInTheDocument();
+    expect(within(createdParentRow).getByText("06:45")).toBeInTheDocument();
     expect(within(createdParentRow).getByText("18:05")).toBeInTheDocument();
     const svcCell = within(createdParentRow).getByText("NOU");
     expect(svcCell).toHaveAttribute("title", "Centrale Nouméa");
-    expect(within(createdParentRow).getByText("Place des Cocotiers (06:15)")).toBeInTheDocument();
-    expect(within(createdParentRow).getByText("Gare Moselle (+15m · 06:30)")).toBeInTheDocument();
-    expect(within(createdParentRow).getByText("Service (+30m · 07:00)")).toBeInTheDocument();
+    expect(within(createdParentRow).getByText("Place des Cocotiers (06:45)")).toBeInTheDocument();
+    expect(within(createdParentRow).getByText("Gare Moselle (+15m · 07:00)")).toBeInTheDocument();
+    expect(within(createdParentRow).queryByText(/Service \(\+0m/i)).not.toBeInTheDocument();
 
-    // 2. Création trajet fille héritant du parent
+    // 1b. Création d'un 2e parent (arrive 07:05 à Gare Moselle sur 07:00) pour tester la convergence multi-parents
+    await user.click(screen.getByRole("button", { name: "Nouveau trajet" }));
+    const p2Dialog = screen.getByRole("dialog", { name: "Nouveau trajet" });
+    await user.selectOptions(within(p2Dialog).getByLabelText(/^Service\s*\*/), "1");
+    await user.type(within(p2Dialog).getByLabelText(/^Nom\s*\*/), "Navette Ouest");
+    const p2AddSelect = within(p2Dialog).getByLabelText("Sélectionner un arrêt à ajouter");
+    await user.selectOptions(p2AddSelect, "1");
+    await user.click(within(p2Dialog).getByRole("button", { name: /Ajouter l'arrêt/i }));
+    await user.type(within(p2Dialog).getByLabelText("Heure d'arrivée sur site"), "07:00");
+    await user.type(within(p2Dialog).getByLabelText("Heure de départ navette (opt.)"), "07:05");
+    await user.click(within(p2Dialog).getByRole("button", { name: /Ajouter l'horaire/i }));
+    await user.click(within(p2Dialog).getByRole("button", { name: "Créer" }));
+    expect(await screen.findByText("Navette Ouest")).toBeInTheDocument();
+
+    // 2. Création trajet fille rattaché aux 2 parents (chronologie Relais -> Enfant, pas de → Relais final)
     await user.click(screen.getByRole("button", { name: "Nouveau trajet" }));
     const childDialog = screen.getByRole("dialog", { name: "Nouveau trajet" });
     await user.selectOptions(within(childDialog).getByLabelText(/^Service\s*\*/), "1");
     await user.type(within(childDialog).getByLabelText(/^Nom\s*\*/), "Navette Fille Nord");
-    await user.selectOptions(within(childDialog).getByLabelText(/Trajet parent/), "50");
+    await user.click(within(childDialog).getByLabelText("Navette Matin"));
+    await user.click(within(childDialog).getByLabelText("Navette Ouest"));
 
-    // Message d'héritage et aperçu calculé
+    // Absence de l'encart "dernier arrêt → Relais parent" en vers_centrale
+    expect(
+      within(childDialog).queryByLabelText(/dernier arrêt → Relais parent/i),
+    ).not.toBeInTheDocument();
+
+    const childAddSelect = within(childDialog).getByLabelText("Sélectionner un arrêt à ajouter");
+    await user.selectOptions(childAddSelect, "1");
+    await user.click(within(childDialog).getByRole("button", { name: /Ajouter l'arrêt/i }));
+    await user.selectOptions(childAddSelect, "2");
+    await user.click(within(childDialog).getByRole("button", { name: /Ajouter l'arrêt/i }));
+    const childDeltaInput = within(childDialog).getByLabelText("Temps depuis arrêt préc. (min)");
+    await user.clear(childDeltaInput);
+    await user.type(childDeltaInput, "10");
+
+    // Message d'héritage multi-parents et aperçu calé sur l'arrivée la plus tardive (07:05)
     expect(within(childDialog).getByText(/hérités automatiquement/i)).toBeInTheDocument();
     expect(within(childDialog).getAllByText("Hérité").length).toBeGreaterThanOrEqual(1);
-    const relaisInput = within(childDialog).getByLabelText(
-      /Temps de trajet : dernier arrêt → Relais parent/i,
-    );
-    await user.clear(relaisInput);
-    await user.type(relaisInput, "20");
-    expect(within(childDialog).getByText(/Départ navette 05:55/)).toBeInTheDocument();
+    expect(within(childDialog).getByText(/Départ navette 07:05/)).toBeInTheDocument();
+    expect(
+      within(childDialog).getByText(/Gare Moselle \(Relais · 07:05\) → Place des Cocotiers \(\+10m · 07:15\)/),
+    ).toBeInTheDocument();
+    expect(within(childDialog).queryByText(/→ Relais/i)).not.toBeInTheDocument();
 
     await user.click(within(childDialog).getByRole("button", { name: "Créer" }));
-    expect(await screen.findByText("Navette Fille Nord")).toBeInTheDocument();
-    expect(screen.getByText(/Fille de Navette Matin/i)).toBeInTheDocument();
-    expect(screen.getByText(/Parent · 1 fille/i)).toBeInTheDocument();
+    const childRow = (await screen.findByText("Navette Fille Nord")).closest("tr")!;
+    expect(within(childRow).getByText(/Fille de Navette Matin \+ Navette Ouest/i)).toBeInTheDocument();
+    expect(within(childRow).getByText("Gare Moselle (Relais · 07:05)")).toBeInTheDocument();
+    expect(within(childRow).getByText("Place des Cocotiers (+10m · 07:15)")).toBeInTheDocument();
+    expect(within(childRow).queryByText(/Relais \(\+0m/i)).not.toBeInTheDocument();
+    expect(screen.getAllByText(/Parent · 1 fille/i)).toHaveLength(2);
 
     // 3. Suppression du parent bloquée par 409 CONFLICT_IN_USE
     const parentRow = screen.getByText("Navette Matin").closest("tr");

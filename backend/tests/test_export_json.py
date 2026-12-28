@@ -899,7 +899,13 @@ async def test_json_import_replace_purges_trajet_hierarchy(
 ) -> None:
     """Vérifie que l'import replace purge des trajets parent/fille, trajet_arrets et trajet_horaires sans erreur FK."""
     from app.models.arret_navette import ArretNavette
-    from app.models.trajet import DirectionTrajet, Trajet, TrajetArret, TrajetHoraire
+    from app.models.trajet import (
+        DirectionTrajet,
+        Trajet,
+        TrajetArret,
+        TrajetHoraire,
+        TrajetParent,
+    )
 
     env = await _seed_full_json_env(db_session, admin_password="ReplaceSecret42!")
     headers = _auth_headers(env["admin"])
@@ -937,6 +943,7 @@ async def test_json_import_replace_purges_trajet_hierarchy(
 
     db_session.add_all(
         [
+            TrajetParent(enfant_trajet_id=child.id, parent_trajet_id=parent.id),
             TrajetArret(trajet_id=parent.id, arret_navette_id=arret.id, ordre=1, temps_precedent_minutes=0),
             TrajetHoraire(trajet_id=parent.id, heure_sur_site=time(7, 0)),
             TrajetArret(trajet_id=child.id, arret_navette_id=arret.id, ordre=1, temps_precedent_minutes=0),
@@ -952,6 +959,7 @@ async def test_json_import_replace_purges_trajet_hierarchy(
         headers=headers,
     )
     assert r_replace.status_code == 200, r_replace.text
+    assert (await db_session.execute(select(func.count(TrajetParent.id)))).scalar_one() == 0
     assert (await db_session.execute(select(func.count(Trajet.id)))).scalar_one() == 0
     assert (await db_session.execute(select(func.count(TrajetArret.id)))).scalar_one() == 0
     assert (await db_session.execute(select(func.count(TrajetHoraire.id)))).scalar_one() == 0

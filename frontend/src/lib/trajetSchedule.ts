@@ -31,6 +31,7 @@ export interface ComputeTrajetPreviewInput {
   temps_vers_service_minutes: number;
   horaires: PreviewHoraireInput[];
   parent?: PreviewParentInput | null;
+  parents?: PreviewParentInput[];
 }
 
 export interface ComputeTrajetPreviewResult {
@@ -111,6 +112,54 @@ function computeTotalDuration(
   return sumBetweenStops + safeTail;
 }
 
+function toMinutes(hhmm: string): number | null {
+  const normalized = formatHHMM(hhmm);
+  const parts = normalized.split(":");
+  if (parts.length < 2) {
+    return null;
+  }
+  const h = Number(parts[0]);
+  const m = Number(parts[1]);
+  if (Number.isNaN(h) || Number.isNaN(m)) {
+    return null;
+  }
+  return h * 60 + m;
+}
+
+function pickLatestRelayArrival(
+  direction: DirectionTrajet,
+  heureSurSite: string,
+  arrivals: string[],
+): string | null {
+  if (arrivals.length === 0) {
+    return null;
+  }
+  if (arrivals.length === 1) {
+    return arrivals[0];
+  }
+  const siteMin = toMinutes(heureSurSite);
+  if (siteMin === null) {
+    return arrivals[0];
+  }
+  let bestTime = arrivals[0];
+  let bestScore: number | null = null;
+  for (const arr of arrivals) {
+    const aMin = toMinutes(arr);
+    if (aMin === null) {
+      continue;
+    }
+    let delta = ((aMin - siteMin) % MINUTES_PER_DAY + MINUTES_PER_DAY) % MINUTES_PER_DAY;
+    if (direction === "vers_centrale" && delta > 720) {
+      delta -= MINUTES_PER_DAY;
+    }
+    if (bestScore === null || delta > bestScore) {
+      bestScore = delta;
+      bestTime = arr;
+    }
+  }
+  return bestTime;
+}
+
 function computeSingleSchedule(params: {
   direction: DirectionTrajet;
   arrets: PreviewStopInput[];
@@ -136,13 +185,14 @@ function computeSingleSchedule(params: {
 
   const hSite = formatHHMM(heureSurSite);
   const override = formatHHMM(heureDepartTheorique) || null;
-  const anchor = parentJunction ?? hSite;
   const safeTail = Math.max(0, Math.round(tempsVersServiceMinutes || 0));
 
   const autoDep =
-    direction === "vers_centrale"
-      ? shiftTimeHHMM(anchor, -dureeTotaleMinutes)
-      : anchor;
+    parentJunction !== null
+      ? parentJunction
+      : direction === "vers_centrale"
+        ? shiftTimeHHMM(hSite, -dureeTotaleMinutes)
+        : hSite;
 
   const effDep = override ?? autoDep;
 
@@ -185,12 +235,8 @@ function getParentJunctionMap(parent: PreviewParentInput): Map<string, string> {
     for (const h of parent.horaires_effectifs) {
       const key = formatHHMM(h.heure_sur_site);
       if (!key) continue;
-      if (parent.direction === "vers_centrale") {
-        map.set(key, formatHHMM(h.heure_depart_effective));
-      } else {
-        const effDep = formatHHMM(h.heure_depart_effective);
-        map.set(key, shiftTimeHHMM(effDep, parentTotal));
-      }
+      const effDep = formatHHMM(h.heure_depart_effective);
+      map.set(key, shiftTimeHHMM(effDep, parentTotal));
     }
     return map;
   }
@@ -210,15 +256,7 @@ function getParentJunctionMap(parent: PreviewParentInput): Map<string, string> {
       parentJunction: null,
       inheritedFromParent: false,
     });
-    if (parent.direction === "vers_centrale") {
-      const junction =
-        parentStops.length > 0
-          ? computed.heure_depart_effective
-          : shiftTimeHHMM(key, -safeParentTail);
-      map.set(key, junction);
-    } else {
-      map.set(key, shiftTimeHHMM(computed.heure_depart_effective, parentTotal));
-    }
+    map.set(key, shiftTimeHHMM(computed.heure_depart_effective, parentTotal));
   }
 
   return map;
@@ -232,20 +270,38 @@ export function computeTrajetPreview(
   const safeTail = Math.max(0, Math.round(input.temps_vers_service_minutes || 0));
   const dureeTotaleMinutes = computeTotalDuration(stops, safeTail);
 
-  const parentJunctions = input.parent ? getParentJunctionMap(input.parent) : null;
-  const isInheritingParent = Boolean(input.parent && input.horaires.length === 0);
+  const parentsList =
+    input.parents !== undefined
+      ? input.parents
+      : input.parent
+        ? [input.parent]
+        : [];
+  const hasParents = parentsList.length > 0;
+
+  const arrivalsByKey = new Map<string, string[]>();
+  const inheritedSiteKeys = new Set<string>();
+  for (const p of parentsList) {
+    const pMap = getParentJunctionMap(p);
+    for (const [key, arrival] of pMap.entries()) {
+      const existing = arrivalsByKey.get(key) ?? [];
+      existing.push(arrival);
+      arrivalsByKey.set(key, existing);
+      inheritedSiteKeys.add(key);
+    }
+  }
+
+  const isInheritingParent = hasParents && input.horaires.length === 0;
 
   const sourceHoraires: Array<{
     heure_sur_site: string;
     heure_depart_theorique: string | null;
-  }> = isInheritingParent && input.parent
-    ? (input.parent.horaires_effectifs && input.parent.horaires_effectifs.length > 0
-        ? input.parent.horaires_effectifs
-        : input.parent.horaires
-      ).map((h) => ({
-        heure_sur_site: formatHHMM(h.heure_sur_site),
-        heure_depart_theorique: null,
-      }))
+  }> = isInheritingParent
+    ? Array.from(inheritedSiteKeys)
+        .sort((a, b) => a.localeCompare(b))
+        .map((site) => ({
+          heure_sur_site: site,
+          heure_depart_theorique: null,
+        }))
     : input.horaires
         .map((h) => ({
           heure_sur_site: formatHHMM(h.heure_sur_site),
@@ -254,7 +310,13 @@ export function computeTrajetPreview(
         .filter((h) => Boolean(h.heure_sur_site));
 
   const horairesEffectifs = sourceHoraires.map((h) => {
-    const junction = parentJunctions ? (parentJunctions.get(h.heure_sur_site) ?? null) : null;
+    const junction = hasParents
+      ? pickLatestRelayArrival(
+          input.direction,
+          h.heure_sur_site,
+          arrivalsByKey.get(h.heure_sur_site) ?? [],
+        )
+      : null;
     return computeSingleSchedule({
       direction: input.direction,
       arrets: stops,

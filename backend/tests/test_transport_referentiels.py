@@ -967,7 +967,7 @@ async def test_trajet_hierarchy_travel_times_and_horaires_schedules(
     assert eff["19:00"]["is_manual_override"] is True
     assert [p["heure_passage"][:5] for p in eff["19:00"]["passages_arrets"]] == ["18:00", "18:15"]
 
-    # 2. Fille "vers_centrale" héritant des horaires du parent : F1 (0m) -> F2 (+10m) -> Relais (+20m) => total 30m
+    # 2. Fille "vers_centrale" héritant des horaires du parent (chronologique Parent → Relais → Enfant)
     r_child = await api_client.post(
         "/api/v1/admin/trajets",
         headers=admin_auth_headers,
@@ -976,7 +976,7 @@ async def test_trajet_hierarchy_travel_times_and_horaires_schedules(
             "direction": "vers_centrale",
             "service_id": ctx["s1"],
             "parent_trajet_id": parent["id"],
-            "temps_vers_service_minutes": 20,
+            "temps_vers_service_minutes": 0,
             "arrets": [
                 {"arret_navette_id": a_f1["id"], "ordre": 1, "temps_precedent_minutes": 0},
                 {"arret_navette_id": a_f2["id"], "ordre": 2, "temps_precedent_minutes": 10},
@@ -987,17 +987,21 @@ async def test_trajet_hierarchy_travel_times_and_horaires_schedules(
     assert r_child.status_code == 201, r_child.text
     child = r_child.json()
     assert child["parent_trajet_id"] == parent["id"]
+    assert child["parent_trajet_ids"] == [parent["id"]]
     assert child["parent_trajet_nom"] == "Parent Aller"
-    assert child["duree_totale_minutes"] == 30
+    assert [p["nom"] for p in child["parents"]] == ["Parent Aller"]
+    assert child["duree_totale_minutes"] == 10
     assert child["horaires"] == []
     c_eff = {h["heure_sur_site"][:5]: h for h in child["horaires_effectifs"]}
     assert c_eff["07:00"]["inherited_from_parent"] is True
-    assert c_eff["07:00"]["heure_correspondance"][:5] == "06:15"
-    assert c_eff["07:00"]["heure_depart_effective"][:5] == "05:45"
-    assert [p["heure_passage"][:5] for p in c_eff["07:00"]["passages_arrets"]] == ["05:45", "05:55"]
-    # Sur 19:00, le parent a une surcharge à 18:00 -> la fille s'y ancre (18:00 - 30m = 17:30)
-    assert c_eff["19:00"]["heure_correspondance"][:5] == "18:00"
-    assert c_eff["19:00"]["heure_depart_effective"][:5] == "17:30"
+    # Arrivée du parent 07:00 = 06:15 + 45m = 07:00 -> départ de l'enfant à 07:00
+    assert c_eff["07:00"]["heure_correspondance"][:5] == "07:00"
+    assert c_eff["07:00"]["heure_depart_effective"][:5] == "07:00"
+    assert [p["heure_passage"][:5] for p in c_eff["07:00"]["passages_arrets"]] == ["07:00", "07:10"]
+    # Sur 19:00, le parent a une surcharge départ 18:00 (+45m = 18:45) -> enfant part à 18:45
+    assert c_eff["19:00"]["heure_correspondance"][:5] == "18:45"
+    assert c_eff["19:00"]["heure_depart_effective"][:5] == "18:45"
+    assert [p["heure_passage"][:5] for p in c_eff["19:00"]["passages_arrets"]] == ["18:45", "18:55"]
 
     # 3. Propagation dynamique : modifier temps_vers_service du parent (30 -> 20)
     r_upd_parent = await api_client.put(
@@ -1026,8 +1030,8 @@ async def test_trajet_hierarchy_travel_times_and_horaires_schedules(
     assert r_child_reload.status_code == 200
     c_eff2 = {h["heure_sur_site"][:5]: h for h in r_child_reload.json()["horaires_effectifs"]}
     assert set(c_eff2.keys()) == {"07:00", "19:00"}
-    assert c_eff2["07:00"]["heure_correspondance"][:5] == "06:30"
-    assert c_eff2["07:00"]["heure_depart_effective"][:5] == "06:00"
+    assert c_eff2["07:00"]["heure_correspondance"][:5] == "07:00"
+    assert c_eff2["07:00"]["heure_depart_effective"][:5] == "07:00"
 
     # 4. Surcharge manuelle sur trajet fille
     r_child_override = await api_client.put(
@@ -1044,7 +1048,7 @@ async def test_trajet_hierarchy_travel_times_and_horaires_schedules(
     assert len(co_eff) == 1
     assert co_eff[0]["inherited_from_parent"] is False
     assert co_eff[0]["is_manual_override"] is True
-    assert co_eff[0]["heure_depart_calculee"][:5] == "06:00"
+    assert co_eff[0]["heure_depart_calculee"][:5] == "07:00"
     assert co_eff[0]["heure_depart_effective"][:5] == "05:50"
 
     # 5. Sens "vers_domicile" (parent + fille)
@@ -1191,3 +1195,142 @@ async def test_trajet_hierarchy_travel_times_and_horaires_schedules(
         headers=admin_auth_headers,
     )
     assert r_del_parent_ok.status_code == 204
+
+
+@pytest.mark.asyncio
+async def test_trajet_multi_parents_convergence_vers_service(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+) -> None:
+    """2 navettes parents convergent au relais MACDO Koutio vers KOUTIO-PE (vers_centrale)."""
+    ctx = await _setup_services_and_users(api_client, admin_auth_headers)
+
+    arrets = {}
+    for nom in ("QUAI FERRY", "MACDO Paita", "SHELL APOGOTI", "MACDO Koutio", "PHARMACIE", "PRONY"):
+        resp = await api_client.post(
+            "/api/v1/admin/arrets-navette",
+            headers=admin_auth_headers,
+            json={"nom": nom, "service_id": ctx["s1"]},
+        )
+        assert resp.status_code == 201, resp.text
+        arrets[nom] = resp.json()["id"]
+
+    # NOUMEA-KOUTIO : 20m (04:45 -> 05:05 sur 07:00, 16:45 -> 17:05 sur 19:00, 23:30 -> 23:50 sur 00:30)
+    r_p1 = await api_client.post(
+        "/api/v1/admin/trajets",
+        headers=admin_auth_headers,
+        json={
+            "nom": "NOUMEA-KOUTIO",
+            "direction": "vers_centrale",
+            "service_id": ctx["s1"],
+            "temps_vers_service_minutes": 0,
+            "arrets": [
+                {"arret_navette_id": arrets["QUAI FERRY"], "ordre": 1, "temps_precedent_minutes": 0},
+                {"arret_navette_id": arrets["MACDO Koutio"], "ordre": 2, "temps_precedent_minutes": 20},
+            ],
+            "horaires": [
+                {"heure_sur_site": "00:30:00", "heure_depart_theorique": "23:30:00"},
+                {"heure_sur_site": "07:00:00", "heure_depart_theorique": "04:45:00"},
+                {"heure_sur_site": "19:00:00", "heure_depart_theorique": "16:45:00"},
+            ],
+        },
+    )
+    assert r_p1.status_code == 201, r_p1.text
+    p1 = r_p1.json()
+
+    # PAITA-KOUTIO : 20m (04:50 -> 05:10 sur 07:00, 05:45 -> 06:05 sur 07:45, 23:45 -> 00:05 sur 00:30)
+    r_p2 = await api_client.post(
+        "/api/v1/admin/trajets",
+        headers=admin_auth_headers,
+        json={
+            "nom": "PAITA-KOUTIO",
+            "direction": "vers_centrale",
+            "service_id": ctx["s1"],
+            "temps_vers_service_minutes": 0,
+            "arrets": [
+                {"arret_navette_id": arrets["MACDO Paita"], "ordre": 1, "temps_precedent_minutes": 0},
+                {"arret_navette_id": arrets["SHELL APOGOTI"], "ordre": 2, "temps_precedent_minutes": 10},
+                {"arret_navette_id": arrets["MACDO Koutio"], "ordre": 3, "temps_precedent_minutes": 10},
+            ],
+            "horaires": [
+                {"heure_sur_site": "00:30:00", "heure_depart_theorique": "23:45:00"},
+                {"heure_sur_site": "07:00:00", "heure_depart_theorique": "04:50:00"},
+                {"heure_sur_site": "07:45:00", "heure_depart_theorique": "05:45:00"},
+            ],
+        },
+    )
+    assert r_p2.status_code == 201, r_p2.text
+    p2 = r_p2.json()
+
+    # KOUTIO-PE : enfant des 2 parents
+    r_child = await api_client.post(
+        "/api/v1/admin/trajets",
+        headers=admin_auth_headers,
+        json={
+            "nom": "KOUTIO-PE",
+            "direction": "vers_centrale",
+            "service_id": ctx["s1"],
+            "parent_trajet_ids": [p1["id"], p2["id"]],
+            "temps_vers_service_minutes": 0,
+            "arrets": [
+                {"arret_navette_id": arrets["MACDO Koutio"], "ordre": 1, "temps_precedent_minutes": 0},
+                {"arret_navette_id": arrets["PHARMACIE"], "ordre": 2, "temps_precedent_minutes": 10},
+                {"arret_navette_id": arrets["PRONY"], "ordre": 3, "temps_precedent_minutes": 75},
+            ],
+            "horaires": [],
+        },
+    )
+    assert r_child.status_code == 201, r_child.text
+    child = r_child.json()
+    assert child["parent_trajet_id"] == p1["id"]
+    assert child["parent_trajet_ids"] == [p1["id"], p2["id"]]
+    assert [p["nom"] for p in child["parents"]] == ["NOUMEA-KOUTIO", "PAITA-KOUTIO"]
+
+    eff = {h["heure_sur_site"][:5]: h for h in child["horaires_effectifs"]}
+    assert list(eff.keys()) == ["00:30", "07:00", "07:45", "19:00"]
+    # Minuit : max modulaire de 23:50 (-40m) et 00:05 (-25m) -> 00:05
+    assert eff["00:30"]["heure_correspondance"][:5] == "00:05"
+    assert eff["00:30"]["heure_depart_effective"][:5] == "00:05"
+    # 07:00 : max de 05:05 et 05:10 -> 05:10 -> PRONY 06:35
+    assert eff["07:00"]["heure_correspondance"][:5] == "05:10"
+    assert eff["07:00"]["heure_depart_effective"][:5] == "05:10"
+    assert [p["heure_passage"][:5] for p in eff["07:00"]["passages_arrets"]] == [
+        "05:10",
+        "05:20",
+        "06:35",
+    ]
+    # 07:45 : PAITA seul -> 06:05
+    assert eff["07:45"]["heure_correspondance"][:5] == "06:05"
+    # 19:00 : NOUMEA seul -> 17:05
+    assert eff["19:00"]["heure_correspondance"][:5] == "17:05"
+
+    # Les deux parents listent KOUTIO-PE dans leurs enfants
+    for pid in (p1["id"], p2["id"]):
+        rp = await api_client.get(f"/api/v1/admin/trajets/{pid}", headers=admin_auth_headers)
+        assert rp.status_code == 200
+        assert [e["nom"] for e in rp.json()["enfants"]] == ["KOUTIO-PE"]
+
+    # Suppression bloquée en 409 sur les DEUX parents
+    for pid in (p1["id"], p2["id"]):
+        r_del = await api_client.delete(
+            f"/api/v1/admin/trajets/{pid}", headers=admin_auth_headers
+        )
+        assert r_del.status_code == 409
+        assert r_del.json()["code"] == "CONFLICT_IN_USE"
+
+    # Retirer p2 des parents -> KOUTIO-PE repasse sur 05:05 et p2 devient supprimable
+    r_upd = await api_client.put(
+        f"/api/v1/admin/trajets/{child['id']}",
+        headers=admin_auth_headers,
+        json={"parent_trajet_ids": [p1["id"]]},
+    )
+    assert r_upd.status_code == 200, r_upd.text
+    eff2 = {h["heure_sur_site"][:5]: h for h in r_upd.json()["horaires_effectifs"]}
+    assert list(eff2.keys()) == ["00:30", "07:00", "19:00"]
+    assert eff2["07:00"]["heure_depart_effective"][:5] == "05:05"
+    assert eff2["00:30"]["heure_depart_effective"][:5] == "23:50"
+
+    r_del_p2 = await api_client.delete(
+        f"/api/v1/admin/trajets/{p2['id']}", headers=admin_auth_headers
+    )
+    assert r_del_p2.status_code == 204

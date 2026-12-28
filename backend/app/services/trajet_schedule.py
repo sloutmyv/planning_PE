@@ -150,6 +150,38 @@ def _compute_cum_offsets(stops: Sequence[StopSpec]) -> list[int]:
     return offsets
 
 
+def _time_to_minutes(value: time) -> int:
+    return value.hour * 60 + value.minute
+
+
+def _latest_relay_arrival(
+    direction: DirectionTrajet,
+    heure_sur_site: time,
+    arrivals: Sequence[time],
+) -> time | None:
+    """Retourne l'arrivée parent la plus tardive au relais pour une heure sur site donnée."""
+    if not arrivals:
+        return None
+    if len(arrivals) == 1:
+        return arrivals[0]
+
+    site_min = _time_to_minutes(heure_sur_site)
+    best_time = arrivals[0]
+    best_score: int | None = None
+    for arr in arrivals:
+        a_min = _time_to_minutes(arr)
+        if direction == DirectionTrajet.vers_centrale:
+            delta = (a_min - site_min) % 1440
+            if delta > 720:
+                delta -= 1440
+        else:
+            delta = (a_min - site_min) % 1440
+        if best_score is None or delta > best_score:
+            best_score = delta
+            best_time = arr
+    return best_time
+
+
 def _compute_single_horaire(
     *,
     direction: DirectionTrajet,
@@ -162,12 +194,13 @@ def _compute_single_horaire(
     inherited_from_parent: bool,
 ) -> ComputedHoraire:
     safe_link = max(0, int(temps_vers_service_minutes or 0))
-    anchor = parent_junction if parent_junction is not None else horaire.heure_sur_site
 
-    if direction == DirectionTrajet.vers_centrale:
-        auto_dep = shift_time(anchor, -duree_totale_minutes)
+    if parent_junction is not None:
+        auto_dep = parent_junction
+    elif direction == DirectionTrajet.vers_centrale:
+        auto_dep = shift_time(horaire.heure_sur_site, -duree_totale_minutes)
     else:
-        auto_dep = anchor
+        auto_dep = horaire.heure_sur_site
 
     eff_dep = (
         horaire.heure_depart_theorique
@@ -206,15 +239,19 @@ def _compute_single_horaire(
 def compute_trajet_schedule(
     spec: TrajetScheduleInput,
     parent_spec: TrajetScheduleInput | None = None,
+    parent_specs: Sequence[TrajetScheduleInput] | None = None,
 ) -> tuple[int, list[ComputedHoraire], list[ComputedHoraire]]:
     """Calcule `(duree_totale_minutes, own_computed_horaires, effective_computed_horaires)`.
 
-    - Pour un trajet parent (`parent_spec is None`) : `own == effective`.
-    - Pour un trajet fille (`parent_spec is not None`) :
-      - `own` correspond aux horaires explicitement enregistrés sur le trajet fille
-        (ancrés sur le point de correspondance du parent).
-      - `effective` vaut `own` s'il est non vide, sinon hérite dynamiquement de tous
-        les horaires du parent (`inherited_from_parent=True`).
+    - Enchaînement chronologique unifié `Parent(s) → Relais → Enfant` dans les deux sens :
+      l'heure de relais correspond à l'arrivée du parent (`heure_depart_effective + duree_totale`).
+      Si plusieurs parents convergent sur une même `heure_sur_site`, la correspondance retient
+      l'arrivée parent la plus tardive (modulo 24h autour de `heure_sur_site`).
+    - Pour un trajet parent (aucun parent) : `own == effective`.
+    - Pour un trajet fille (1 ou plusieurs parents) :
+      - `own` correspond aux horaires explicitement enregistrés sur le trajet fille.
+      - `effective` vaut `own` s'il est non vide, sinon hérite dynamiquement de l'union triée
+        des horaires des parents (`inherited_from_parent=True`).
     """
     normalized_stops = [
         StopSpec(
@@ -231,20 +268,26 @@ def compute_trajet_schedule(
     cum_offsets = _compute_cum_offsets(normalized_stops)
     duree_totale = compute_duree_totale(normalized_stops, safe_link)
 
-    parent_junction_by_key: dict[tuple[int, int], time] = {}
-    parent_effective: list[ComputedHoraire] = []
-    if parent_spec is not None:
+    if parent_specs is not None:
+        resolved_parents = list(parent_specs)
+    elif parent_spec is not None:
+        resolved_parents = [parent_spec]
+    else:
+        resolved_parents = []
+
+    parent_arrivals_by_key: dict[tuple[int, int], list[time]] = {}
+    inherited_site_by_key: dict[tuple[int, int], time] = {}
+    for p_spec in resolved_parents:
         parent_duree, _parent_own, parent_effective = compute_trajet_schedule(
-            parent_spec, parent_spec=None
+            p_spec, parent_spec=None, parent_specs=[]
         )
         for ph in parent_effective:
             key = time_minute_key(ph.heure_sur_site)
-            if parent_spec.direction == DirectionTrajet.vers_centrale:
-                parent_junction_by_key[key] = ph.heure_depart_effective
-            else:
-                parent_junction_by_key[key] = shift_time(
-                    ph.heure_depart_effective, parent_duree
-                )
+            arrival = shift_time(ph.heure_depart_effective, parent_duree)
+            parent_arrivals_by_key.setdefault(key, []).append(arrival)
+            inherited_site_by_key.setdefault(key, ph.heure_sur_site)
+
+    has_parents = bool(resolved_parents)
 
     own_sorted = sorted(spec.horaires, key=lambda item: (item.heure_sur_site, item.id or 0))
     own_computed = [
@@ -256,8 +299,12 @@ def compute_trajet_schedule(
             duree_totale_minutes=duree_totale,
             horaire=horaire,
             parent_junction=(
-                parent_junction_by_key.get(time_minute_key(horaire.heure_sur_site))
-                if parent_spec is not None
+                _latest_relay_arrival(
+                    spec.direction,
+                    horaire.heure_sur_site,
+                    parent_arrivals_by_key.get(time_minute_key(horaire.heure_sur_site), ()),
+                )
+                if has_parents
                 else None
             ),
             inherited_from_parent=False,
@@ -265,7 +312,7 @@ def compute_trajet_schedule(
         for horaire in own_sorted
     ]
 
-    if parent_spec is not None and not own_computed and parent_effective:
+    if has_parents and not own_computed and inherited_site_by_key:
         inherited_computed = [
             _compute_single_horaire(
                 direction=spec.direction,
@@ -275,15 +322,17 @@ def compute_trajet_schedule(
                 duree_totale_minutes=duree_totale,
                 horaire=HoraireSpec(
                     id=None,
-                    heure_sur_site=ph.heure_sur_site,
+                    heure_sur_site=site_time,
                     heure_depart_theorique=None,
                 ),
-                parent_junction=parent_junction_by_key.get(
-                    time_minute_key(ph.heure_sur_site)
+                parent_junction=_latest_relay_arrival(
+                    spec.direction,
+                    site_time,
+                    parent_arrivals_by_key.get(key, ()),
                 ),
                 inherited_from_parent=True,
             )
-            for ph in parent_effective
+            for key, site_time in sorted(inherited_site_by_key.items())
         ]
         return duree_totale, own_computed, inherited_computed
 

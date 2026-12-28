@@ -79,6 +79,12 @@ export interface TrajetHoraire {
   passages_arrets: TrajetArretPassage[];
 }
 
+export interface TrajetParentSummary {
+  id: number;
+  nom: string;
+  actif: boolean;
+}
+
 export interface TrajetEnfantSummary {
   id: number;
   nom: string;
@@ -96,6 +102,8 @@ export interface Trajet {
   service_nom: string | null;
   parent_trajet_id: number | null;
   parent_trajet_nom: string | null;
+  parent_trajet_ids: number[];
+  parents: TrajetParentSummary[];
   enfants: TrajetEnfantSummary[];
   temps_vers_service_minutes: number;
   duree_totale_minutes: number;
@@ -114,6 +122,7 @@ export interface TrajetCreate {
   arrets?: TrajetArretInput[];
   horaires?: TrajetHoraireInput[];
   parent_trajet_id?: number | null;
+  parent_trajet_ids?: number[] | null;
   temps_vers_service_minutes?: number;
   service_id: number;
   actif?: boolean;
@@ -127,6 +136,7 @@ export interface TrajetUpdate {
   arrets?: TrajetArretInput[];
   horaires?: TrajetHoraireInput[];
   parent_trajet_id?: number | null;
+  parent_trajet_ids?: number[] | null;
   temps_vers_service_minutes?: number;
   service_id?: number;
   actif?: boolean;

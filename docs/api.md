@@ -1044,18 +1044,18 @@ Gestion des arrêts navette (table `arrets_navette`, unicité `(service_id, nom)
 
 ### CRUD /admin/trajets
 
-Gestion des trajets navette (tables `trajets`, `trajet_arrets`, `trajet_horaires`, unicité `(service_id, nom)`, `admin` uniquement). Les chargements de référentiels côté UI respectent la limite backend `page_size <= 200` via pagination complète (`fetchAllPages`).
+Gestion des trajets navette (tables `trajets`, `trajet_parents`, `trajet_arrets`, `trajet_horaires`, unicité `(service_id, nom)`, `admin` uniquement). Les chargements de référentiels côté UI respectent la limite backend `page_size <= 200` via pagination complète (`fetchAllPages`).
 
 **Champs création / mise à jour** :
 - `nom`, `direction` (`vers_centrale` — affiché « Vers service » / `vers_domicile` — affiché « Vers domicile »), `service_id`, `actif`.
-- `parent_trajet_id` (`int | null`) : trajet parent optionnel (1 niveau max ; erreurs `404 NOT_FOUND`, `422 TRAJET_PARENT_CYCLE`, `422 TRAJET_PARENT_DEPTH_EXCEEDED`, `422 TRAJET_PARENT_HAS_CHILDREN`, `422 TRAJET_PARENT_SERVICE_MISMATCH`, `422 TRAJET_PARENT_DIRECTION_MISMATCH`, `422 TRAJET_PARENT_MODIFICATION_BLOCKED`).
-- `temps_vers_service_minutes` (`int`, `0..1440`) : temps de liaison vers/depuis le service ou le point de relais parent.
+- `parent_trajet_ids` (`int[] | null`, prioritaire sur `parent_trajet_id` legacy) : un ou plusieurs trajets parents de même service et même direction (ex. deux navettes convergeant vers un même relais ; 1 niveau max ; erreurs `404 NOT_FOUND`, `422 TRAJET_PARENT_CYCLE`, `422 TRAJET_PARENT_DEPTH_EXCEEDED`, `422 TRAJET_PARENT_HAS_CHILDREN`, `422 TRAJET_PARENT_SERVICE_MISMATCH`, `422 TRAJET_PARENT_DIRECTION_MISMATCH`, `422 TRAJET_PARENT_MODIFICATION_BLOCKED`). `trajets.parent_trajet_id` reste synchronisé sur le premier parent.
+- `temps_vers_service_minutes` (`int`, `0..1440`) : conservé côté schéma/API (défaut `0`, utilisé pour le temps `Relais parent → 1er arrêt` en `vers_domicile` pour un trajet fille). L'enchaînement horaire est chronologique (`Parent(s) → Relais → Enfant`) dans les deux sens : la correspondance au relais vaut l'arrivée du parent (`heure_depart_effective + duree_totale`), ou l'arrivée la plus tardive en cas de multi-parents convergeant sur la même `heure_sur_site`.
 - `arrets` (`{arret_navette_id, ordre?, temps_precedent_minutes}[]`) : prioritaire sur `arrets_ordonnes` (legacy) ; sans doublon (`422`), même service (`422 ARRET_SERVICE_MISMATCH`), 1er arrêt normalisé à `0 min`.
 - `horaires` (`{heure_sur_site, heure_depart_theorique?}[]`) : sans doublon d'`heure_sur_site` à la minute près (`422`) ; `heure_depart` (legacy) conservé synchronisé.
 
-**Réponse (`TrajetOut`)** : inclut en plus de `arrets_ordonnes`/`arrets_details` (`{id, nom, actif, ordre, temps_precedent_minutes}[]`) les champs `parent_trajet_id`, `parent_trajet_nom`, `enfants`, `temps_vers_service_minutes`, `duree_totale_minutes`, `horaires` (horaires propres) et `horaires_effectifs` (propres ou hérités du parent avec `heure_depart_calculee`, `heure_depart_effective`, `is_manual_override`, `inherited_from_parent`, `heure_correspondance`, `passages_arrets[]`).
+**Réponse (`TrajetOut`)** : inclut en plus de `arrets_ordonnes`/`arrets_details` (`{id, nom, actif, ordre, temps_precedent_minutes}[]`) les champs `parent_trajet_id`, `parent_trajet_nom`, `parent_trajet_ids`, `parents` (`{id, nom, actif}[]`), `enfants`, `temps_vers_service_minutes`, `duree_totale_minutes`, `horaires` (horaires propres) et `horaires_effectifs` (propres ou hérités de l'union triée des parents avec `heure_depart_calculee`, `heure_depart_effective`, `is_manual_override`, `inherited_from_parent`, `heure_correspondance`, `passages_arrets[]`).
 
-**Suppression (`DELETE /admin/trajets/{id}`)** : verrouillée en `409 CONFLICT_IN_USE` (groupe `trajets_filles`) si des trajets fille sont rattachés au trajet parent.
+**Suppression (`DELETE /admin/trajets/{id}`)** : verrouillée en `409 CONFLICT_IN_USE` (groupe `trajets_filles`) si le trajet est référencé comme parent (via `trajet_parents` ou `parent_trajet_id`) par au moins un trajet fille.
 
 ### GET /admin/transport/config & PUT /admin/transport/config/{service_id}
 

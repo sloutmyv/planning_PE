@@ -143,7 +143,7 @@ interface TrajetFormState {
   service_id: string;
   nom: string;
   direction: DirectionTrajet;
-  parent_trajet_id: string;
+  parent_trajet_ids: number[];
   temps_vers_service_minutes: number;
   heure_depart: string;
   actif: boolean;
@@ -466,7 +466,7 @@ export default function TransportAdminPage() {
     service_id: "",
     nom: "",
     direction: "vers_centrale",
-    parent_trajet_id: "",
+    parent_trajet_ids: [],
     temps_vers_service_minutes: 0,
     heure_depart: "",
     actif: true,
@@ -545,17 +545,23 @@ export default function TransportAdminPage() {
         t.service_id === svcId &&
         t.direction === trajetForm.direction &&
         t.parent_trajet_id === null &&
+        (t.parent_trajet_ids?.length ?? 0) === 0 &&
         t.id !== editingTrajet?.id,
     );
   }, [allTrajets, trajetForm.service_id, trajetForm.direction, editingTrajet]);
 
-  const selectedParentTrajet = useMemo(() => {
-    if (!trajetForm.parent_trajet_id) {
-      return null;
+  const selectedParentTrajets = useMemo(() => {
+    if (trajetForm.parent_trajet_ids.length === 0) {
+      return [];
     }
-    const parentId = Number(trajetForm.parent_trajet_id);
-    return allTrajets.find((t) => t.id === parentId) ?? null;
-  }, [allTrajets, trajetForm.parent_trajet_id]);
+    const byId = new Map<number, Trajet>();
+    for (const t of allTrajets) {
+      byId.set(t.id, t);
+    }
+    return trajetForm.parent_trajet_ids
+      .map((id) => byId.get(id))
+      .filter((t): t is Trajet => Boolean(t));
+  }, [allTrajets, trajetForm.parent_trajet_ids]);
 
   const trajetPreview = useMemo(() => {
     const stopsForPreview = trajetForm.arrets.map((item, idx) => ({
@@ -564,42 +570,42 @@ export default function TransportAdminPage() {
       temps_precedent_minutes: idx === 0 ? 0 : item.temps_precedent_minutes,
     }));
 
-    const parentInput = selectedParentTrajet
-      ? {
-          direction: selectedParentTrajet.direction,
-          arrets:
-            selectedParentTrajet.arrets_details &&
-            selectedParentTrajet.arrets_details.length > 0
-              ? selectedParentTrajet.arrets_details.map((d, idx) => ({
-                  arret_navette_id: d.id,
-                  nom: d.nom,
-                  temps_precedent_minutes: idx === 0 ? 0 : (d.temps_precedent_minutes ?? 0),
-                }))
-              : selectedParentTrajet.arrets_ordonnes.map((id) => ({
-                  arret_navette_id: id,
-                  nom: arretById.get(id)?.nom ?? `Arrêt #${id}`,
-                  temps_precedent_minutes: 0,
-                })),
-          temps_vers_service_minutes: selectedParentTrajet.temps_vers_service_minutes ?? 0,
-          horaires: (selectedParentTrajet.horaires ?? []).map((h) => ({
-            heure_sur_site: formatHHMM(h.heure_sur_site),
-            heure_depart_theorique: formatHHMM(h.heure_depart_theorique) || null,
-          })),
-          horaires_effectifs: selectedParentTrajet.horaires_effectifs,
-        }
-      : null;
+    const parentInputs = selectedParentTrajets.map((p) => ({
+      direction: p.direction,
+      arrets:
+        p.arrets_details && p.arrets_details.length > 0
+          ? p.arrets_details.map((d, idx) => ({
+              arret_navette_id: d.id,
+              nom: d.nom,
+              temps_precedent_minutes: idx === 0 ? 0 : (d.temps_precedent_minutes ?? 0),
+            }))
+          : p.arrets_ordonnes.map((id) => ({
+              arret_navette_id: id,
+              nom: arretById.get(id)?.nom ?? `Arrêt #${id}`,
+              temps_precedent_minutes: 0,
+            })),
+      temps_vers_service_minutes: p.temps_vers_service_minutes ?? 0,
+      horaires: (p.horaires ?? []).map((h) => ({
+        heure_sur_site: formatHHMM(h.heure_sur_site),
+        heure_depart_theorique: formatHHMM(h.heure_depart_theorique) || null,
+      })),
+      horaires_effectifs: p.horaires_effectifs,
+    }));
 
     return computeTrajetPreview({
       direction: trajetForm.direction,
       arrets: stopsForPreview,
-      temps_vers_service_minutes: trajetForm.temps_vers_service_minutes,
+      temps_vers_service_minutes:
+        trajetForm.direction === "vers_centrale" || trajetForm.parent_trajet_ids.length === 0
+          ? 0
+          : trajetForm.temps_vers_service_minutes,
       horaires: trajetForm.horaires.map((h) => ({
         heure_sur_site: formatHHMM(h.heure_sur_site),
         heure_depart_theorique: formatHHMM(h.heure_depart_theorique) || null,
       })),
-      parent: parentInput,
+      parents: parentInputs,
     });
-  }, [trajetForm, arretById, selectedParentTrajet]);
+  }, [trajetForm, arretById, selectedParentTrajets]);
 
   const openCreateTrajetModal = () => {
     setEditingTrajet(null);
@@ -607,7 +613,7 @@ export default function TransportAdminPage() {
       service_id: trajetsServiceFilter || (services[0] ? String(services[0].id) : ""),
       nom: "",
       direction: "vers_centrale",
-      parent_trajet_id: "",
+      parent_trajet_ids: [],
       temps_vers_service_minutes: 0,
       heure_depart: "",
       actif: true,
@@ -640,15 +646,21 @@ export default function TransportAdminPage() {
       heure_sur_site: formatHHMM(h.heure_sur_site),
       heure_depart_theorique: formatHHMM(h.heure_depart_theorique),
     }));
+    const initialParentIds =
+      item.parent_trajet_ids && item.parent_trajet_ids.length > 0
+        ? [...item.parent_trajet_ids]
+        : item.parent_trajet_id !== null && item.parent_trajet_id !== undefined
+          ? [item.parent_trajet_id]
+          : [];
     setTrajetForm({
       service_id: String(item.service_id),
       nom: item.nom,
       direction: item.direction,
-      parent_trajet_id:
-        item.parent_trajet_id !== null && item.parent_trajet_id !== undefined
-          ? String(item.parent_trajet_id)
-          : "",
-      temps_vers_service_minutes: item.temps_vers_service_minutes ?? 0,
+      parent_trajet_ids: initialParentIds,
+      temps_vers_service_minutes:
+        item.direction === "vers_centrale" || initialParentIds.length === 0
+          ? 0
+          : (item.temps_vers_service_minutes ?? 0),
       heure_depart: item.heure_depart ? item.heure_depart.slice(0, 5) : "",
       actif: item.actif,
       arrets: initialArrets,
@@ -679,15 +691,16 @@ export default function TransportAdminPage() {
   const handleTrajetServiceChange = (newServiceId: string) => {
     const parsedSvc = Number(newServiceId);
     setTrajetForm((prev) => {
-      const parentStillValid =
-        prev.parent_trajet_id &&
+      const nextParentIds = prev.parent_trajet_ids.filter((pid) =>
         allTrajets.some(
           (t) =>
-            String(t.id) === prev.parent_trajet_id &&
+            t.id === pid &&
             t.service_id === parsedSvc &&
             t.direction === prev.direction &&
-            t.parent_trajet_id === null,
-        );
+            t.parent_trajet_id === null &&
+            (t.parent_trajet_ids?.length ?? 0) === 0,
+        ),
+      );
       const filtered = prev.arrets.filter((item) => {
         const found = arretById.get(item.arret_navette_id);
         return found ? found.service_id === parsedSvc : false;
@@ -695,7 +708,11 @@ export default function TransportAdminPage() {
       return {
         ...prev,
         service_id: newServiceId,
-        parent_trajet_id: parentStillValid ? prev.parent_trajet_id : "",
+        parent_trajet_ids: nextParentIds,
+        temps_vers_service_minutes:
+          prev.direction === "vers_centrale" || nextParentIds.length === 0
+            ? 0
+            : prev.temps_vers_service_minutes,
         arrets: filtered.map((item, idx) =>
           idx === 0 ? { ...item, temps_precedent_minutes: 0 } : item,
         ),
@@ -707,22 +724,39 @@ export default function TransportAdminPage() {
   const handleTrajetDirectionChange = (newDirection: DirectionTrajet) => {
     setTrajetForm((prev) => {
       const parsedSvc = Number(prev.service_id);
-      const parentStillValid =
-        prev.parent_trajet_id &&
+      const nextParentIds = prev.parent_trajet_ids.filter((pid) =>
         allTrajets.some(
           (t) =>
-            String(t.id) === prev.parent_trajet_id &&
+            t.id === pid &&
             t.service_id === parsedSvc &&
             t.direction === newDirection &&
-            t.parent_trajet_id === null,
-        );
-      const nextParentId = parentStillValid ? prev.parent_trajet_id : "";
+            t.parent_trajet_id === null &&
+            (t.parent_trajet_ids?.length ?? 0) === 0,
+        ),
+      );
       return {
         ...prev,
         direction: newDirection,
-        parent_trajet_id: nextParentId,
+        parent_trajet_ids: nextParentIds,
         temps_vers_service_minutes:
-          newDirection === "vers_domicile" && !nextParentId
+          newDirection === "vers_centrale" || nextParentIds.length === 0
+            ? 0
+            : prev.temps_vers_service_minutes,
+      };
+    });
+  };
+
+  const handleToggleParentTrajet = (parentId: number) => {
+    setTrajetForm((prev) => {
+      const exists = prev.parent_trajet_ids.includes(parentId);
+      const nextParentIds = exists
+        ? prev.parent_trajet_ids.filter((id) => id !== parentId)
+        : [...prev.parent_trajet_ids, parentId];
+      return {
+        ...prev,
+        parent_trajet_ids: nextParentIds,
+        temps_vers_service_minutes:
+          prev.direction === "vers_centrale" || nextParentIds.length === 0
             ? 0
             : prev.temps_vers_service_minutes,
       };
@@ -892,25 +926,27 @@ export default function TransportAdminPage() {
   };
 
   const handleCopyParentHoraires = () => {
-    if (!selectedParentTrajet) {
+    if (selectedParentTrajets.length === 0) {
       return;
     }
-    const source =
-      selectedParentTrajet.horaires_effectifs &&
-      selectedParentTrajet.horaires_effectifs.length > 0
-        ? selectedParentTrajet.horaires_effectifs
-        : selectedParentTrajet.horaires ?? [];
     const seen = new Set<string>();
-    const copied: TrajetHoraireFormItem[] = [];
-    for (const h of source) {
-      const site = formatHHMM(h.heure_sur_site);
-      if (!site || seen.has(site)) continue;
-      seen.add(site);
-      copied.push({
+    for (const parent of selectedParentTrajets) {
+      const source =
+        parent.horaires_effectifs && parent.horaires_effectifs.length > 0
+          ? parent.horaires_effectifs
+          : parent.horaires ?? [];
+      for (const h of source) {
+        const site = formatHHMM(h.heure_sur_site);
+        if (!site) continue;
+        seen.add(site);
+      }
+    }
+    const copied: TrajetHoraireFormItem[] = Array.from(seen)
+      .sort((a, b) => a.localeCompare(b))
+      .map((site) => ({
         heure_sur_site: site,
         heure_depart_theorique: "",
-      });
-    }
+      }));
     setTrajetForm((prev) => ({ ...prev, horaires: copied }));
     setEditingHoraireIdx(null);
     setEditHoraireSite("");
@@ -974,11 +1010,10 @@ export default function TransportAdminPage() {
       service_id: serviceId,
       nom: trimmedNom,
       direction: trajetForm.direction,
-      parent_trajet_id: trajetForm.parent_trajet_id
-        ? Number(trajetForm.parent_trajet_id)
-        : null,
+      parent_trajet_ids: trajetForm.parent_trajet_ids,
+      parent_trajet_id: trajetForm.parent_trajet_ids[0] ?? null,
       temps_vers_service_minutes:
-        trajetForm.direction === "vers_domicile" && !trajetForm.parent_trajet_id
+        trajetForm.direction === "vers_centrale" || trajetForm.parent_trajet_ids.length === 0
           ? 0
           : Math.max(0, trajetForm.temps_vers_service_minutes || 0),
       actif: trajetForm.actif,
@@ -1745,7 +1780,19 @@ export default function TransportAdminPage() {
                     </tr>
                   ) : (
                     trajets.map((item) => {
-                      const isChild = item.parent_trajet_id !== null && item.parent_trajet_id !== undefined;
+                      const parentNames =
+                        item.parents && item.parents.length > 0
+                          ? item.parents.map((p) => p.nom)
+                          : item.parent_trajet_nom
+                            ? [item.parent_trajet_nom]
+                            : item.parent_trajet_id !== null &&
+                                item.parent_trajet_id !== undefined
+                              ? [`Trajet #${item.parent_trajet_id}`]
+                              : [];
+                      const isChild =
+                        (item.parent_trajet_ids?.length ?? 0) > 0 ||
+                        (item.parent_trajet_id !== null &&
+                          item.parent_trajet_id !== undefined);
                       const endpointLabel = isChild ? "Relais" : "Service";
                       const details =
                         item.arrets_details && item.arrets_details.length > 0
@@ -1764,19 +1811,22 @@ export default function TransportAdminPage() {
                           return [] as string[];
                         }
                         if (item.direction === "vers_centrale") {
-                          const parts = details.map((d, idx) =>
-                            idx === 0
-                              ? d.nom
-                              : `${d.nom} (+${d.temps_precedent_minutes ?? 0}m)`,
-                          );
-                          parts.push(`${endpointLabel} (+${tailMin}m)`);
+                          const parts = details.map((d, idx) => {
+                            if (idx === 0) {
+                              return isChild ? `${d.nom} (Relais)` : d.nom;
+                            }
+                            return `${d.nom} (+${d.temps_precedent_minutes ?? 0}m)`;
+                          });
+                          if (!isChild && tailMin > 0) {
+                            parts.push(`Service (+${tailMin}m)`);
+                          }
                           return parts;
                         }
-                        const showStartEndpoint = isChild || tailMin > 0;
+                        const showStartEndpoint = tailMin > 0;
                         const parts = showStartEndpoint ? [endpointLabel] : [];
                         details.forEach((d, idx) => {
                           if (idx === 0 && !showStartEndpoint) {
-                            parts.push(d.nom);
+                            parts.push(isChild ? `${d.nom} (Relais)` : d.nom);
                           } else {
                             const delta =
                               idx === 0 ? tailMin : (d.temps_precedent_minutes ?? 0);
@@ -1801,6 +1851,11 @@ export default function TransportAdminPage() {
                               const parts = details.map((d, idx) => {
                                 const hhmm = passageByArret.get(d.id);
                                 if (idx === 0) {
+                                  if (isChild) {
+                                    return hhmm
+                                      ? `${d.nom} (Relais · ${hhmm})`
+                                      : `${d.nom} (Relais)`;
+                                  }
                                   return hhmm ? `${d.nom} (${hhmm})` : d.nom;
                                 }
                                 const delta = d.temps_precedent_minutes ?? 0;
@@ -1808,17 +1863,17 @@ export default function TransportAdminPage() {
                                   ? `${d.nom} (+${delta}m · ${hhmm})`
                                   : `${d.nom} (+${delta}m)`;
                               });
-                              const endTime = formatHHMM(
-                                h.heure_correspondance ?? h.heure_sur_site,
-                              );
-                              parts.push(
-                                endTime
-                                  ? `${endpointLabel} (+${tailMin}m · ${endTime})`
-                                  : `${endpointLabel} (+${tailMin}m)`,
-                              );
+                              if (!isChild && tailMin > 0) {
+                                const endTime = formatHHMM(h.heure_sur_site);
+                                parts.push(
+                                  endTime
+                                    ? `Service (+${tailMin}m · ${endTime})`
+                                    : `Service (+${tailMin}m)`,
+                                );
+                              }
                               return parts;
                             }
-                            const showStartEndpoint = isChild || tailMin > 0;
+                            const showStartEndpoint = tailMin > 0;
                             const startTime = formatHHMM(
                               h.heure_correspondance ?? h.heure_depart_effective,
                             );
@@ -1828,7 +1883,15 @@ export default function TransportAdminPage() {
                             details.forEach((d, idx) => {
                               const hhmm = passageByArret.get(d.id);
                               if (idx === 0 && !showStartEndpoint) {
-                                parts.push(hhmm ? `${d.nom} (${hhmm})` : d.nom);
+                                if (isChild) {
+                                  parts.push(
+                                    hhmm
+                                      ? `${d.nom} (Relais · ${hhmm})`
+                                      : `${d.nom} (Relais)`,
+                                  );
+                                } else {
+                                  parts.push(hhmm ? `${d.nom} (${hhmm})` : d.nom);
+                                }
                               } else {
                                 const delta =
                                   idx === 0 ? tailMin : (d.temps_precedent_minutes ?? 0);
@@ -1867,9 +1930,7 @@ export default function TransportAdminPage() {
                             {isChild && (
                               <div className="mt-1">
                                 <span className="inline-flex items-center rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700">
-                                  ↳ Fille de{" "}
-                                  {item.parent_trajet_nom ??
-                                    `Trajet #${item.parent_trajet_id}`}
+                                  ↳ Fille de {parentNames.join(" + ")}
                                 </span>
                               </div>
                             )}
@@ -2535,43 +2596,46 @@ export default function TransportAdminPage() {
               </select>
             </div>
 
-            <div className="space-y-1.5">
-              <label
-                htmlFor="trajet-parent"
-                className="block text-sm font-medium text-slate-700"
-              >
-                Trajet parent
-              </label>
-              <select
-                id="trajet-parent"
-                value={trajetForm.parent_trajet_id}
-                disabled={editingTrajetHasEnfants || !trajetForm.service_id}
-                onChange={(event) => {
-                  const nextParentId = event.target.value;
-                  setTrajetForm((prev) => ({
-                    ...prev,
-                    parent_trajet_id: nextParentId,
-                    temps_vers_service_minutes:
-                      prev.direction === "vers_domicile" && !nextParentId
-                        ? 0
-                        : prev.temps_vers_service_minutes,
-                  }));
-                }}
-                className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20 disabled:bg-slate-100 disabled:text-slate-500"
-              >
-                <option value="">Aucun (trajet parent / principal)</option>
-                {availableParentTrajets.map((t) => (
-                  <option key={t.id} value={String(t.id)}>
-                    {t.nom}
-                  </option>
-                ))}
-              </select>
-              {editingTrajetHasEnfants && (
-                <p className="text-xs text-slate-500">
+            <fieldset className="space-y-1.5">
+              <legend className="block text-sm font-medium text-slate-700">
+                Trajet(s) parent(s)
+              </legend>
+              {editingTrajetHasEnfants ? (
+                <p className="rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 text-xs text-slate-600">
                   Ce trajet possède déjà des trajets fille et ne peut pas devenir fille.
                 </p>
+              ) : !trajetForm.service_id ? (
+                <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-500">
+                  Choisissez d&apos;abord un service.
+                </p>
+              ) : availableParentTrajets.length === 0 ? (
+                <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-500">
+                  Aucun trajet parent disponible pour ce service et cette direction.
+                </p>
+              ) : (
+                <div className="max-h-28 overflow-y-auto rounded-lg border border-slate-300 bg-white px-2.5 py-2 space-y-1.5">
+                  {availableParentTrajets.map((t) => {
+                    const checked = trajetForm.parent_trajet_ids.includes(t.id);
+                    return (
+                      <label
+                        key={t.id}
+                        htmlFor={`trajet-parent-${t.id}`}
+                        className="flex items-center gap-2 text-sm text-slate-800 cursor-pointer select-none"
+                      >
+                        <input
+                          id={`trajet-parent-${t.id}`}
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => handleToggleParentTrajet(t.id)}
+                          className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+                        />
+                        <span className="truncate">{t.nom}</span>
+                      </label>
+                    );
+                  })}
+                </div>
               )}
-            </div>
+            </fieldset>
           </div>
 
           <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer select-none">
@@ -2630,7 +2694,8 @@ export default function TransportAdminPage() {
             </div>
 
             {/* Temps depuis relais parent (en vers_domicile, affiché uniquement pour un trajet fille) */}
-            {trajetForm.direction === "vers_domicile" && trajetForm.parent_trajet_id && (
+            {trajetForm.direction === "vers_domicile" &&
+              trajetForm.parent_trajet_ids.length > 0 && (
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2.5">
                 <div className="space-y-0.5">
                   <label
@@ -2756,45 +2821,6 @@ export default function TransportAdminPage() {
                 })}
               </ol>
             )}
-
-            {/* Temps vers service (en dessous pour vers_centrale) */}
-            {trajetForm.direction === "vers_centrale" && (
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-2.5">
-                <div className="space-y-0.5">
-                  <label
-                    htmlFor="trajet-temps-vers-service"
-                    className="block text-sm font-medium text-blue-900"
-                  >
-                    {trajetForm.parent_trajet_id
-                      ? "Temps de trajet : dernier arrêt → Relais parent (min)"
-                      : "Temps de trajet : dernier arrêt → Service (min)"}
-                  </label>
-                  <p className="text-xs text-blue-800">
-                    {trajetForm.parent_trajet_id
-                      ? "Temps mis par la navette pour rejoindre le relais du trajet parent depuis le dernier arrêt."
-                      : "Temps mis par la navette pour rejoindre le service depuis le dernier arrêt."}
-                  </p>
-                </div>
-                <input
-                  id="trajet-temps-vers-service"
-                  type="number"
-                  min={0}
-                  max={1440}
-                  value={trajetForm.temps_vers_service_minutes}
-                  onChange={(event) => {
-                    const val =
-                      event.target.value === ""
-                        ? 0
-                        : Math.min(1440, Math.max(0, Number(event.target.value) || 0));
-                    setTrajetForm((prev) => ({
-                      ...prev,
-                      temps_vers_service_minutes: val,
-                    }));
-                  }}
-                  className="h-9 w-24 shrink-0 rounded-lg border border-blue-300 bg-white px-2.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-                />
-              </div>
-            )}
           </div>
 
           {/* Section 2 : Horaires du trajet */}
@@ -2808,18 +2834,28 @@ export default function TransportAdminPage() {
               </p>
             </div>
 
-            {selectedParentTrajet && (
+            {selectedParentTrajets.length > 0 && (
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2.5 text-xs text-sky-900">
                 <span>
-                  Si la liste ci-dessous reste vide, les horaires du trajet parent «{" "}
-                  <strong>{selectedParentTrajet.nom}</strong> » sont hérités automatiquement.
+                  {selectedParentTrajets.length === 1 ? (
+                    <>
+                      Si la liste ci-dessous reste vide, les horaires du trajet parent «{" "}
+                      <strong>{selectedParentTrajets[0].nom}</strong> » sont hérités automatiquement.
+                    </>
+                  ) : (
+                    <>
+                      Si la liste ci-dessous reste vide, les horaires des trajets parents «{" "}
+                      <strong>{selectedParentTrajets.map((p) => p.nom).join(" + ")}</strong> » sont
+                      hérités automatiquement (correspondance sur l&apos;arrivée la plus tardive).
+                    </>
+                  )}
                 </span>
                 <button
                   type="button"
                   onClick={handleCopyParentHoraires}
                   className="shrink-0 rounded-md border border-sky-300 bg-white px-2.5 py-1.5 text-xs font-medium text-sky-800 hover:bg-sky-100 focus:outline-none focus:ring-2 focus:ring-sky-600"
                 >
-                  Copier les horaires du parent
+                  Copier les horaires des parents
                 </button>
               </div>
             )}
@@ -2875,13 +2911,18 @@ export default function TransportAdminPage() {
                 {trajetPreview.horairesEffectifs.map((h, idx) => {
                   const isEditingThis =
                     !h.inherited_from_parent && editingHoraireIdx === idx;
-                  const endpointLabel = trajetForm.parent_trajet_id ? "Relais" : "Service";
+                  const isChildForm = trajetForm.parent_trajet_ids.length > 0;
+                  const endpointLabel = isChildForm ? "Relais" : "Service";
                   const siteTime = formatHHMM(h.heure_sur_site);
                   const depTime = formatHHMM(h.heure_depart_effective);
                   const firstStopTime =
                     h.passages_arrets.length > 0
                       ? formatHHMM(h.passages_arrets[0].heure_passage)
                       : null;
+                  const safeTail =
+                    trajetForm.direction === "vers_centrale" || !isChildForm
+                      ? 0
+                      : Math.max(0, trajetForm.temps_vers_service_minutes || 0);
                   const timelineParts: string[] = [];
                   if (trajetForm.direction === "vers_centrale") {
                     h.passages_arrets.forEach((p, pIdx) => {
@@ -2890,19 +2931,18 @@ export default function TransportAdminPage() {
                           ? 0
                           : (trajetForm.arrets[pIdx]?.temps_precedent_minutes ?? 0);
                       const hhmm = formatHHMM(p.heure_passage);
-                      timelineParts.push(
-                        pIdx === 0
-                          ? `${p.arret_nom} (${hhmm})`
-                          : `${p.arret_nom} (+${arretDelta}m · ${hhmm})`,
-                      );
+                      if (pIdx === 0) {
+                        timelineParts.push(
+                          isChildForm
+                            ? `${p.arret_nom} (Relais · ${hhmm})`
+                            : `${p.arret_nom} (${hhmm})`,
+                        );
+                      } else {
+                        timelineParts.push(`${p.arret_nom} (+${arretDelta}m · ${hhmm})`);
+                      }
                     });
-                    timelineParts.push(
-                      `${endpointLabel} (+${Math.max(0, trajetForm.temps_vers_service_minutes || 0)}m · ${formatHHMM(h.heure_correspondance ?? h.heure_sur_site)})`,
-                    );
                   } else {
-                    const isChildForm = Boolean(trajetForm.parent_trajet_id);
-                    const safeTail = Math.max(0, trajetForm.temps_vers_service_minutes || 0);
-                    const showStartEndpoint = isChildForm || safeTail > 0;
+                    const showStartEndpoint = safeTail > 0;
                     if (showStartEndpoint) {
                       timelineParts.push(
                         `${endpointLabel} (${formatHHMM(h.heure_correspondance ?? h.heure_depart_effective)})`,
@@ -2911,7 +2951,11 @@ export default function TransportAdminPage() {
                     h.passages_arrets.forEach((p, pIdx) => {
                       const hhmm = formatHHMM(p.heure_passage);
                       if (pIdx === 0 && !showStartEndpoint) {
-                        timelineParts.push(`${p.arret_nom} (${hhmm})`);
+                        timelineParts.push(
+                          isChildForm
+                            ? `${p.arret_nom} (Relais · ${hhmm})`
+                            : `${p.arret_nom} (${hhmm})`,
+                        );
                       } else {
                         const delta =
                           pIdx === 0

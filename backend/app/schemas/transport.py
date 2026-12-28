@@ -159,12 +159,34 @@ class TrajetHoraireOut(BaseModel):
     passages_arrets: list[TrajetArretPassageOut] = Field(default_factory=list)
 
 
+class TrajetParentSummaryOut(BaseModel):
+    """Résumé d'un trajet parent rattaché à un trajet fille."""
+
+    id: int
+    nom: str
+    actif: bool
+
+
 class TrajetEnfantSummaryOut(BaseModel):
     """Résumé d'un trajet fille rattaché à un trajet parent."""
 
     id: int
     nom: str
     actif: bool
+
+
+def _validate_parent_trajet_ids(value: list[int] | None) -> list[int] | None:
+    if value is None:
+        return None
+    deduped: list[int] = []
+    seen: set[int] = set()
+    for pid in value:
+        if pid < 1:
+            raise ValueError("Identifiant de trajet parent invalide")
+        if pid not in seen:
+            seen.add(pid)
+            deduped.append(pid)
+    return deduped
 
 
 def _normalize_and_validate_arrets_input(
@@ -232,9 +254,15 @@ class TrajetCreate(BaseModel):
     heure_depart: time | None = None
     horaires: list[TrajetHoraireInput] | None = None
     parent_trajet_id: int | None = None
+    parent_trajet_ids: list[int] | None = None
     temps_vers_service_minutes: int = Field(default=0, ge=0, le=1440)
     service_id: int
     actif: bool = True
+
+    @field_validator("parent_trajet_ids")
+    @classmethod
+    def validate_parent_trajet_ids(cls, value: list[int] | None) -> list[int] | None:
+        return _validate_parent_trajet_ids(value)
 
     @field_validator("nom", mode="before")
     @classmethod
@@ -275,9 +303,15 @@ class TrajetUpdate(BaseModel):
     heure_depart: time | None = None
     horaires: list[TrajetHoraireInput] | None = None
     parent_trajet_id: int | None = None
+    parent_trajet_ids: list[int] | None = None
     temps_vers_service_minutes: int | None = Field(default=None, ge=0, le=1440)
     service_id: int | None = None
     actif: bool | None = None
+
+    @field_validator("parent_trajet_ids")
+    @classmethod
+    def validate_parent_trajet_ids(cls, value: list[int] | None) -> list[int] | None:
+        return _validate_parent_trajet_ids(value)
 
     @field_validator("nom", mode="before")
     @classmethod
@@ -341,6 +375,8 @@ class TrajetOut(BaseModel):
     heure_depart: time | None = None
     parent_trajet_id: int | None = None
     parent_trajet_nom: str | None = None
+    parent_trajet_ids: list[int] = Field(default_factory=list)
+    parents: list[TrajetParentSummaryOut] = Field(default_factory=list)
     enfants: list[TrajetEnfantSummaryOut] = Field(default_factory=list)
     temps_vers_service_minutes: int = 0
     duree_totale_minutes: int = 0
