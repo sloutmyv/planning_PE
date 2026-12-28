@@ -605,6 +605,7 @@ export default function PlanningPage() {
     grid?.service ?? (meta && meta.services.length === 1 ? meta.services[0] : null);
 
   const canAddSlot = user ? user.role !== "agent" : false;
+  const isPlanningView = viewMode === "planning";
 
   const todayIso = formatDateIsoLocal(getTodayLocal());
   const viewStartDate = !isRangeInvalid
@@ -621,8 +622,14 @@ export default function PlanningPage() {
         : (grid?.reference_date ?? null);
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
-      <header className="h-16 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4">
+    <div
+      className={
+        isPlanningView
+          ? "h-screen overflow-hidden bg-slate-50 flex flex-col"
+          : "min-h-screen bg-slate-50 flex flex-col"
+      }
+    >
+      <header className="shrink-0 relative z-40 h-16 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4">
         <div className="flex items-center gap-3 min-w-0">
           <div className="flex items-center gap-2.5 text-slate-900 font-semibold shrink-0">
             <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 text-white">
@@ -716,7 +723,7 @@ export default function PlanningPage() {
               <div
                 role="menu"
                 aria-label="Options d'export PDF"
-                className="absolute right-0 mt-1.5 w-52 rounded-lg border border-slate-200 bg-white py-1 shadow-lg z-40"
+                className="absolute right-0 mt-1.5 w-52 rounded-lg border border-slate-200 bg-white py-1 shadow-lg z-50"
               >
                 <button
                   type="button"
@@ -767,11 +774,17 @@ export default function PlanningPage() {
         </div>
       </header>
 
-      <main className="flex-1 w-full px-4 sm:px-6 py-4 space-y-3">
+      <main
+        className={
+          isPlanningView
+            ? "flex-1 min-h-0 w-full px-4 sm:px-6 py-4 flex flex-col gap-3 overflow-hidden"
+            : "flex-1 w-full px-4 sm:px-6 py-4 space-y-3"
+        }
+      >
         {exportError && (
           <div
             role="alert"
-            className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 flex items-center justify-between gap-3"
+            className="shrink-0 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 flex items-center justify-between gap-3"
           >
             <span>{exportError}</span>
             <button
@@ -858,11 +871,13 @@ export default function PlanningPage() {
             )}
 
             {!isLoading && !error && grid && (
-              <CalendarGrid
-                grid={grid}
-                onCellClick={handleCellClick}
-                highlightTypeHoraireId={typeHoraireFilter}
-              />
+              <div className="flex-1 min-h-0 flex flex-col">
+                <CalendarGrid
+                  grid={grid}
+                  onCellClick={handleCellClick}
+                  highlightTypeHoraireId={typeHoraireFilter}
+                />
+              </div>
             )}
           </>
         )}

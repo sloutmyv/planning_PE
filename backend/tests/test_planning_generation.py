@@ -2637,3 +2637,202 @@ async def test_duplicate_poste_same_team_isolation_generation_and_view(
         (env["ep1"].id, env["p1"].id, 1),
         (ep1_b_id, env["p1"].id, 20),
     ]
+
+
+async def test_generate_and_regenerate_vacant_placeholder_covers_astreintes_ad_as_ns(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+    db_session: AsyncSession,
+) -> None:
+    """Poste Vacant remplace JT ainsi que les astreintes AD, AS et NS par PV, en laissant REPOS inchangé."""
+    env = await _seed_planning_env(db_session)
+    vacant = await seed_vacant_agent(db_session)
+
+    env["st_repos"].categorie = "repos"
+    env["st_repos"].est_heure_repos = True
+
+    st_ad = ShiftType(
+        code="AD",
+        nom="Astreinte à domicile",
+        couleur="#FBBF24",
+        utilisable_dans_roulement=True,
+        categorie="astreinte",
+    )
+    st_as = ShiftType(
+        code="AS",
+        nom="Astreinte sur site",
+        couleur="#F59E0B",
+        utilisable_dans_roulement=True,
+        categorie="astreinte",
+    )
+    st_ns = ShiftType(
+        code="NS",
+        nom="Nuit supplémentaire",
+        couleur="#D1D5DB",
+        utilisable_dans_roulement=True,
+        categorie="astreinte",
+    )
+    st_pv = ShiftType(
+        code="PV",
+        nom="Poste vacant",
+        couleur="#E5E7EB",
+        utilisable_dans_roulement=False,
+        categorie="repos",
+    )
+    db_session.add_all([st_ad, st_as, st_ns, st_pv])
+    await db_session.flush()
+
+    pj_ad = PlanRoulementJournalier(
+        nom="AD01",
+        type_horaire_id=st_ad.id,
+        heure_debut=time(16, 15),
+        heure_fin=time(7, 45),
+        service_id=env["s1"].id,
+    )
+    pj_as = PlanRoulementJournalier(
+        nom="AS01",
+        type_horaire_id=st_as.id,
+        heure_debut=time(18, 45),
+        heure_fin=time(7, 0),
+        service_id=env["s1"].id,
+    )
+    pj_ns = PlanRoulementJournalier(
+        nom="NS01",
+        type_horaire_id=st_ns.id,
+        heure_debut=time(19, 0),
+        heure_fin=time(7, 0),
+        service_id=env["s1"].id,
+    )
+    db_session.add_all([pj_ad, pj_as, pj_ns])
+    await db_session.flush()
+
+    plan_ast = PlanRoulement(
+        nom="Cycle Astreintes Vacant",
+        service_id=env["s1"].id,
+        duree_semaines=1,
+        sequence=[
+            {
+                "semaine": 1,
+                "jours": [
+                    {"jour": 1, "plan_journalier_ids": [env["pj_jour"].id, pj_ad.id]},
+                    {"jour": 2, "plan_journalier_ids": [env["pj_jour"].id, pj_as.id]},
+                    {"jour": 3, "plan_journalier_ids": [pj_ns.id]},
+                    {"jour": 4, "plan_journalier_ids": [env["pj_repos"].id]},
+                ],
+            }
+        ],
+    )
+    db_session.add(plan_ast)
+    await db_session.flush()
+
+    db_session.add_all(
+        [
+            AffectationAgentPoste(
+                user_id=vacant.id,
+                equipe_id=env["t1"].id,
+                equipe_poste_id=env["ep1"].id,
+                poste_id=env["p1"].id,
+                date_debut=date(2026, 8, 1),
+                date_fin=None,
+                allow_multi_poste=True,
+            ),
+            AffectationPlanPoste(
+                plan_roulement_id=plan_ast.id,
+                equipe_id=env["t1"].id,
+                equipe_poste_id=env["ep1"].id,
+                poste_id=env["p1"].id,
+                date_debut=date(2026, 8, 3),
+                date_fin=None,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    # 1. Génération du lundi 2026-08-03 au jeudi 2026-08-06 (6 créneaux)
+    gen_resp = await api_client.post(
+        "/api/v1/planning/generate",
+        headers=admin_auth_headers,
+        json={
+            "equipe_id": env["t1"].id,
+            "date_debut": "2026-08-03",
+            "date_fin": "2026-08-06",
+            "jours_feries_mode": "poste",
+        },
+    )
+    assert gen_resp.status_code == 200
+    gen_body = gen_resp.json()
+    assert gen_body["generated"] == 6
+    assert gen_body["conflicts"] == []
+
+    rows = (
+        (
+            await db_session.execute(
+                select(Assignment)
+                .where(
+                    Assignment.user_id == vacant.id,
+                    Assignment.equipe_poste_id == env["ep1"].id,
+                )
+                .order_by(Assignment.date.asc(), Assignment.demi_journee.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert len(rows) == 6
+    assert [
+        (r.date, r.demi_journee, r.type_horaire_id, r.plan_journalier_id, r.heure_debut, r.heure_fin)
+        for r in rows
+    ] == [
+        (date(2026, 8, 3), DemiJournee.jour, st_pv.id, env["pj_jour"].id, time(7, 0), time(19, 0)),
+        (date(2026, 8, 3), DemiJournee.nuit, st_pv.id, pj_ad.id, time(16, 15), time(7, 45)),
+        (date(2026, 8, 4), DemiJournee.jour, st_pv.id, env["pj_jour"].id, time(7, 0), time(19, 0)),
+        (date(2026, 8, 4), DemiJournee.nuit, st_pv.id, pj_as.id, time(18, 45), time(7, 0)),
+        (date(2026, 8, 5), DemiJournee.nuit, st_pv.id, pj_ns.id, time(19, 0), time(7, 0)),
+        (date(2026, 8, 6), DemiJournee.jour, env["st_repos"].id, env["pj_repos"].id, time(7, 0), time(19, 0)),
+    ]
+
+    # 2. Simuler des créneaux auto-générés existants restés en AD / AS / NS et régénérer
+    rows[1].type_horaire_id = st_ad.id
+    rows[3].type_horaire_id = st_as.id
+    rows[4].type_horaire_id = st_ns.id
+    await db_session.commit()
+
+    regen_resp = await api_client.post(
+        "/api/v1/planning/regenerate",
+        headers=admin_auth_headers,
+        json={
+            "equipe_id": env["t1"].id,
+            "date_debut": "2026-08-03",
+            "date_fin": "2026-08-06",
+            "jours_feries_mode": "poste",
+        },
+    )
+    assert regen_resp.status_code == 200
+    regen_body = regen_resp.json()
+    assert regen_body["to_update"] == 6
+    assert regen_body["to_create"] == 0
+    assert regen_body["to_delete"] == 0
+    assert regen_body["conflicts"] == []
+
+    refreshed = (
+        (
+            await db_session.execute(
+                select(Assignment)
+                .where(
+                    Assignment.user_id == vacant.id,
+                    Assignment.equipe_poste_id == env["ep1"].id,
+                )
+                .order_by(Assignment.date.asc(), Assignment.demi_journee.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    assert [r.type_horaire_id for r in refreshed] == [
+        st_pv.id,
+        st_pv.id,
+        st_pv.id,
+        st_pv.id,
+        st_pv.id,
+        env["st_repos"].id,
+    ]

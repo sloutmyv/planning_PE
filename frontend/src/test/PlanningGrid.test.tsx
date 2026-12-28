@@ -741,7 +741,8 @@ describe("Planning PE — Grille planning basique", () => {
 
     const holidayHeader = await screen.findByText("Ven 25/12/26");
     expect(holidayHeader).toHaveAttribute("title", "Jour férié : Noël");
-    expect(holidayHeader.className).toContain("bg-amber-200/85");
+    expect(holidayHeader.className).toContain("bg-amber-200");
+    expect(holidayHeader.className).not.toContain("bg-amber-200/85");
 
     const deptLabel = screen.getByText("Centrale");
     const deptTd = deptLabel.closest("td");
@@ -1896,8 +1897,10 @@ describe("Planning PE — Grille planning basique", () => {
 
       // 3. Tons distincts Jour J (teal), Jour férié (amber), Week-end (slate-200)
       expect(screen.getByText("Mer 02/12/26").className).toContain("bg-teal-600");
-      expect(screen.getByText("Jeu 03/12/26").className).toContain("bg-amber-200/85");
-      expect(screen.getByText("Sam 05/12/26").className).toContain("bg-slate-200/80");
+      expect(screen.getByText("Jeu 03/12/26").className).toContain("bg-amber-200");
+      expect(screen.getByText("Jeu 03/12/26").className).not.toContain("bg-amber-200/85");
+      expect(screen.getByText("Sam 05/12/26").className).toContain("bg-slate-200");
+      expect(screen.getByText("Sam 05/12/26").className).not.toContain("bg-slate-200/80");
 
       // Cellules corps sur row0 : Mar J(4), Mar N(5), Mer J(6), Mer N(7), Jeu J(8), Jeu N(9), Ven J(10), Ven N(11), Sam J(12)
       expect(row0Cells[6].className).toContain("bg-teal-100/55");
@@ -2181,5 +2184,112 @@ describe("Planning PE — Grille planning basique", () => {
     expect(deptLabel.className).toContain("overflow-hidden");
     expect(deptLabel.className).toContain("text-ellipsis");
     expect(deptLabel.className).toContain("whitespace-nowrap");
+  });
+
+  it("garde l'entête dates/demi-journées sticky avec des tons opaques et verrouille le viewport uniquement en vue planning", async () => {
+    const grid = makeGrid({
+      period: "custom",
+      reference_date: "2026-12-02",
+      period_start: "2026-12-01",
+      period_end: "2026-12-06",
+      holidays: [{ date: "2026-12-03", nom: "Fête test" }],
+      rows: [
+        {
+          user_id: 1,
+          matricule: "A01",
+          nom: "Durand",
+          prenom: "Marc",
+          departement_id: 1,
+          departement_nom: "Centrale",
+          equipe_id: 1,
+          equipe_nom: "Équipe A",
+          equipe_couleur: "#2563eb",
+          poste_id: 1,
+          poste_nom: "Chef de quart",
+          poste_ordre: 1,
+          can_edit: true,
+          n_chambre: null,
+          arret_navette: null,
+          assignments: [],
+        },
+      ],
+    });
+
+    const { container, unmount } = render(<CalendarGrid grid={grid} />);
+    const scrollContainer = container.firstElementChild as HTMLDivElement;
+    expect(scrollContainer.className).toContain("overflow-auto");
+    expect(scrollContainer.className).toContain("max-h-full");
+
+    const thead = container.querySelector("thead")!;
+    expect(thead.className).toContain("sticky");
+    expect(thead.className).toContain("top-0");
+    expect(thead.className).toContain("z-30");
+
+    const cornerHeaders = thead.querySelectorAll('tr:first-child th[rowspan="2"]');
+    expect(cornerHeaders).toHaveLength(4);
+    for (const th of cornerHeaders) {
+      expect(th.className).toContain("sticky");
+      expect(th.className).toContain("z-40");
+    }
+
+    const holidayTh = screen.getByText("Jeu 03/12/26");
+    const weekendTh = screen.getByText("Sam 05/12/26");
+    expect(holidayTh.className).toContain("bg-amber-200");
+    expect(holidayTh.className).not.toContain("bg-amber-200/");
+    expect(weekendTh.className).toContain("bg-slate-200");
+    expect(weekendTh.className).not.toContain("bg-slate-200/");
+
+    const subHeaders = thead.querySelectorAll("tr:nth-child(2) th");
+    // Jeu 03/12/26 = index 2 (slots 4 et 5), Sam 05/12/26 = index 4 (slots 8 et 9)
+    expect(subHeaders[4].className).toContain("bg-amber-100");
+    expect(subHeaders[4].className).not.toContain("bg-amber-200/");
+    expect(subHeaders[8].className).toContain("bg-slate-200");
+    expect(subHeaders[8].className).not.toContain("bg-slate-200/");
+    unmount();
+
+    const adminUser = makeUser({ role: "admin" });
+    const tokenPayload: TokenResponse = {
+      access_token: "token-admin",
+      token_type: "bearer",
+      expires_in: 900,
+      user: adminUser,
+    };
+    window.localStorage.setItem("planning_pe_refresh_token", "refresh-admin");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/v1/auth/refresh")) return jsonResponse(tokenPayload, 200);
+      if (url.endsWith("/api/v1/planning/meta")) return jsonResponse(makeMeta(), 200);
+      if (url.includes("/api/v1/planning/departement")) return jsonResponse(grid, 200);
+      if (url.includes("/api/v1/transport")) return jsonResponse([], 200);
+      if (url.includes("/api/v1/base-vie")) return jsonResponse([], 200);
+      return jsonResponse({ detail: `Unexpected URL: ${url}` }, 500);
+    });
+
+    const pageRender = renderPlanning();
+    await screen.findByText("Jeu 03/12/26");
+    const rootDiv = pageRender.container.firstElementChild as HTMLDivElement;
+    expect(rootDiv.className).toContain("h-screen");
+    expect(rootDiv.className).toContain("overflow-hidden");
+
+    const filtersBtn = screen.getByRole("button", { name: /Filtres/i });
+    fireEvent.click(filtersBtn);
+    const viewSelect = await screen.findByLabelText("Type de planning");
+
+    fireEvent.change(viewSelect, { target: { value: "transport" } });
+    await waitFor(() => {
+      const classes = rootDiv.className.split(/\s+/);
+      expect(classes).toContain("min-h-screen");
+      expect(classes).not.toContain("h-screen");
+      expect(classes).not.toContain("overflow-hidden");
+    });
+
+    fireEvent.change(viewSelect, { target: { value: "base_vie" } });
+    await waitFor(() => {
+      const classes = rootDiv.className.split(/\s+/);
+      expect(classes).toContain("min-h-screen");
+      expect(classes).not.toContain("h-screen");
+      expect(classes).not.toContain("overflow-hidden");
+      expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    });
   });
 });

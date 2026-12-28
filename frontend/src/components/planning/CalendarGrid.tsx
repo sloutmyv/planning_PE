@@ -163,15 +163,15 @@ function getDayHeaderTone(day: DayDescriptor, isHoliday: boolean): string {
       ? "bg-teal-600 text-white ring-2 ring-inset ring-amber-300"
       : "bg-teal-600 text-white";
   }
-  if (isHoliday) return "bg-amber-200/85 text-amber-950";
-  if (day.isWeekend) return "bg-slate-200/80 text-slate-700";
+  if (isHoliday) return "bg-amber-200 text-amber-950";
+  if (day.isWeekend) return "bg-slate-200 text-slate-700";
   return "bg-slate-50 text-slate-700";
 }
 
 function getSubHeaderTone(day: DayDescriptor, isHoliday: boolean): string {
   if (day.isToday) return "bg-teal-100 text-teal-900";
-  if (isHoliday) return "bg-amber-200/70 text-amber-900";
-  if (day.isWeekend) return "bg-slate-200/70 text-slate-600";
+  if (isHoliday) return "bg-amber-100 text-amber-900";
+  if (day.isWeekend) return "bg-slate-200 text-slate-600";
   return "bg-slate-50 text-slate-500";
 }
 
@@ -519,36 +519,36 @@ export default function CalendarGrid({
   return (
     <div
       ref={containerRef}
-      className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm"
+      className="max-h-full overflow-auto rounded-xl border border-slate-200 bg-white shadow-sm"
     >
       <table className="w-max min-w-full border-separate border-spacing-0 text-left text-xs">
-        <thead>
+        <thead className="sticky top-0 z-30 bg-white">
           <tr>
             <th
               scope="col"
               rowSpan={2}
-              className="sticky left-0 z-30 w-[26px] min-w-[26px] max-w-[26px] border-b border-b-slate-300 border-r border-r-slate-200 bg-slate-50 px-0 py-1 font-semibold text-slate-700 align-bottom"
+              className="sticky left-0 z-40 w-[26px] min-w-[26px] max-w-[26px] border-b border-b-slate-300 border-r border-r-slate-200 bg-slate-50 px-0 py-1 font-semibold text-slate-700 align-bottom"
             >
               <span className="sr-only">Département</span>
             </th>
             <th
               scope="col"
               rowSpan={2}
-              className="sticky left-[26px] z-30 w-[96px] min-w-[96px] max-w-[96px] border-b border-b-slate-300 border-r border-r-slate-200 bg-slate-50 px-2 py-1.5 font-semibold text-slate-700 align-bottom"
+              className="sticky left-[26px] z-40 w-[96px] min-w-[96px] max-w-[96px] border-b border-b-slate-300 border-r border-r-slate-200 bg-slate-50 px-2 py-1.5 font-semibold text-slate-700 align-bottom"
             >
               Équipe
             </th>
             <th
               scope="col"
               rowSpan={2}
-              className="sticky left-[122px] z-30 w-[105px] min-w-[105px] max-w-[105px] border-b border-b-slate-300 border-r border-r-slate-200 bg-slate-50 px-2 py-1.5 font-semibold text-slate-700 align-bottom"
+              className="sticky left-[122px] z-40 w-[105px] min-w-[105px] max-w-[105px] border-b border-b-slate-300 border-r border-r-slate-200 bg-slate-50 px-2 py-1.5 font-semibold text-slate-700 align-bottom"
             >
               Poste
             </th>
             <th
               scope="col"
               rowSpan={2}
-              className="sticky left-[227px] z-30 w-[135px] min-w-[135px] max-w-[135px] border-b border-b-slate-300 border-r-2 border-r-slate-300 bg-slate-50 px-2 py-1.5 font-semibold text-slate-700 align-bottom"
+              className="sticky left-[227px] z-40 w-[135px] min-w-[135px] max-w-[135px] border-b border-b-slate-300 border-r-2 border-r-slate-300 bg-slate-50 px-2 py-1.5 font-semibold text-slate-700 align-bottom"
             >
               Agent
             </th>
@@ -968,7 +968,7 @@ export default function CalendarGrid({
                       data-testid="transport-indicator"
                       title={transportTooltip}
                       aria-label={transportTooltip}
-                      className="pointer-events-auto absolute top-0 left-0 z-20 inline-flex h-3 w-3 items-center justify-center rounded-full bg-blue-600/90 text-white shadow-sm"
+                      className="pointer-events-auto absolute top-0 left-0 z-[18] inline-flex h-3 w-3 items-center justify-center rounded-full bg-blue-600/90 text-white shadow-sm"
                     >
                       <Bus className="h-2 w-2" aria-hidden="true" />
                     </span>
@@ -1087,7 +1087,7 @@ export default function CalendarGrid({
                           onClick={() =>
                             handleCellClick(row, day.iso, slot.value, null, nativeCellAssignments)
                           }
-                          className="absolute right-0 top-1/2 -translate-y-1/2 z-20 inline-flex h-[16px] w-[14px] items-center justify-center rounded border border-dashed border-slate-400 bg-white/95 text-[10px] font-bold leading-none text-slate-600 opacity-0 group-hover/cell:opacity-100 focus:opacity-100 hover:border-blue-500 hover:bg-blue-50 hover:text-blue-700 transition-opacity focus:outline-none focus:ring-1 focus:ring-blue-500"
+                          className="absolute right-0 top-1/2 -translate-y-1/2 z-[18] inline-flex h-[16px] w-[14px] items-center justify-center rounded border border-dashed border-slate-400 bg-white/95 text-[10px] font-bold leading-none text-slate-600 opacity-0 group-hover/cell:opacity-100 focus:opacity-100 hover:border-blue-500 hover:bg-blue-50 hover:text-blue-700 transition-opacity focus:outline-none focus:ring-1 focus:ring-blue-500"
                         >
                           +
                         </button>

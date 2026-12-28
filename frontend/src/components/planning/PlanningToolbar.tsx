@@ -105,7 +105,7 @@ export default function PlanningToolbar({
   return (
     <section
       aria-label="Navigation et filtres du planning"
-      className="rounded-xl border border-slate-200 bg-white shadow-sm"
+      className="shrink-0 rounded-xl border border-slate-200 bg-white shadow-sm"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
         <div className="flex flex-wrap items-center gap-2">

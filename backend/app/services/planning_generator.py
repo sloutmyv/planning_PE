@@ -328,7 +328,7 @@ async def compute_target_assignments(
                 target_type_horaire_id = st.id
                 if active_agent.is_vacant_placeholder:
                     if (
-                        st.categorie == "travail"
+                        st.categorie in ("travail", "astreinte")
                         and not st.est_heure_repos
                         and st.code.upper() != "REPOS"
                     ):
