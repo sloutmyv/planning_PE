@@ -164,7 +164,7 @@ Table `affectations_agent_poste`. Un agent = un poste max sur période, une équ
 #### Agent spécial « Poste Vacant » (`POSTE_VACANT`)
 
 - Compte système protégé (`is_vacant_placeholder = true`) pouvant être affecté simultanément à **plusieurs équipes et plusieurs postes** (`allow_multi_poste = true`).
-- Lors de la génération / régénération du planning, les créneaux produits à partir du plan de roulement du poste de catégories `travail` et `astreinte` (hors `repos` / `REPOS`) sont **automatiquement remplacés en `PV`** (Poste Vacant).
+- Lors de la génération / régénération du planning, tous les créneaux présents dans le plan de roulement appliqué par défaut du poste (quelle que soit leur catégorie : `travail`, `astreinte` ou `repos`) sont **automatiquement remplacés en `PV`** (Poste Vacant) ; seuls les jours sans roulement restent vides et les surcharges manuelles sont conservées selon `conserver_modifications`.
 - Affiché dans la grille planning en **lignes distinctes par `(equipe_id, poste_id)`** (exclu de la liste des agents ordinaires `meta.agents`).
 - Connexion (`401`), suppression et mutation sont strictement interdites.
 

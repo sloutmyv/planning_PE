@@ -2445,13 +2445,13 @@ async def test_generate_and_regenerate_vacant_placeholder_multi_postes(
         st_pv.id,
         st_pv.id,
         st_pv.id,
-        env["st_repos"].id,
+        st_pv.id,
     ]
     assert [r.type_horaire_id for r in rows_p2] == [
         st_pv.id,
         st_pv.id,
         st_pv.id,
-        env["st_repos"].id,
+        st_pv.id,
     ]
 
     # 2. Régénération idempotente sans conflit OTHER_TEAM_ASSIGNMENT
@@ -2615,8 +2615,8 @@ async def test_duplicate_poste_same_team_isolation_generation_and_view(
     for a in vacant_assignments:
         by_ep.setdefault(a.equipe_poste_id, []).append(a.type_horaire_id)
     assert set(by_ep.keys()) == {env["ep1"].id, ep1_b_id}
-    assert by_ep[env["ep1"].id] == [st_pv.id, st_pv.id, st_pv.id, env["st_repos"].id]
-    assert by_ep[ep1_b_id] == [st_pv.id, st_pv.id, st_pv.id, env["st_repos"].id]
+    assert by_ep[env["ep1"].id] == [st_pv.id, st_pv.id, st_pv.id, st_pv.id]
+    assert by_ep[ep1_b_id] == [st_pv.id, st_pv.id, st_pv.id, st_pv.id]
 
     # La vue planning renvoie 2 lignes distinctes triées par EquipePoste.ordre
     r_grid = await api_client.get(
@@ -2639,12 +2639,12 @@ async def test_duplicate_poste_same_team_isolation_generation_and_view(
     ]
 
 
-async def test_generate_and_regenerate_vacant_placeholder_covers_astreintes_ad_as_ns(
+async def test_generate_and_regenerate_vacant_placeholder_covers_all_plan_types(
     api_client: httpx.AsyncClient,
     admin_auth_headers: dict[str, str],
     db_session: AsyncSession,
 ) -> None:
-    """Poste Vacant remplace JT ainsi que les astreintes AD, AS et NS par PV, en laissant REPOS inchangé."""
+    """Poste Vacant remplace tous les créneaux présents dans le plan par défaut (JT, AD, AS, NS, REPOS) en PV, et laisse vides les jours sans roulement."""
     env = await _seed_planning_env(db_session)
     vacant = await seed_vacant_agent(db_session)
 
@@ -2718,6 +2718,7 @@ async def test_generate_and_regenerate_vacant_placeholder_covers_astreintes_ad_a
                     {"jour": 2, "plan_journalier_ids": [env["pj_jour"].id, pj_as.id]},
                     {"jour": 3, "plan_journalier_ids": [pj_ns.id]},
                     {"jour": 4, "plan_journalier_ids": [env["pj_repos"].id]},
+                    {"jour": 5, "plan_journalier_ids": []},
                 ],
             }
         ],
@@ -2748,14 +2749,14 @@ async def test_generate_and_regenerate_vacant_placeholder_covers_astreintes_ad_a
     )
     await db_session.commit()
 
-    # 1. Génération du lundi 2026-08-03 au jeudi 2026-08-06 (6 créneaux)
+    # 1. Génération du lundi 2026-08-03 au vendredi 2026-08-07 (6 créneaux ; vendredi vide)
     gen_resp = await api_client.post(
         "/api/v1/planning/generate",
         headers=admin_auth_headers,
         json={
             "equipe_id": env["t1"].id,
             "date_debut": "2026-08-03",
-            "date_fin": "2026-08-06",
+            "date_fin": "2026-08-07",
             "jours_feries_mode": "poste",
         },
     )
@@ -2788,13 +2789,14 @@ async def test_generate_and_regenerate_vacant_placeholder_covers_astreintes_ad_a
         (date(2026, 8, 4), DemiJournee.jour, st_pv.id, env["pj_jour"].id, time(7, 0), time(19, 0)),
         (date(2026, 8, 4), DemiJournee.nuit, st_pv.id, pj_as.id, time(18, 45), time(7, 0)),
         (date(2026, 8, 5), DemiJournee.nuit, st_pv.id, pj_ns.id, time(19, 0), time(7, 0)),
-        (date(2026, 8, 6), DemiJournee.jour, env["st_repos"].id, env["pj_repos"].id, time(7, 0), time(19, 0)),
+        (date(2026, 8, 6), DemiJournee.jour, st_pv.id, env["pj_repos"].id, time(7, 0), time(19, 0)),
     ]
 
-    # 2. Simuler des créneaux auto-générés existants restés en AD / AS / NS et régénérer
+    # 2. Simuler des créneaux auto-générés existants restés en AD / AS / NS / REPOS et régénérer
     rows[1].type_horaire_id = st_ad.id
     rows[3].type_horaire_id = st_as.id
     rows[4].type_horaire_id = st_ns.id
+    rows[5].type_horaire_id = env["st_repos"].id
     await db_session.commit()
 
     regen_resp = await api_client.post(
@@ -2803,7 +2805,7 @@ async def test_generate_and_regenerate_vacant_placeholder_covers_astreintes_ad_a
         json={
             "equipe_id": env["t1"].id,
             "date_debut": "2026-08-03",
-            "date_fin": "2026-08-06",
+            "date_fin": "2026-08-07",
             "jours_feries_mode": "poste",
         },
     )
@@ -2834,5 +2836,5 @@ async def test_generate_and_regenerate_vacant_placeholder_covers_astreintes_ad_a
         st_pv.id,
         st_pv.id,
         st_pv.id,
-        env["st_repos"].id,
+        st_pv.id,
     ]

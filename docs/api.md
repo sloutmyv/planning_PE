@@ -794,7 +794,7 @@ Gestion agents.
 
 Compte spécial protégé matérialisant les postes non pourvus dans les équipes (`User.is_vacant_placeholder = true`, matricule `POSTE_VACANT`) :
 - **Multi-équipes / multi-postes** : sur `affectations_agent_poste`, `allow_multi_poste = true` permet à `POSTE_VACANT` d'être affecté simultanément à plusieurs couples `(equipe_id, poste_id)`. La contrainte d'exclusion GiST `ex_aff_agent_poste_user_period` est une **contrainte partielle** qui exclut les lignes `allow_multi_poste = true` (la contrainte `ex_aff_agent_poste_slot_period` reste active pour garantir un seul occupant par poste).
-- **Génération automatique** : lors de la génération / régénération du planning, les créneaux générés pour `POSTE_VACANT` à partir des plans de roulement de catégories `travail` et `astreinte` (hors `repos` / `REPOS`) sont automatiquement remplacés par le type d'horaire **`PV`** (Poste Vacant).
+- **Génération automatique** : lors de la génération / régénération du planning, tous les créneaux présents dans le plan de roulement appliqué par défaut pour `POSTE_VACANT` (quelle que soit leur catégorie : `travail`, `astreinte` ou `repos`) sont automatiquement remplacés par le type d'horaire **`PV`** (Poste Vacant) ; seuls les jours sans roulement restent vides et les surcharges manuelles sont conservées selon `conserver_modifications`.
 - **Exposition planning** : exclu de `GET /planning/meta` → `agents`, affiché dans `GET /planning/departement` en **lignes séparées par `(equipe_id, poste_id)`** portant `is_vacant_placeholder = true`.
 - **Protections** : authentification refusée (`401` sur `POST /auth/login`), **suppression et mutation refusées** côté API admin.
 

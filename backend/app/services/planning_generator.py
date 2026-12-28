@@ -327,28 +327,23 @@ async def compute_target_assignments(
                 is_holiday_replaced = False
                 target_type_horaire_id = st.id
                 if active_agent.is_vacant_placeholder:
-                    if (
-                        st.categorie in ("travail", "astreinte")
-                        and not st.est_heure_repos
-                        and st.code.upper() != "REPOS"
-                    ):
-                        if pv_shift_type is not None:
-                            target_type_horaire_id = pv_shift_type.id
-                        elif not pv_missing_reported:
-                            pv_missing_reported = True
-                            conflicts.append(
-                                {
-                                    "code": "SHIFT_TYPE_PV_MISSING",
-                                    "detail": (
-                                        "Le type d'horaire de code 'PV' ou 'VACANT' est introuvable ; "
-                                        "le créneau d'origine a été conservé."
-                                    ),
-                                    "date": current_day,
-                                    "user_id": active_agent.id,
-                                    "demi_journee": demi_journee.value,
-                                    "poste_id": ep.poste_id,
-                                }
-                            )
+                    if pv_shift_type is not None:
+                        target_type_horaire_id = pv_shift_type.id
+                    elif not pv_missing_reported:
+                        pv_missing_reported = True
+                        conflicts.append(
+                            {
+                                "code": "SHIFT_TYPE_PV_MISSING",
+                                "detail": (
+                                    "Le type d'horaire de code 'PV' ou 'VACANT' est introuvable ; "
+                                    "le créneau d'origine a été conservé."
+                                ),
+                                "date": current_day,
+                                "user_id": active_agent.id,
+                                "demi_journee": demi_journee.value,
+                                "poste_id": ep.poste_id,
+                            }
+                        )
                 elif (
                     is_day_holiday
                     and st.categorie == "travail"
