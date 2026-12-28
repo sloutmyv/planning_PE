@@ -1050,4 +1050,194 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
       await within(dialog).findByText(/Planning mis à jour \(3 créneau\(x\)\)/i),
     ).toBeInTheDocument();
   });
+
+  it("affiche « Non affecté » pour un poste sans agent et précise l'équipe actuelle des agents dans le sélecteur", async () => {
+    const team = {
+      id: 13,
+      nom: "MLT",
+      description: null,
+      departement_id: 5,
+      departement_nom: "Maintenance",
+      service_id: 1,
+      service_nom: "Centrale",
+      couleur: "#3B82F6",
+      ordre: 10,
+      manager_id: null,
+      manager_nom: null,
+      effectif_cible: null,
+      postes_count: 1,
+      agents_count: 0,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+
+    const composition = {
+      team,
+      postes: [
+        {
+          id: 43,
+          poste_id: 15,
+          nom: "Préparateur EIA",
+          ordre: 20,
+          appliquer_jours_feries: false,
+          agents: [],
+          agents_historique: [],
+          plans_roulement: [],
+          plans_roulement_historique: [],
+          jours_feries: [],
+        },
+      ],
+      unassigned_agents: [],
+    };
+
+    const agents = [
+      {
+        id: 45,
+        matricule: "E2823",
+        nom: "SIOREMU",
+        prenom: "Elie",
+        email: null,
+        telephone: null,
+        role: "agent",
+        statut: "agent",
+        type_agent: "enercal",
+        acces_planning: "lecture",
+        date_depart: null,
+        service_id: 1,
+        service_nom: "Centrale",
+        departement_id: 2,
+        departement_nom: "Électrique",
+        equipe_id: 12,
+        equipe_nom: "AGT EIA",
+        is_local_account: false,
+        is_active: true,
+        is_vacant_placeholder: false,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: 46,
+        matricule: "E2968",
+        nom: "SIOREMU",
+        prenom: "Joël",
+        email: null,
+        telephone: null,
+        role: "agent",
+        statut: "agent",
+        type_agent: "enercal",
+        acces_planning: "lecture",
+        date_depart: null,
+        service_id: 1,
+        service_nom: "Centrale",
+        departement_id: null,
+        departement_nom: null,
+        equipe_id: null,
+        equipe_nom: null,
+        is_local_account: false,
+        is_active: true,
+        is_vacant_placeholder: false,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: 63,
+        matricule: "POSTE_VACANT",
+        nom: "Vacant",
+        prenom: "Poste",
+        email: null,
+        telephone: null,
+        role: "agent",
+        statut: "agent",
+        type_agent: "enercal",
+        acces_planning: "lecture",
+        date_depart: null,
+        service_id: null,
+        service_nom: null,
+        departement_id: null,
+        departement_nom: null,
+        equipe_id: null,
+        equipe_nom: null,
+        is_local_account: false,
+        is_active: true,
+        is_vacant_placeholder: true,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url.endsWith("/api/v1/auth/refresh")) return jsonResponse(makeTokenResponse(), 200);
+      if (url.startsWith("/api/v1/admin/departements")) {
+        return jsonResponse(
+          {
+            items: [
+              {
+                id: 5,
+                code: "MAINT",
+                nom: "Maintenance",
+                service_id: 1,
+                service_nom: "Centrale",
+                ordre: 10,
+                date_cloture: null,
+                created_at: "2026-01-01T00:00:00Z",
+                updated_at: "2026-01-01T00:00:00Z",
+              },
+            ],
+            total: 1,
+            page: 1,
+            page_size: 200,
+            pages: 1,
+          },
+          200,
+        );
+      }
+      if (url.endsWith("/api/v1/admin/equipes/managers")) return jsonResponse([], 200);
+      if (url.endsWith("/api/v1/admin/equipes/13/composition")) return jsonResponse(composition, 200);
+      if (url.startsWith("/api/v1/admin/equipes")) {
+        return jsonResponse({ items: [team], total: 1, page: 1, page_size: 20, pages: 1 }, 200);
+      }
+      if (url.startsWith("/api/v1/admin/postes")) {
+        return jsonResponse({ items: [], total: 0, page: 1, page_size: 200, pages: 1 }, 200);
+      }
+      if (url.startsWith("/api/v1/admin/agents")) {
+        return jsonResponse({ items: agents, total: 3, page: 1, page_size: 200, pages: 1 }, 200);
+      }
+      if (url.startsWith("/api/v1/admin/plans-roulement")) {
+        return jsonResponse({ items: [], total: 0, page: 1, page_size: 200, pages: 1 }, 200);
+      }
+      return jsonResponse({ detail: `Unexpected URL: ${method} ${url}` }, 500);
+    });
+
+    const user = userEvent.setup();
+    renderWithRouter("/admin/equipes");
+
+    expect(await screen.findByText("MLT")).toBeInTheDocument();
+
+    // 1. Détail dépliable de l'équipe : « Non affecté » et pas « Vacant »
+    await user.click(screen.getByRole("button", { name: "Afficher le détail de l'équipe MLT" }));
+    expect(await screen.findByText("Non affecté")).toBeInTheDocument();
+    expect(screen.queryByText("Vacant")).not.toBeInTheDocument();
+
+    // 2. Modale Composition : « Non affecté » en entête et équipe actuelle dans le sélecteur
+    await user.click(screen.getByRole("button", { name: /Composition/i }));
+    const dialog = await screen.findByRole("dialog", { name: /Composition/i });
+    expect(await within(dialog).findByText("Non affecté")).toBeInTheDocument();
+    expect(within(dialog).queryByText("Vacant")).not.toBeInTheDocument();
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Afficher le détail du poste Préparateur EIA" }),
+    );
+    const agentSelect = within(dialog).getByLabelText("+ Affecter un agent");
+    expect(
+      within(agentSelect).getByRole("option", { name: "Poste Vacant (spécial — multi-postes)" }),
+    ).toBeInTheDocument();
+    expect(
+      within(agentSelect).getByRole("option", { name: "E2823 — Elie SIOREMU (AGT EIA)" }),
+    ).toBeInTheDocument();
+    expect(
+      within(agentSelect).getByRole("option", { name: "E2968 — Joël SIOREMU" }),
+    ).toBeInTheDocument();
+  });
 });

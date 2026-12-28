@@ -1085,6 +1085,27 @@ async def detach_poste_from_equipe(
     return await _detach_equipe_poste_impl(db, team_id, ep)
 
 
+def _format_agent_overlap_detail(
+    prenom: str,
+    nom: str,
+    team_nom: str,
+    poste_nom: str,
+    date_debut: date,
+    date_fin: date | None,
+) -> str:
+    debut_fr = date_debut.strftime("%d/%m/%Y")
+    if date_fin is None:
+        return (
+            f"{prenom} {nom} est déjà affecté au poste « {poste_nom} » "
+            f"(équipe « {team_nom} ») à partir du {debut_fr}"
+        )
+    fin_fr = date_fin.strftime("%d/%m/%Y")
+    return (
+        f"{prenom} {nom} est déjà affecté au poste « {poste_nom} » "
+        f"(équipe « {team_nom} ») du {debut_fr} au {fin_fr}"
+    )
+
+
 async def _assign_agent_impl(
     db: AsyncSession,
     team: Team,
@@ -1101,7 +1122,10 @@ async def _assign_agent_impl(
     if not user.is_vacant_placeholder:
         overlap = (
             await db.execute(
-                select(AffectationAgentPoste.id).where(
+                select(AffectationAgentPoste, Team.nom, Poste.nom)
+                .join(Team, AffectationAgentPoste.equipe_id == Team.id)
+                .join(Poste, AffectationAgentPoste.poste_id == Poste.id)
+                .where(
                     AffectationAgentPoste.user_id == payload.user_id,
                     AffectationAgentPoste.date_debut <= new_end,
                     or_(
@@ -1109,12 +1133,21 @@ async def _assign_agent_impl(
                         AffectationAgentPoste.date_fin >= payload.date_debut,
                     ),
                 )
+                .limit(1)
             )
-        ).scalar_one_or_none()
+        ).one_or_none()
         if overlap is not None:
+            ov_aff, ov_team_nom, ov_poste_nom = overlap
             raise AppError(
                 409,
-                "Cet agent est déjà affecté à un poste sur cette période",
+                _format_agent_overlap_detail(
+                    user.prenom,
+                    user.nom,
+                    ov_team_nom,
+                    ov_poste_nom,
+                    ov_aff.date_debut,
+                    ov_aff.date_fin,
+                ),
                 "CONFLICT_OVERLAP",
                 field="date_debut",
             )
@@ -1267,7 +1300,10 @@ async def update_equipe_affectation(
     if not user.is_vacant_placeholder:
         overlap = (
             await db.execute(
-                select(AffectationAgentPoste.id).where(
+                select(AffectationAgentPoste, Team.nom, Poste.nom)
+                .join(Team, AffectationAgentPoste.equipe_id == Team.id)
+                .join(Poste, AffectationAgentPoste.poste_id == Poste.id)
+                .where(
                     AffectationAgentPoste.user_id == aff.user_id,
                     AffectationAgentPoste.id != affectation_id,
                     AffectationAgentPoste.date_debut <= new_end,
@@ -1276,12 +1312,21 @@ async def update_equipe_affectation(
                         AffectationAgentPoste.date_fin >= new_debut,
                     ),
                 )
+                .limit(1)
             )
-        ).scalar_one_or_none()
+        ).one_or_none()
         if overlap is not None:
+            ov_aff, ov_team_nom, ov_poste_nom = overlap
             raise AppError(
                 409,
-                "Cet agent est déjà affecté à un poste sur cette période",
+                _format_agent_overlap_detail(
+                    user.prenom,
+                    user.nom,
+                    ov_team_nom,
+                    ov_poste_nom,
+                    ov_aff.date_debut,
+                    ov_aff.date_fin,
+                ),
                 "CONFLICT_OVERLAP",
                 field="date_debut",
             )

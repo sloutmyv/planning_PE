@@ -300,6 +300,12 @@ async def test_team_composition_overlap_and_unassigned_agents(
     )
     assert overlap_resp.status_code == 409
     assert overlap_resp.json()["code"] == "CONFLICT_OVERLAP"
+    ov_debut = (today - timedelta(days=5)).strftime("%d/%m/%Y")
+    ov_fin = (today + timedelta(days=30)).strftime("%d/%m/%Y")
+    assert overlap_resp.json()["detail"] == (
+        f"{ag1['prenom']} {ag1['nom']} est déjà affecté au poste « {p1['nom']} » "
+        f"(équipe « {team['nom']} ») du {ov_debut} au {ov_fin}"
+    )
 
     # Période future non chevauchante -> 201
     future_resp = await api_client.post(
@@ -836,6 +842,10 @@ async def test_equipe_poste_ordre_and_agent_affectation_update_history(
     )
     assert overlap_upd.status_code == 409
     assert overlap_upd.json()["code"] == "CONFLICT_OVERLAP"
+    assert overlap_upd.json()["detail"] == (
+        f"{ag['prenom']} {ag['nom']} est déjà affecté au poste « {p2['nom']} » "
+        f"(équipe « {team['nom']} ») à partir du {today.strftime('%d/%m/%Y')}"
+    )
 
     comp3 = (
         await api_client.get(

@@ -319,6 +319,12 @@ async def test_affectations_agent_poste_crud_and_validations(
     )
     assert user_overlap.status_code == 409
     assert user_overlap.json()["code"] == "CONFLICT_OVERLAP"
+    ov_debut = today.strftime("%d/%m/%Y")
+    ov_fin = (today + timedelta(days=5)).strftime("%d/%m/%Y")
+    assert user_overlap.json()["detail"] == (
+        f"{created['user_prenom']} {created['user_nom']} est déjà affecté au poste « {created['poste_nom']} » "
+        f"(équipe « {created['equipe_nom']} ») du {ov_debut} au {ov_fin}"
+    )
 
     # Overlap on slot (equipe_id, poste_id) -> 409 CONFLICT_OVERLAP
     slot_overlap = await api_client.post(

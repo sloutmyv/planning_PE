@@ -248,13 +248,31 @@ async def _check_agent_poste_overlaps(
 
         user_overlap = (
             await db.execute(
-                select(AffectationAgentPoste.id).where(*user_conditions).limit(1)
+                select(AffectationAgentPoste, User.prenom, User.nom, Team.nom, Poste.nom)
+                .join(User, AffectationAgentPoste.user_id == User.id)
+                .join(Team, AffectationAgentPoste.equipe_id == Team.id)
+                .join(Poste, AffectationAgentPoste.poste_id == Poste.id)
+                .where(*user_conditions)
+                .limit(1)
             )
-        ).scalar_one_or_none()
+        ).one_or_none()
         if user_overlap is not None:
+            ov_aff, ov_prenom, ov_nom, ov_team_nom, ov_poste_nom = user_overlap
+            debut_fr = ov_aff.date_debut.strftime("%d/%m/%Y")
+            if ov_aff.date_fin is None:
+                detail = (
+                    f"{ov_prenom} {ov_nom} est déjà affecté au poste « {ov_poste_nom} » "
+                    f"(équipe « {ov_team_nom} ») à partir du {debut_fr}"
+                )
+            else:
+                fin_fr = ov_aff.date_fin.strftime("%d/%m/%Y")
+                detail = (
+                    f"{ov_prenom} {ov_nom} est déjà affecté au poste « {ov_poste_nom} » "
+                    f"(équipe « {ov_team_nom} ») du {debut_fr} au {fin_fr}"
+                )
             raise AppError(
                 409,
-                "Cet agent est déjà affecté à un poste sur cette période",
+                detail,
                 "CONFLICT_OVERLAP",
                 field="date_debut",
             )

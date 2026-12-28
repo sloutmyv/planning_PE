@@ -1344,7 +1344,7 @@ export default function EquipesPage() {
                                           <td className="px-3 py-2 align-top text-slate-700">
                                             {activeAgents.length === 0 ? (
                                               <span className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500">
-                                                Vacant
+                                                Non affecté
                                               </span>
                                             ) : (
                                               <ul className="space-y-0.5">
@@ -1778,7 +1778,7 @@ export default function EquipesPage() {
                                 <span className="text-xs text-slate-600 inline-flex items-center gap-1.5 truncate">
                                   {activeAgents.length === 0 ? (
                                     <span className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500">
-                                      Vacant
+                                      Non affecté
                                     </span>
                                   ) : (
                                     <span className="truncate">
@@ -2016,7 +2016,7 @@ export default function EquipesPage() {
                                         <option key={agent.id} value={agent.id}>
                                           {agent.is_vacant_placeholder
                                             ? "Poste Vacant (spécial — multi-postes)"
-                                            : `${agent.matricule} — ${agent.prenom} ${agent.nom}`}
+                                            : `${agent.matricule} — ${agent.prenom} ${agent.nom}${agent.equipe_nom ? ` (${agent.equipe_nom})` : ""}`}
                                         </option>
                                       ))}
                                   </select>
