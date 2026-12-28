@@ -18,7 +18,11 @@ import AssignmentEditModal, {
 import CalendarGrid from "../components/planning/CalendarGrid";
 import PlanningBaseVieView from "../components/planning/PlanningBaseVieView";
 import PlanningToolbar from "../components/planning/PlanningToolbar";
-import PlanningTransportView from "../components/planning/PlanningTransportView";
+import {
+  TransportDailyListsModal,
+  TransportEditModal,
+  TransportGenerateModal,
+} from "../components/planning/TransportPlanningModals";
 import { useAuth } from "../context/AuthContext";
 import { ApiError, type UserRole } from "../lib/api";
 import { downloadPdfExport, type PdfExportType } from "../lib/exportApi";
@@ -42,6 +46,7 @@ import {
   type PlanningGridRow,
   type PlanningMeta,
   type PlanningPeriod,
+  type PlanningTransportIndicator,
   type PlanningViewMode,
 } from "../lib/planningApi";
 
@@ -161,6 +166,13 @@ export default function PlanningPage() {
   const isRangeInvalid = rangeDays === null || isRangeTooLong;
 
   const [viewMode, setViewMode] = useState<PlanningViewMode>("planning");
+  const [showTransports, setShowTransports] = useState(false);
+  const [isGenTransportOpen, setIsGenTransportOpen] = useState(false);
+  const [isTransportListsOpen, setIsTransportListsOpen] = useState(false);
+  const [editingTransport, setEditingTransport] = useState<{
+    row: PlanningGridRow;
+    transport: PlanningTransportIndicator;
+  } | null>(null);
   const [meta, setMeta] = useState<PlanningMeta | null>(null);
   const [grid, setGrid] = useState<PlanningGrid | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -808,6 +820,10 @@ export default function PlanningPage() {
           viewMode={viewMode}
           isAdmin={user?.role === "admin"}
           canAddSlot={canAddSlot}
+          showTransports={showTransports}
+          onToggleShowTransports={setShowTransports}
+          onOpenGenerateTransport={() => setIsGenTransportOpen(true)}
+          onOpenTransportLists={() => setIsTransportListsOpen(true)}
           meta={meta}
           fallbackServiceName={displayedService?.nom ?? null}
           serviceId={serviceFilter}
@@ -829,18 +845,7 @@ export default function PlanningPage() {
           onResetFilters={handleResetFilters}
         />
 
-        {viewMode === "transport" ? (
-          <PlanningTransportView
-            meta={meta}
-            serviceId={serviceFilter ?? grid?.service?.id ?? null}
-            departementId={departementFilter}
-            equipeId={equipeFilter}
-            startDate={viewStartDate}
-            endDate={viewEndDate}
-            canEdit={canAddSlot}
-            onExportPdf={() => void handleExportPdf("transport")}
-          />
-        ) : viewMode === "base_vie" ? (
+        {viewMode === "base_vie" ? (
           <PlanningBaseVieView
             meta={meta}
             serviceId={serviceFilter ?? grid?.service?.id ?? null}
@@ -879,6 +884,10 @@ export default function PlanningPage() {
                   grid={grid}
                   onCellClick={handleCellClick}
                   highlightTypeHoraireId={typeHoraireFilter}
+                  showTransports={showTransports}
+                  onTransportClick={(row, transport) =>
+                    setEditingTransport({ row, transport })
+                  }
                 />
               </div>
             )}
@@ -911,6 +920,39 @@ export default function PlanningPage() {
         defaultDate={addSlotDefaultDate}
         onClose={() => setIsAddSlotOpen(false)}
         onAdded={() => setRefreshTick((tick) => tick + 1)}
+      />
+
+      <TransportGenerateModal
+        isOpen={isGenTransportOpen}
+        meta={meta}
+        serviceId={serviceFilter ?? grid?.service?.id ?? null}
+        equipeId={equipeFilter}
+        startDate={viewStartDate}
+        endDate={viewEndDate}
+        onClose={() => setIsGenTransportOpen(false)}
+        onGenerated={() => {
+          setShowTransports(true);
+          setRefreshTick((tick) => tick + 1);
+        }}
+      />
+
+      <TransportEditModal
+        isOpen={editingTransport !== null}
+        row={editingTransport?.row ?? null}
+        transport={editingTransport?.transport ?? null}
+        onClose={() => setEditingTransport(null)}
+        onSaved={() => setRefreshTick((tick) => tick + 1)}
+      />
+
+      <TransportDailyListsModal
+        isOpen={isTransportListsOpen}
+        serviceId={serviceFilter ?? grid?.service?.id ?? null}
+        departementId={departementFilter}
+        equipeId={equipeFilter}
+        posteId={posteFilter}
+        startDate={viewStartDate}
+        endDate={viewEndDate}
+        onClose={() => setIsTransportListsOpen(false)}
       />
     </div>
   );

@@ -183,6 +183,7 @@ class JsonExportPlanRoulement(BaseModel):
     nom: str = Field(..., min_length=1, max_length=100)
     description: str | None = None
     duree_semaines: int = Field(default=1, ge=1, le=52)
+    est_quart: bool = False
     sequence: list[JsonExportSequenceSemaine] = Field(default_factory=list)
     service_id: int = Field(..., ge=1)
 

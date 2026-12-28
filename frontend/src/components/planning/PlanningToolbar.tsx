@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ChevronLeft, ChevronRight, Plus, RotateCcw, SlidersHorizontal } from "lucide-react";
+import { Bus, ChevronLeft, ChevronRight, Plus, RotateCcw, SlidersHorizontal, Sparkles } from "lucide-react";
 import { PERIOD_PRESETS, type PeriodPreset } from "../../lib/periodRange";
 import type { PlanningMeta, PlanningViewMode } from "../../lib/planningApi";
 
@@ -11,6 +11,10 @@ export interface PlanningToolbarProps {
   viewMode: PlanningViewMode;
   isAdmin: boolean;
   canAddSlot: boolean;
+  showTransports?: boolean;
+  onToggleShowTransports?: (checked: boolean) => void;
+  onOpenGenerateTransport?: () => void;
+  onOpenTransportLists?: () => void;
   meta: PlanningMeta | null;
   fallbackServiceName?: string | null;
   serviceId: number | null;
@@ -46,6 +50,10 @@ export default function PlanningToolbar({
   viewMode,
   isAdmin,
   canAddSlot,
+  showTransports = false,
+  onToggleShowTransports,
+  onOpenGenerateTransport,
+  onOpenTransportLists,
   meta,
   fallbackServiceName = null,
   serviceId,
@@ -202,7 +210,46 @@ export default function PlanningToolbar({
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {viewMode === "planning" && onToggleShowTransports && (
+            <label
+              htmlFor="planning-show-transports"
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer select-none whitespace-nowrap"
+            >
+              <input
+                id="planning-show-transports"
+                type="checkbox"
+                checked={showTransports}
+                onChange={(event) => onToggleShowTransports(event.target.checked)}
+                className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              />
+              <Bus className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+              <span>Afficher transports</span>
+            </label>
+          )}
+
+          {viewMode === "planning" && showTransports && onOpenTransportLists && (
+            <button
+              type="button"
+              onClick={onOpenTransportLists}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 whitespace-nowrap"
+            >
+              <Bus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Listes journalières</span>
+            </button>
+          )}
+
+          {viewMode === "planning" && showTransports && canAddSlot && onOpenGenerateTransport && (
+            <button
+              type="button"
+              onClick={onOpenGenerateTransport}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50 px-2.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 whitespace-nowrap"
+            >
+              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Générer transports</span>
+            </button>
+          )}
+
           {canAddSlot && (
             <button
               type="button"
@@ -248,7 +295,6 @@ export default function PlanningToolbar({
               className="h-9 shrink-0 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
             >
               <option value="planning">Planning</option>
-              <option value="transport">Planning transport</option>
               <option value="base_vie">Planning mise à blanc</option>
             </select>
 

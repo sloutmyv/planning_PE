@@ -2,11 +2,10 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppRoutes } from "../App";
-import CalendarGrid from "../components/planning/CalendarGrid";
 import { AuthProvider } from "../context/AuthContext";
 import type { AuthUser, TokenResponse } from "../lib/api";
 import type { PlanningGrid, PlanningMeta } from "../lib/planningApi";
-import type { TransportGenerateResult, TransportItem } from "../lib/transportApi";
+import type { DailyTransportDay, TransportGenerateResult } from "../lib/transportApi";
 
 function makeUser(overrides: Partial<AuthUser> = {}): AuthUser {
   return {
@@ -28,13 +27,8 @@ function makeUser(overrides: Partial<AuthUser> = {}): AuthUser {
 
 function makeMeta(): PlanningMeta {
   return {
-    services: [
-      { id: 1, code: "PROD", nom: "Production" },
-      { id: 2, code: "MAINT", nom: "Maintenance" },
-    ],
-    departements: [
-      { id: 10, code: "CENTRALE", nom: "Centrale", service_id: 1, ordre: 1 },
-    ],
+    services: [{ id: 1, code: "PROD", nom: "Production" }],
+    departements: [{ id: 10, code: "CENTRALE", nom: "Centrale", service_id: 1, ordre: 1 }],
     equipes: [
       {
         id: 100,
@@ -44,21 +38,13 @@ function makeMeta(): PlanningMeta {
         couleur: "#2563eb",
         ordre: 1,
       },
-      {
-        id: 101,
-        nom: "Équipe B",
-        departement_id: 10,
-        service_id: 1,
-        couleur: "#16a34a",
-        ordre: 2,
-      },
     ],
     postes: [{ id: 1, nom: "Chef de quart" }],
     shift_types: [
       {
         id: 1,
-        code: "JT",
-        nom: "Jour Terrain",
+        code: "JTC",
+        nom: "Jour conduite",
         couleur: "#0ea5e9",
         utilisable_dans_roulement: true,
       },
@@ -80,12 +66,12 @@ function makeMeta(): PlanningMeta {
   };
 }
 
-function makeGrid(overrides: Partial<PlanningGrid> = {}): PlanningGrid {
+function makeGrid(): PlanningGrid {
   return {
     period: "1w",
     reference_date: "2026-12-21",
     period_start: "2026-12-21",
-    period_end: "2026-12-23",
+    period_end: "2026-12-22",
     service: { id: 1, code: "PROD", nom: "Production" },
     departement: { id: 10, code: "CENTRALE", nom: "Centrale", service_id: 1, ordre: 1 },
     rows: [
@@ -111,11 +97,27 @@ function makeGrid(overrides: Partial<PlanningGrid> = {}): PlanningGrid {
             date: "2026-12-21",
             demi_journee: "07-19",
             type_horaire_id: 1,
-            type_horaire_code: "JT",
-            type_horaire_nom: "Jour Terrain",
+            type_horaire_code: "JTC",
+            type_horaire_nom: "Jour conduite",
             type_horaire_couleur: "#0ea5e9",
             heure_debut: "07:00",
             heure_fin: "19:00",
+            statut: "planifie",
+            is_manual: false,
+            override_reason: null,
+            poste_id: 1,
+            equipe_id: 100,
+          },
+          {
+            id: 102,
+            date: "2026-12-21",
+            demi_journee: "19-07",
+            type_horaire_id: 1,
+            type_horaire_code: "NTC",
+            type_horaire_nom: "Nuit conduite",
+            type_horaire_couleur: "#1e293b",
+            heure_debut: "19:00",
+            heure_fin: "07:00",
             statut: "planifie",
             is_manual: false,
             override_reason: null,
@@ -131,76 +133,82 @@ function makeGrid(overrides: Partial<PlanningGrid> = {}): PlanningGrid {
             arret_navette_id: 10,
             arret_navette_nom: "Boulari",
             trajet_id: 2,
-            trajet_nom: "Navette Sud",
-            heure_estimee: "06:15:00",
+            trajet_nom: "NOUMEA-KOUTIO",
+            heure_estimee: "04:45:00",
+            heure_sur_site: "07:00:00",
+            display_date: "2026-12-21",
+            display_demi_journee: "07-19",
             statut: "planifie",
           },
           {
             id: 502,
-            date: "2026-12-21",
+            date: "2026-12-22",
             type: "retour",
             arret_navette_id: 10,
             arret_navette_nom: "Boulari",
             trajet_id: 3,
-            trajet_nom: "Navette Retour",
-            heure_estimee: "19:30:00",
+            trajet_nom: "KOUTIO-NOUMEA",
+            heure_estimee: "09:15:00",
+            heure_sur_site: "07:00:00",
+            display_date: "2026-12-21",
+            display_demi_journee: "19-07",
             statut: "confirme",
           },
         ],
       },
     ],
     deviations: [],
-    ...overrides,
   };
 }
 
-function makeTransportItems(): TransportItem[] {
+function makeDailyLists(): DailyTransportDay[] {
   return [
     {
-      id: 11,
-      user_id: 1,
-      user_matricule: "E1001",
-      user_nom: "Dupont",
-      user_prenom: "Jean",
-      equipe_id: 100,
-      equipe_nom: "Équipe A",
-      service_id: 1,
-      service_nom: "Production",
       date: "2026-12-21",
-      type: "aller",
-      arret_navette_id: 10,
-      arret_navette_nom: "Boulari",
-      trajet_id: 2,
-      trajet_nom: "Navette Sud",
-      statut: "planifie",
-      heure_estimee: "06:15:00",
-      is_manual: false,
-      commentaire: null,
-      created_at: "2026-12-20T00:00:00Z",
-      updated_at: "2026-12-20T00:00:00Z",
-    },
-    {
-      id: 12,
-      user_id: 1,
-      user_matricule: "E1001",
-      user_nom: "Dupont",
-      user_prenom: "Jean",
-      equipe_id: 100,
-      equipe_nom: "Équipe A",
-      service_id: 1,
-      service_nom: "Production",
-      date: "2026-12-21",
-      type: "retour",
-      arret_navette_id: 10,
-      arret_navette_nom: "Boulari",
-      trajet_id: null,
-      trajet_nom: null,
-      statut: "confirme",
-      heure_estimee: "19:30:00",
-      is_manual: true,
-      commentaire: "Déposé devant l'accueil",
-      created_at: "2026-12-20T00:00:00Z",
-      updated_at: "2026-12-20T00:00:00Z",
+      total_passagers: 1,
+      creneaux: [
+        {
+          type: "aller",
+          direction: "vers_centrale",
+          heure_sur_site: "07:00:00",
+          total_passagers: 1,
+          trajets: [
+            {
+              trajet_id: 2,
+              trajet_nom: "NOUMEA-KOUTIO",
+              direction: "vers_centrale",
+              heure_depart: "04:45:00",
+              is_child: false,
+              parent_trajet_ids: [],
+              correspondance_count: 0,
+              correspondance_sources: [],
+              total_passagers: 1,
+              arrets: [
+                {
+                  arret_navette_id: 10,
+                  arret_nom: "Boulari",
+                  ordre: 1,
+                  heure_passage: "04:45:00",
+                  passagers: [
+                    {
+                      transport_id: 501,
+                      user_id: 1,
+                      matricule: "E1001",
+                      nom: "Dupont",
+                      prenom: "Jean",
+                      equipe_nom: "Équipe A",
+                      statut: "planifie",
+                      heure_estimee: "04:45:00",
+                      is_manual: false,
+                      commentaire: null,
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
     },
   ];
 }
@@ -222,17 +230,18 @@ function renderAt(initialEntry: string) {
   );
 }
 
-describe("TransportPlanning (Bloc 6.2)", () => {
+describe("Transport intégré au Planning (case à cocher, flèches ↑/↓ et modales)", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it("affiche la vue transport dans /planning en sélectionnant Planning transport", async () => {
+  it("affiche/masque les flèches ↑/↓ via la case Afficher transports et ouvre la modale d'édition au clic", async () => {
     const user = makeUser({ role: "manager" });
-    const items = makeTransportItems();
+    let putBody: Record<string, unknown> | null = null;
 
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const urlStr = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
       if (urlStr.endsWith("/api/v1/auth/refresh")) {
         const tokenPayload: TokenResponse = {
           access_token: "token-test",
@@ -240,212 +249,171 @@ describe("TransportPlanning (Bloc 6.2)", () => {
           expires_in: 900,
           user,
         };
-        return jsonResponse(tokenPayload);
+        return jsonResponse(tokenPayload, 200);
       }
-      if (urlStr.endsWith("/api/v1/planning/meta")) {
-        return jsonResponse(makeMeta());
+      if (urlStr.endsWith("/api/v1/planning/meta")) return jsonResponse(makeMeta(), 200);
+      if (urlStr.includes("/api/v1/planning/departement")) return jsonResponse(makeGrid(), 200);
+      if (urlStr.endsWith("/api/v1/transport/501") && method === "PUT") {
+        putBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return jsonResponse({ ...makeGrid().rows[0].transports![0], ...putBody }, 200);
       }
-      if (urlStr.includes("/api/v1/planning/departement")) {
-        return jsonResponse(makeGrid());
-      }
-      if (urlStr.includes("/api/v1/transport")) {
-        return jsonResponse(items);
-      }
-      return jsonResponse({ detail: `Unexpected URL: ${urlStr}` }, 500);
+      return jsonResponse({ detail: `Unexpected: ${method} ${urlStr}` }, 500);
     });
 
-    renderAt("/planning?service_id=1");
+    renderAt("/planning?period=1w&date=2026-12-21");
 
-    const toggleButton = await screen.findByRole("button", { name: /Filtres/i });
-    fireEvent.click(toggleButton);
+    const toggle = await screen.findByLabelText(/Afficher transports/i);
+    expect(toggle).not.toBeChecked();
+    expect(screen.queryByTestId("transport-indicator")).not.toBeInTheDocument();
 
-    const viewModeSelect = screen.getByLabelText("Type de planning");
-    fireEvent.change(viewModeSelect, { target: { value: "transport" } });
+    fireEvent.click(toggle);
+    expect(toggle).toBeChecked();
 
-    const region = await screen.findByRole("region", { name: "Planning transport" });
-    expect(await within(region).findAllByText("Jean Dupont")).toHaveLength(2);
-    expect(within(region).getByText("Navette Sud")).toBeInTheDocument();
-    expect(within(region).getByText("Manuel")).toBeInTheDocument();
-    expect(within(region).getByText("06:15")).toBeInTheDocument();
-    expect(within(region).getByText("19:30")).toBeInTheDocument();
-    expect(
-      within(region).getByRole("button", { name: "Générer les transports" }),
-    ).toBeInTheDocument();
-  });
+    const indicators = await screen.findAllByTestId("transport-indicator");
+    expect(indicators).toHaveLength(2);
+    expect(indicators[0]).toHaveAttribute("data-transport-type", "aller");
+    expect(indicators[1]).toHaveAttribute("data-transport-type", "retour");
+    expect(indicators[0].getAttribute("title")).toMatch(/Vers service/i);
+    expect(indicators[1].getAttribute("title")).toMatch(/Vers domicile/i);
+    expect(indicators[1].getAttribute("title")).toMatch(/22\/12/);
 
-  it("affiche la page dédiée /transport et permet la mise à jour rapide du statut", async () => {
-    const user = makeUser({ role: "manager" });
-    let items = makeTransportItems();
-    const putPayloads: { url: string; body: unknown }[] = [];
-
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const urlStr = typeof input === "string" ? input : input.toString();
-      const method = init?.method ?? "GET";
-
-      if (urlStr.endsWith("/api/v1/auth/refresh")) {
-        return jsonResponse({
-          access_token: "token-test",
-          token_type: "bearer",
-          expires_in: 900,
-          user,
-        });
-      }
-      if (urlStr.endsWith("/api/v1/planning/meta")) {
-        return jsonResponse(makeMeta());
-      }
-      if (method === "GET" && urlStr.includes("/api/v1/transport")) {
-        return jsonResponse(items);
-      }
-      if (method === "PUT" && /\/api\/v1\/transport\/(\d+)$/.test(urlStr)) {
-        const body = JSON.parse(String(init?.body ?? "{}")) as { statut: TransportItem["statut"] };
-        putPayloads.push({ url: urlStr, body });
-        const id = Number(urlStr.split("/").pop());
-        items = items.map((item) => (item.id === id ? { ...item, statut: body.statut } : item));
-        const updated = items.find((item) => item.id === id)!;
-        return jsonResponse(updated);
-      }
-      return jsonResponse({ detail: `Unexpected ${method} ${urlStr}` }, 500);
+    // Clic sur la flèche ↑ ouvre la modale d'ajustement (pas la modale de créneau)
+    fireEvent.click(indicators[0]);
+    const dialog = await screen.findByRole("dialog", { name: "Navette vers service" });
+    fireEvent.change(within(dialog).getByLabelText("Statut"), {
+      target: { value: "confirme" },
     });
-
-    renderAt("/transport");
-
-    expect(await screen.findByRole("heading", { name: "Transport" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /Retour Planning/i })).toHaveAttribute(
-      "href",
-      "/planning",
-    );
-
-    const statusGroups = await screen.findAllByRole("group", {
-      name: "Statut du transport de Jean Dupont",
-    });
-    expect(statusGroups).toHaveLength(2);
-
-    const confirmButton = within(statusGroups[0]).getByRole("button", { name: "Confirmé" });
-    fireEvent.click(confirmButton);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Enregistrer" }));
 
     await waitFor(() => {
-      expect(putPayloads).toHaveLength(1);
-      expect(putPayloads[0].url).toContain("/api/v1/transport/11");
-      expect(putPayloads[0].body).toEqual({ statut: "confirme" });
-    });
-
-    await waitFor(() => {
-      expect(confirmButton).toHaveAttribute("aria-pressed", "true");
+      expect(putBody).toEqual({
+        statut: "confirme",
+        heure_estimee: "04:45",
+        commentaire: null,
+      });
     });
   });
 
-  it("gère la modale Générer les transports en 2 étapes avec invalidation de l'aperçu", async () => {
+  it("exécute la génération avec aperçu (skipped_no_trajet) et ouvre les listes journalières + export PDF", async () => {
     const user = makeUser({ role: "admin" });
-    const generateCalls: Record<string, unknown>[] = [];
-    let getTransportCount = 0;
+    const generateCalls: unknown[] = [];
+    const fetchedUrls: string[] = [];
+
+    const dryResult: TransportGenerateResult = {
+      service_id: 1,
+      date_debut: "2026-12-21",
+      date_fin: "2026-12-22",
+      dry_run: true,
+      to_create: 2,
+      to_update: 0,
+      to_delete: 0,
+      preserved: 0,
+      skipped_no_arret: 0,
+      skipped_no_trajet: 1,
+      unmatched_samples: ["21/12/2026 Retour 18:15 — Jean Dupont (Boulari)"],
+      total_targeted: 3,
+    };
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const urlStr = typeof input === "string" ? input : input.toString();
       const method = init?.method ?? "GET";
+      fetchedUrls.push(`${method} ${urlStr}`);
 
       if (urlStr.endsWith("/api/v1/auth/refresh")) {
-        return jsonResponse({
+        const tokenPayload: TokenResponse = {
           access_token: "token-test",
           token_type: "bearer",
           expires_in: 900,
           user,
+        };
+        return jsonResponse(tokenPayload, 200);
+      }
+      if (urlStr.endsWith("/api/v1/planning/meta")) return jsonResponse(makeMeta(), 200);
+      if (urlStr.includes("/api/v1/planning/departement")) return jsonResponse(makeGrid(), 200);
+      if (urlStr.endsWith("/api/v1/transport/generate") && method === "POST") {
+        const body = JSON.parse(String(init?.body)) as { dry_run: boolean };
+        generateCalls.push(body);
+        return jsonResponse({ ...dryResult, dry_run: body.dry_run }, 200);
+      }
+      if (urlStr.includes("/api/v1/transport/daily-lists") && method === "GET") {
+        return jsonResponse(makeDailyLists(), 200);
+      }
+      if (urlStr.includes("/api/v1/export/pdf")) {
+        return new Response("%PDF-1.4", {
+          status: 200,
+          headers: {
+            "Content-Type": "application/pdf",
+            "Content-Disposition": 'attachment; filename="transport.pdf"',
+          },
         });
       }
-      if (urlStr.endsWith("/api/v1/planning/meta")) {
-        return jsonResponse(makeMeta());
-      }
-      if (method === "GET" && urlStr.includes("/api/v1/transport")) {
-        getTransportCount += 1;
-        return jsonResponse(makeTransportItems());
-      }
-      if (method === "POST" && urlStr.endsWith("/api/v1/transport/generate")) {
-        const payload = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
-        generateCalls.push(payload);
-        const response: TransportGenerateResult = {
-          service_id: Number(payload.service_id),
-          date_debut: String(payload.date_debut),
-          date_fin: String(payload.date_fin),
-          dry_run: Boolean(payload.dry_run),
-          to_create: 4,
-          to_update: 1,
-          to_delete: 0,
-          preserved: 2,
-          skipped_no_arret: 1,
-          total_targeted: 8,
-        };
-        return jsonResponse(response);
-      }
-      return jsonResponse({ detail: `Unexpected ${method} ${urlStr}` }, 500);
+      return jsonResponse({ detail: `Unexpected: ${method} ${urlStr}` }, 500);
     });
 
-    renderAt("/transport");
-
-    const generateButton = await screen.findByRole("button", { name: "Générer les transports" });
-    fireEvent.click(generateButton);
-
-    const dialog = screen.getByRole("dialog", { name: "Générer les transports" });
-    const applyButton = within(dialog).getByRole("button", { name: "Appliquer" });
-    const previewButton = within(dialog).getByRole("button", { name: "Aperçu" });
-
-    expect(applyButton).toBeDisabled();
-
-    // Étape 1 : Aperçu
-    fireEvent.click(previewButton);
-
-    await waitFor(() => {
-      expect(within(dialog).getByText("À créer")).toBeInTheDocument();
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    const createObjectURLMock = vi.fn(() => "blob:test");
+    const revokeObjectURLMock = vi.fn();
+    Object.defineProperty(URL, "createObjectURL", {
+      value: createObjectURLMock,
+      configurable: true,
+      writable: true,
     });
-    expect(within(dialog).getByText("4")).toBeInTheDocument();
-    expect(within(dialog).getByText("À mettre à jour")).toBeInTheDocument();
-    expect(within(dialog).getByText("Préservés")).toBeInTheDocument();
-    expect(within(dialog).getByText("Sans arrêt affecté")).toBeInTheDocument();
-    expect(applyButton).toBeEnabled();
-    expect(generateCalls[0]).toMatchObject({
-      dry_run: true,
-      conserver_modifications: true,
-      service_id: 1,
+    Object.defineProperty(URL, "revokeObjectURL", {
+      value: revokeObjectURLMock,
+      configurable: true,
+      writable: true,
     });
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
 
-    // Modification d'une date -> invalide l'aperçu
-    const dateDebutInput = within(dialog).getByLabelText("Date début");
-    fireEvent.change(dateDebutInput, { target: { value: "2026-12-22" } });
-    expect(applyButton).toBeDisabled();
-    expect(within(dialog).queryByText("À créer")).not.toBeInTheDocument();
+    try {
+      renderAt("/planning?period=1w&date=2026-12-21");
 
-    // Nouvel aperçu puis Appliquer
-    fireEvent.click(previewButton);
-    await waitFor(() => {
-      expect(applyButton).toBeEnabled();
-    });
+      fireEvent.click(await screen.findByLabelText(/Afficher transports/i));
 
-    const beforeApplyFetchCount = getTransportCount;
-    fireEvent.click(applyButton);
+      // Génération
+      fireEvent.click(screen.getByRole("button", { name: "Générer transports" }));
+      const genDialog = await screen.findByRole("dialog", { name: "Générer les transports" });
+      fireEvent.click(within(genDialog).getByRole("button", { name: "Aperçu" }));
+      expect(await within(genDialog).findByText(/Aperçu avant génération/i)).toBeInTheDocument();
+      expect(
+        within(genDialog).getByText(/21\/12\/2026 Retour 18:15 — Jean Dupont \(Boulari\)/),
+      ).toBeInTheDocument();
 
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "Générer les transports" })).not.toBeInTheDocument();
-    });
+      fireEvent.click(within(genDialog).getByRole("button", { name: "Générer" }));
+      await waitFor(() => {
+        expect(generateCalls).toHaveLength(2);
+      });
+      fireEvent.click(within(genDialog).getByRole("button", { name: "Fermer" }));
 
-    expect(generateCalls).toHaveLength(3);
-    expect(generateCalls[2]).toMatchObject({
-      dry_run: false,
-      date_debut: "2026-12-22",
-      conserver_modifications: true,
-    });
-    expect(getTransportCount).toBeGreaterThan(beforeApplyFetchCount);
-  });
+      // Listes journalières + export PDF
+      fireEvent.click(screen.getByRole("button", { name: "Listes journalières" }));
+      const listsDialog = await screen.findByRole("dialog", {
+        name: "Listes journalières de transport",
+      });
+      expect(await within(listsDialog).findByText(/NOUMEA-KOUTIO/)).toBeInTheDocument();
+      expect(within(listsDialog).getByText(/Jean Dupont \(Équipe A\)/)).toBeInTheDocument();
 
-  it("affiche l'indicateur Bus dans CalendarGrid quand row.transports est renseigné", () => {
-    render(<CalendarGrid grid={makeGrid()} />);
-
-    const indicators = screen.getAllByTestId("transport-indicator");
-    expect(indicators).toHaveLength(1);
-    expect(indicators[0]).toHaveAttribute(
-      "title",
-      "Aller — Boulari (Navette Sud) à 06:15 | Retour — Boulari (Navette Retour) à 19:30",
-    );
-    expect(indicators[0]).toHaveAttribute(
-      "aria-label",
-      "Aller — Boulari (Navette Sud) à 06:15 | Retour — Boulari (Navette Retour) à 19:30",
-    );
+      fireEvent.click(within(listsDialog).getByRole("button", { name: /Exporter PDF \(période\)/i }));
+      await waitFor(() => {
+        expect(fetchedUrls.some((u) => u.includes("/api/v1/export/pdf?type=transport"))).toBe(
+          true,
+        );
+      });
+      await waitFor(() => {
+        expect(revokeObjectURLMock).toHaveBeenCalledWith("blob:test");
+      });
+    } finally {
+      Object.defineProperty(URL, "createObjectURL", {
+        value: originalCreateObjectURL,
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(URL, "revokeObjectURL", {
+        value: originalRevokeObjectURL,
+        configurable: true,
+        writable: true,
+      });
+    }
   });
 });

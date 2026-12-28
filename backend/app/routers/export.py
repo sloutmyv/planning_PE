@@ -35,11 +35,13 @@ from app.services.pdf_export import (
     render_base_vie_pdf,
     render_planning_pdf,
     render_suivi_pdf,
+    render_transport_daily_pdf,
     render_transport_pdf,
 )
 from app.services.planning_rules import shift_interval
 from app.services.planning_view import _resolve_grid_scope
 from app.services.suivi_heures import compute_suivi_heures
+from app.services.transport_lists import build_daily_transport_lists
 
 router = APIRouter(tags=["export"])
 
@@ -1131,20 +1133,57 @@ async def export_pdf(
         )
         pdf_bytes = render_planning_pdf(grid_data, resolved_start, resolved_end)
     elif export_type == "transport":
-        scope_label, transport_rows = await _fetch_transport_rows(
+        resolved_service, resolved_dept, effective_service_id, _allowed, is_empty = (
+            await _enforce_strict_rbac_filters(
+                db,
+                current_user,
+                service_id=service_id,
+                departement_id=departement_id,
+                equipe_id=equipe_id,
+                user_id=user_id,
+            )
+        )
+        scope_label = await _build_scope_label(
             db,
-            current_user,
-            start_date=resolved_start,
-            end_date=resolved_end,
-            service_id=service_id,
-            departement_id=departement_id,
+            resolved_service=resolved_service,
+            resolved_dept=resolved_dept,
             equipe_id=equipe_id,
             poste_id=poste_id,
-            user_id=user_id,
         )
-        pdf_bytes = render_transport_pdf(
-            transport_rows, scope_label, resolved_start, resolved_end
+        daily_days = (
+            []
+            if is_empty
+            else await build_daily_transport_lists(
+                db,
+                current_user,
+                start_date=resolved_start,
+                end_date=resolved_end,
+                service_id=effective_service_id,
+                departement_id=departement_id,
+                equipe_id=equipe_id,
+                poste_id=poste_id,
+                user_id=user_id,
+            )
         )
+        if daily_days:
+            pdf_bytes = render_transport_daily_pdf(
+                daily_days, scope_label, resolved_start, resolved_end
+            )
+        else:
+            scope_label, transport_rows = await _fetch_transport_rows(
+                db,
+                current_user,
+                start_date=resolved_start,
+                end_date=resolved_end,
+                service_id=service_id,
+                departement_id=departement_id,
+                equipe_id=equipe_id,
+                poste_id=poste_id,
+                user_id=user_id,
+            )
+            pdf_bytes = render_transport_pdf(
+                transport_rows, scope_label, resolved_start, resolved_end
+            )
     elif export_type == "base-vie":
         scope_label, base_vie_rows = await _fetch_base_vie_rows(
             db,

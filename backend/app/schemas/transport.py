@@ -6,6 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.models.assignment import DemiJournee
 from app.models.trajet import DirectionTrajet
 from app.models.transport import TransportStatut, TypeTransport
 from app.schemas.common import normalize_optional_str
@@ -514,6 +515,9 @@ class TransportOut(BaseModel):
     trajet_nom: str | None = None
     statut: TransportStatut
     heure_estimee: dt.time | None = None
+    heure_sur_site: dt.time | None = None
+    display_date: dt.date | None = None
+    display_demi_journee: DemiJournee | None = None
     is_manual: bool
     commentaire: str | None = None
     created_at: dt.datetime
@@ -559,6 +563,8 @@ class TransportGenerateOut(BaseModel):
     to_delete: int
     preserved: int
     skipped_no_arret: int
+    skipped_no_trajet: int = 0
+    unmatched_samples: list[str] = Field(default_factory=list)
     total_targeted: int
 
 
@@ -573,6 +579,9 @@ class TransportCreate(BaseModel):
     trajet_id: int | None = None
     statut: TransportStatut = TransportStatut.planifie
     heure_estimee: dt.time | None = None
+    heure_sur_site: dt.time | None = None
+    display_date: dt.date | None = None
+    display_demi_journee: DemiJournee | None = None
     commentaire: str | None = None
 
     @field_validator("commentaire", mode="before")
@@ -588,6 +597,9 @@ class TransportUpdate(BaseModel):
     trajet_id: int | None = None
     statut: TransportStatut | None = None
     heure_estimee: dt.time | None = None
+    heure_sur_site: dt.time | None = None
+    display_date: dt.date | None = None
+    display_demi_journee: DemiJournee | None = None
     commentaire: str | None = None
 
     @field_validator("commentaire", mode="before")
@@ -601,3 +613,56 @@ class TransportUpdate(BaseModel):
             if field_name in self.model_fields_set and getattr(self, field_name) is None:
                 raise ValueError(f"Le champ '{field_name}' ne peut pas être nul")
         return self
+
+
+# ---------------------------------------------------------------------------
+# Listes journalières de transport regroupées
+# ---------------------------------------------------------------------------
+
+
+class DailyTransportPassengerOut(BaseModel):
+    transport_id: int
+    user_id: int
+    matricule: str
+    nom: str
+    prenom: str
+    equipe_nom: str | None = None
+    statut: TransportStatut
+    heure_estimee: dt.time | None = None
+    is_manual: bool
+    commentaire: str | None = None
+
+
+class DailyTransportArretOut(BaseModel):
+    arret_navette_id: int
+    arret_nom: str
+    ordre: int
+    heure_passage: dt.time | None = None
+    passagers: list[DailyTransportPassengerOut] = Field(default_factory=list)
+
+
+class DailyTransportTrajetOut(BaseModel):
+    trajet_id: int | None = None
+    trajet_nom: str
+    direction: DirectionTrajet
+    heure_depart: dt.time | None = None
+    is_child: bool = False
+    parent_trajet_ids: list[int] = Field(default_factory=list)
+    correspondance_count: int = 0
+    correspondance_sources: list[str] = Field(default_factory=list)
+    total_passagers: int = 0
+    arrets: list[DailyTransportArretOut] = Field(default_factory=list)
+
+
+class DailyTransportSlotOut(BaseModel):
+    type: TypeTransport
+    direction: DirectionTrajet
+    heure_sur_site: dt.time | None = None
+    total_passagers: int = 0
+    trajets: list[DailyTransportTrajetOut] = Field(default_factory=list)
+
+
+class DailyTransportDayOut(BaseModel):
+    date: dt.date
+    total_passagers: int = 0
+    creneaux: list[DailyTransportSlotOut] = Field(default_factory=list)

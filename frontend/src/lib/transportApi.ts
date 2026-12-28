@@ -215,6 +215,9 @@ export interface TransportItem {
   trajet_nom: string | null;
   statut: TransportStatut;
   heure_estimee: string | null;
+  heure_sur_site?: string | null;
+  display_date?: string | null;
+  display_demi_journee?: "07-19" | "19-07" | null;
   is_manual: boolean;
   commentaire: string | null;
   created_at: string;
@@ -251,6 +254,8 @@ export interface TransportGenerateResult {
   to_delete: number;
   preserved: number;
   skipped_no_arret: number;
+  skipped_no_trajet?: number;
+  unmatched_samples?: string[];
   total_targeted: number;
 }
 
@@ -498,4 +503,81 @@ export async function deleteTransport(id: number): Promise<void> {
   return apiFetch<void>(`/transport/${id}`, {
     method: "DELETE",
   });
+}
+
+// ---------------------------------------------------------------------------
+// Listes journalières de transport regroupées
+// ---------------------------------------------------------------------------
+
+export interface DailyTransportPassenger {
+  transport_id: number;
+  user_id: number;
+  matricule: string;
+  nom: string;
+  prenom: string;
+  equipe_nom: string | null;
+  statut: TransportStatut;
+  heure_estimee: string | null;
+  is_manual: boolean;
+  commentaire: string | null;
+}
+
+export interface DailyTransportArret {
+  arret_navette_id: number;
+  arret_nom: string;
+  ordre: number;
+  heure_passage: string | null;
+  passagers: DailyTransportPassenger[];
+}
+
+export interface DailyTransportTrajet {
+  trajet_id: number | null;
+  trajet_nom: string;
+  direction: DirectionTrajet;
+  heure_depart: string | null;
+  is_child: boolean;
+  parent_trajet_ids: number[];
+  correspondance_count: number;
+  correspondance_sources: string[];
+  total_passagers: number;
+  arrets: DailyTransportArret[];
+}
+
+export interface DailyTransportSlot {
+  type: TypeTransport;
+  direction: DirectionTrajet;
+  heure_sur_site: string | null;
+  total_passagers: number;
+  trajets: DailyTransportTrajet[];
+}
+
+export interface DailyTransportDay {
+  date: string;
+  total_passagers: number;
+  creneaux: DailyTransportSlot[];
+}
+
+export interface GetDailyTransportListsParams {
+  service_id?: number;
+  departement_id?: number;
+  equipe_id?: number;
+  poste_id?: number;
+  user_id?: number;
+  date_debut?: string;
+  date_fin?: string;
+}
+
+export async function getDailyTransportLists(
+  params: GetDailyTransportListsParams = {},
+): Promise<DailyTransportDay[]> {
+  const qs = buildQueryString({
+    service_id: params.service_id,
+    departement_id: params.departement_id,
+    equipe_id: params.equipe_id,
+    poste_id: params.poste_id,
+    user_id: params.user_id,
+    date_debut: params.date_debut,
+    date_fin: params.date_fin,
+  });
+  return apiFetch<DailyTransportDay[]>(`/transport/daily-lists${qs}`);
 }

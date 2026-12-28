@@ -415,11 +415,13 @@ async def test_generate_transports_rules_borders_rest_and_skipped(
 
     a1_items = [i for i in items if i["user_id"] == a1.id]
     assert [(i["date"], i["type"]) for i in a1_items] == [
-        ("2026-05-06", "retour"),
+        ("2026-05-07", "retour"),
         ("2026-05-08", "aller"),
         ("2026-05-10", "retour"),
         ("2026-05-12", "aller"),
     ]
+    assert a1_items[0]["display_date"] == "2026-05-06"
+    assert a1_items[0]["display_demi_journee"] == "19-07"
     assert a1_items[0]["trajet_id"] == env["trajet_retour"].id
     assert a1_items[0]["heure_estimee"] == "19:30:00"
     assert a1_items[1]["trajet_id"] == env["trajet_aller"].id
@@ -1202,7 +1204,11 @@ async def test_generate_transports_exact_match_and_child_chain(
         },
     )
     assert gen.status_code == 200, gen.text
-    assert gen.json()["to_create"] == 6
+    gen_data = gen.json()
+    assert gen_data["to_create"] == 4
+    assert gen_data["skipped_no_trajet"] == 2
+    assert len(gen_data["unmatched_samples"]) == 2
+    assert gen_data["total_targeted"] == 6
 
     rows = (
         await db_session.execute(
@@ -1221,7 +1227,236 @@ async def test_generate_transports_exact_match_and_child_chain(
     assert by_user_type[(u2_id, TypeTransport.retour)].trajet_id == f_retour_id
     assert by_user_type[(u2_id, TypeTransport.retour)].heure_estimee == time(19, 40)
 
-    assert by_user_type[(u3_id, TypeTransport.aller)].trajet_id is None
-    assert by_user_type[(u3_id, TypeTransport.aller)].heure_estimee == time(8, 0)
-    assert by_user_type[(u3_id, TypeTransport.retour)].trajet_id is None
-    assert by_user_type[(u3_id, TypeTransport.retour)].heure_estimee == time(16, 0)
+    assert (u3_id, TypeTransport.aller) not in by_user_type
+    assert (u3_id, TypeTransport.retour) not in by_user_type
+
+
+@pytest.mark.asyncio
+async def test_generate_transports_quart_vs_hors_quart_as_ad_ns_and_daily_lists(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Couvre QUART vs hors QUART, AS/NS/AD/JTT/FE/MI, priorité relais MACDO Koutio, daily-lists et PDF."""
+    from app.models.affectation_agent_poste import AffectationAgentPoste
+    from app.models.affectation_plan_poste import AffectationPlanPoste
+    from app.models.equipe_poste import EquipePoste
+    from app.models.plan_roulement import PlanRoulement
+    from app.models.poste import Poste
+    from app.models.trajet import (
+        DirectionTrajet,
+        Trajet,
+        TrajetArret,
+        TrajetHoraire,
+        TrajetParent,
+    )
+
+    svc = Service(code="TRQ", nom="Centrale Prony")
+    db_session.add(svc)
+    await db_session.flush()
+    dept = Departement(code="DQ", nom="Exploit", service_id=svc.id)
+    db_session.add(dept)
+    await db_session.flush()
+    t_quart = Team(nom="QUART A", departement_id=dept.id)
+    t_day = Team(nom="TECH", departement_id=dept.id)
+    poste = Poste(nom="Operateur")
+    db_session.add_all([t_quart, t_day, poste])
+    await db_session.flush()
+
+    ep_quart = EquipePoste(equipe_id=t_quart.id, poste_id=poste.id, ordre=10)
+    ep_day = EquipePoste(equipe_id=t_day.id, poste_id=poste.id, ordre=10)
+    plan_quart = PlanRoulement(
+        nom="QUART EXP", duree_semaines=1, est_quart=True, sequence=[], service_id=svc.id
+    )
+    plan_day = PlanRoulement(
+        nom="4/3 TECH", duree_semaines=1, est_quart=False, sequence=[], service_id=svc.id
+    )
+    admin = User(
+        matricule="TRQ_ADM", nom="Admin", prenom="Root", role=UserRole.admin, service_id=svc.id
+    )
+    u_quart = User(
+        matricule="TRQ_Q", nom="Quart", prenom="Alice", role=UserRole.agent,
+        service_id=svc.id, departement_id=dept.id, equipe_id=t_quart.id,
+    )
+    u_day = User(
+        matricule="TRQ_D", nom="Tech", prenom="Bob", role=UserRole.agent,
+        service_id=svc.id, departement_id=dept.id, equipe_id=t_day.id,
+    )
+    u_relais = User(
+        matricule="TRQ_R", nom="Relais", prenom="Chloe", role=UserRole.agent,
+        service_id=svc.id, departement_id=dept.id, equipe_id=t_quart.id,
+    )
+
+    st_jt = ShiftType(code="JT", nom="Jour", couleur="#2563EB", utilisable_dans_roulement=True, categorie="travail", est_heure_repos=False)
+    st_jtc = ShiftType(code="JTC", nom="Jour conduite", couleur="#1D4ED8", utilisable_dans_roulement=True, categorie="travail", est_heure_repos=False)
+    st_ntc = ShiftType(code="NTC", nom="Nuit conduite", couleur="#1E293B", utilisable_dans_roulement=True, categorie="travail", est_heure_repos=False)
+    st_as = ShiftType(code="AS", nom="Astreinte site", couleur="#059669", utilisable_dans_roulement=True, categorie="astreinte", est_heure_repos=False)
+    st_ns = ShiftType(code="NS", nom="Nuit sup", couleur="#047857", utilisable_dans_roulement=True, categorie="astreinte", est_heure_repos=False)
+    st_ad = ShiftType(code="AD", nom="Astreinte dom", couleur="#D97706", utilisable_dans_roulement=True, categorie="astreinte", est_heure_repos=False)
+    st_jtt = ShiftType(code="JTT", nom="Télétravail", couleur="#64748B", utilisable_dans_roulement=True, categorie="travail", est_heure_repos=False)
+    st_fe = ShiftType(code="FE", nom="Formation ext", couleur="#64748B", utilisable_dans_roulement=True, categorie="travail", est_heure_repos=False)
+    st_mi = ShiftType(code="MI", nom="Mission ext", couleur="#64748B", utilisable_dans_roulement=True, categorie="travail", est_heure_repos=False)
+
+    a_ferry = ArretNavette(nom="QUAI FERRY", service_id=svc.id, actif=True)
+    a_macdo = ArretNavette(nom="MACDO Koutio", service_id=svc.id, actif=True)
+    a_prony = ArretNavette(nom="PRONY", service_id=svc.id, actif=True)
+
+    db_session.add_all([
+        ep_quart, ep_day, plan_quart, plan_day,
+        admin, u_quart, u_day, u_relais,
+        st_jt, st_jtc, st_ntc, st_as, st_ns, st_ad, st_jtt, st_fe, st_mi,
+        a_ferry, a_macdo, a_prony,
+    ])
+    await db_session.flush()
+
+    ep_relais = EquipePoste(equipe_id=t_quart.id, poste_id=poste.id, ordre=20)
+    db_session.add(ep_relais)
+    await db_session.flush()
+
+    db_session.add_all([
+        AffectationAgentPoste(user_id=u_quart.id, equipe_id=t_quart.id, equipe_poste_id=ep_quart.id, poste_id=poste.id, date_debut=date(2026, 1, 1)),
+        AffectationPlanPoste(plan_roulement_id=plan_quart.id, equipe_id=t_quart.id, equipe_poste_id=ep_quart.id, poste_id=poste.id, date_debut=date(2026, 1, 1)),
+        AffectationAgentPoste(user_id=u_relais.id, equipe_id=t_quart.id, equipe_poste_id=ep_relais.id, poste_id=poste.id, date_debut=date(2026, 1, 1)),
+        AffectationPlanPoste(plan_roulement_id=plan_quart.id, equipe_id=t_quart.id, equipe_poste_id=ep_relais.id, poste_id=poste.id, date_debut=date(2026, 1, 1)),
+        AffectationAgentPoste(user_id=u_day.id, equipe_id=t_day.id, equipe_poste_id=ep_day.id, poste_id=poste.id, date_debut=date(2026, 1, 1)),
+        AffectationPlanPoste(plan_roulement_id=plan_day.id, equipe_id=t_day.id, equipe_poste_id=ep_day.id, poste_id=poste.id, date_debut=date(2026, 1, 1)),
+        AffectationAgentArret(user_id=u_quart.id, arret_navette_id=a_ferry.id, date_debut=date(2026, 1, 1)),
+        AffectationAgentArret(user_id=u_day.id, arret_navette_id=a_ferry.id, date_debut=date(2026, 1, 1)),
+        AffectationAgentArret(user_id=u_relais.id, arret_navette_id=a_macdo.id, date_debut=date(2026, 1, 1)),
+    ])
+
+    # Trajets : NOUMEA-KOUTIO (parent) -> KOUTIO-PE (fille) en aller ; PE-KOUTIO (parent) -> KOUTIO-NOUMEA (fille) en retour
+    p_aller = Trajet(nom="NOUMEA-KOUTIO", direction=DirectionTrajet.vers_centrale, arrets_ordonnes=[a_ferry.id, a_macdo.id], service_id=svc.id, actif=True)
+    p_retour = Trajet(nom="PE-KOUTIO", direction=DirectionTrajet.vers_domicile, arrets_ordonnes=[a_prony.id, a_macdo.id], service_id=svc.id, actif=True)
+    db_session.add_all([p_aller, p_retour])
+    await db_session.flush()
+
+    f_aller = Trajet(nom="KOUTIO-PE", direction=DirectionTrajet.vers_centrale, parent_trajet_id=p_aller.id, arrets_ordonnes=[a_macdo.id, a_prony.id], service_id=svc.id, actif=True)
+    f_retour = Trajet(nom="KOUTIO-NOUMEA", direction=DirectionTrajet.vers_domicile, parent_trajet_id=p_retour.id, arrets_ordonnes=[a_macdo.id, a_ferry.id], service_id=svc.id, actif=True)
+    db_session.add_all([f_aller, f_retour])
+    await db_session.flush()
+
+    db_session.add_all([
+        TrajetParent(enfant_trajet_id=f_aller.id, parent_trajet_id=p_aller.id),
+        TrajetParent(enfant_trajet_id=f_retour.id, parent_trajet_id=p_retour.id),
+        TrajetArret(trajet_id=p_aller.id, arret_navette_id=a_ferry.id, ordre=1, temps_precedent_minutes=0),
+        TrajetArret(trajet_id=p_aller.id, arret_navette_id=a_macdo.id, ordre=2, temps_precedent_minutes=20),
+        TrajetHoraire(trajet_id=p_aller.id, heure_sur_site=time(7, 0), heure_depart_theorique=time(4, 45)),
+        TrajetHoraire(trajet_id=p_aller.id, heure_sur_site=time(7, 45), heure_depart_theorique=time(5, 45)),
+        TrajetHoraire(trajet_id=p_aller.id, heure_sur_site=time(19, 0), heure_depart_theorique=time(16, 45)),
+        TrajetArret(trajet_id=f_aller.id, arret_navette_id=a_macdo.id, ordre=1, temps_precedent_minutes=0),
+        TrajetArret(trajet_id=f_aller.id, arret_navette_id=a_prony.id, ordre=2, temps_precedent_minutes=90),
+        TrajetArret(trajet_id=p_retour.id, arret_navette_id=a_prony.id, ordre=1, temps_precedent_minutes=0),
+        TrajetArret(trajet_id=p_retour.id, arret_navette_id=a_macdo.id, ordre=2, temps_precedent_minutes=90),
+        TrajetHoraire(trajet_id=p_retour.id, heure_sur_site=time(7, 0), heure_depart_theorique=time(7, 15)),
+        TrajetHoraire(trajet_id=p_retour.id, heure_sur_site=time(16, 15), heure_depart_theorique=time(16, 30)),
+        TrajetHoraire(trajet_id=p_retour.id, heure_sur_site=time(19, 0), heure_depart_theorique=time(19, 15)),
+        TrajetArret(trajet_id=f_retour.id, arret_navette_id=a_macdo.id, ordre=1, temps_precedent_minutes=0),
+        TrajetArret(trajet_id=f_retour.id, arret_navette_id=a_ferry.id, ordre=2, temps_precedent_minutes=20),
+    ])
+
+    # Planning :
+    # u_quart (QUART) : JTC 01/01..03/01 (07-19), NTC 08/01..09/01 (19-07) -> Aller 01/01 07:00, Retour 03/01 19:00, Aller 08/01 19:00, Retour 10/01 07:00 (display 09/01 19-07)
+    # u_relais (QUART, MACDO Koutio) : JTC 01/01 (07-19) -> Aller 01/01 07:00 sur KOUTIO-PE (fille!), Retour 01/01 19:00 sur PE-KOUTIO (parent!)
+    # u_day (hors QUART) :
+    #   - 05/01 : JT 07:45-18:45 + AS 18:45-07:00
+    #   - 06/01 : JT 07:00-18:15 + AS 18:15-07:00
+    #   - 07/01 : JT 07:00-16:15 + AD 16:15-07:45 (AD hors site !) -> Retour 07/01 16:15
+    #   - 08/01 : JTT 07:00-16:15 (hors site), 09/01 FE, 10/01 MI -> exclus !
+    #   - 12/01 : JT 07:00-19:00 + NS 19:00-07:00 -> Aller 12/01 07:00, Retour 13/01 07:00 (display 12/01 19-07)
+    #   - 15/01 : JT 08:00-18:15 -> aucun trajet correspondant (skipped_no_trajet=2)
+    db_session.add_all([
+        Assignment(user_id=u_quart.id, equipe_id=t_quart.id, date=date(2026, 1, 1), demi_journee=DemiJournee.jour, type_horaire_id=st_jtc.id, heure_debut=time(7, 0), heure_fin=time(19, 0)),
+        Assignment(user_id=u_quart.id, equipe_id=t_quart.id, date=date(2026, 1, 2), demi_journee=DemiJournee.jour, type_horaire_id=st_jtc.id, heure_debut=time(7, 0), heure_fin=time(19, 0)),
+        Assignment(user_id=u_quart.id, equipe_id=t_quart.id, date=date(2026, 1, 3), demi_journee=DemiJournee.jour, type_horaire_id=st_jtc.id, heure_debut=time(7, 0), heure_fin=time(19, 0)),
+        Assignment(user_id=u_quart.id, equipe_id=t_quart.id, date=date(2026, 1, 8), demi_journee=DemiJournee.nuit, type_horaire_id=st_ntc.id, heure_debut=time(19, 0), heure_fin=time(7, 0)),
+        Assignment(user_id=u_quart.id, equipe_id=t_quart.id, date=date(2026, 1, 9), demi_journee=DemiJournee.nuit, type_horaire_id=st_ntc.id, heure_debut=time(19, 0), heure_fin=time(7, 0)),
+        Assignment(user_id=u_relais.id, equipe_id=t_quart.id, date=date(2026, 1, 1), demi_journee=DemiJournee.jour, type_horaire_id=st_jtc.id, heure_debut=time(7, 0), heure_fin=time(19, 0)),
+        Assignment(user_id=u_day.id, equipe_id=t_day.id, date=date(2026, 1, 5), demi_journee=DemiJournee.jour, type_horaire_id=st_jt.id, heure_debut=time(7, 45), heure_fin=time(18, 45)),
+        Assignment(user_id=u_day.id, equipe_id=t_day.id, date=date(2026, 1, 5), demi_journee=DemiJournee.nuit, type_horaire_id=st_as.id, heure_debut=time(18, 45), heure_fin=time(7, 0)),
+        Assignment(user_id=u_day.id, equipe_id=t_day.id, date=date(2026, 1, 6), demi_journee=DemiJournee.jour, type_horaire_id=st_jt.id, heure_debut=time(7, 0), heure_fin=time(18, 15)),
+        Assignment(user_id=u_day.id, equipe_id=t_day.id, date=date(2026, 1, 6), demi_journee=DemiJournee.nuit, type_horaire_id=st_as.id, heure_debut=time(18, 15), heure_fin=time(7, 0)),
+        Assignment(user_id=u_day.id, equipe_id=t_day.id, date=date(2026, 1, 7), demi_journee=DemiJournee.jour, type_horaire_id=st_jt.id, heure_debut=time(7, 0), heure_fin=time(16, 15)),
+        Assignment(user_id=u_day.id, equipe_id=t_day.id, date=date(2026, 1, 7), demi_journee=DemiJournee.nuit, type_horaire_id=st_ad.id, heure_debut=time(16, 15), heure_fin=time(7, 45)),
+        Assignment(user_id=u_day.id, equipe_id=t_day.id, date=date(2026, 1, 8), demi_journee=DemiJournee.jour, type_horaire_id=st_jtt.id, heure_debut=time(7, 0), heure_fin=time(16, 15)),
+        Assignment(user_id=u_day.id, equipe_id=t_day.id, date=date(2026, 1, 9), demi_journee=DemiJournee.jour, type_horaire_id=st_fe.id, heure_debut=time(7, 0), heure_fin=time(16, 15)),
+        Assignment(user_id=u_day.id, equipe_id=t_day.id, date=date(2026, 1, 10), demi_journee=DemiJournee.jour, type_horaire_id=st_mi.id, heure_debut=time(7, 0), heure_fin=time(16, 15)),
+        Assignment(user_id=u_day.id, equipe_id=t_day.id, date=date(2026, 1, 12), demi_journee=DemiJournee.jour, type_horaire_id=st_jt.id, heure_debut=time(7, 0), heure_fin=time(19, 0)),
+        Assignment(user_id=u_day.id, equipe_id=t_day.id, date=date(2026, 1, 12), demi_journee=DemiJournee.nuit, type_horaire_id=st_ns.id, heure_debut=time(19, 0), heure_fin=time(7, 0)),
+        Assignment(user_id=u_day.id, equipe_id=t_day.id, date=date(2026, 1, 15), demi_journee=DemiJournee.jour, type_horaire_id=st_jt.id, heure_debut=time(8, 0), heure_fin=time(18, 15)),
+    ])
+    await db_session.commit()
+
+    p_aller_id, f_aller_id = p_aller.id, f_aller.id
+    p_retour_id, f_retour_id = p_retour.id, f_retour.id
+    uq_id, ur_id, ud_id = u_quart.id, u_relais.id, u_day.id
+    svc_id = svc.id
+    headers = _auth_headers(admin)
+
+    gen = await api_client.post(
+        "/api/v1/transport/generate",
+        headers=headers,
+        json={"service_id": svc_id, "date_debut": "2026-01-01", "date_fin": "2026-01-31", "dry_run": False},
+    )
+    assert gen.status_code == 200, gen.text
+    g = gen.json()
+    assert g["skipped_no_trajet"] == 2
+    assert len(g["unmatched_samples"]) == 2
+    assert g["to_create"] == 10
+
+    rows = (await db_session.execute(select(Transport).where(Transport.service_id == svc_id))).scalars().all()
+    by_key = {(r.user_id, r.date, r.type): r for r in rows}
+
+    # u_quart
+    assert by_key[(uq_id, date(2026, 1, 1), TypeTransport.aller)].trajet_id == p_aller_id
+    assert by_key[(uq_id, date(2026, 1, 3), TypeTransport.retour)].trajet_id == f_retour_id
+    assert by_key[(uq_id, date(2026, 1, 8), TypeTransport.aller)].display_demi_journee == DemiJournee.nuit
+    r_q_nuit = by_key[(uq_id, date(2026, 1, 10), TypeTransport.retour)]
+    assert r_q_nuit.display_date == date(2026, 1, 9)
+    assert r_q_nuit.display_demi_journee == DemiJournee.nuit
+    assert r_q_nuit.heure_sur_site == time(7, 0)
+
+    # Priorité relais MACDO Koutio
+    assert by_key[(ur_id, date(2026, 1, 1), TypeTransport.aller)].trajet_id == f_aller_id
+    assert by_key[(ur_id, date(2026, 1, 1), TypeTransport.retour)].trajet_id == p_retour_id
+
+    # u_day : AS maintient sur site, AD coupe le séjour, NS maintient la nuit, JTT/FE/MI exclus
+    assert (ud_id, date(2026, 1, 5), TypeTransport.aller) in by_key
+    assert (ud_id, date(2026, 1, 6), TypeTransport.aller) not in by_key
+    assert by_key[(ud_id, date(2026, 1, 7), TypeTransport.retour)].heure_sur_site == time(16, 15)
+    assert (ud_id, date(2026, 1, 12), TypeTransport.aller) in by_key
+    r_ns = by_key[(ud_id, date(2026, 1, 13), TypeTransport.retour)]
+    assert r_ns.display_date == date(2026, 1, 12)
+    assert r_ns.display_demi_journee == DemiJournee.nuit
+
+    # daily-lists : uniquement les jours avec navettes + correspondance parent/fille
+    dl_resp = await api_client.get(
+        "/api/v1/transport/daily-lists",
+        headers=headers,
+        params={"service_id": svc_id, "date_debut": "2026-01-01", "date_fin": "2026-01-31"},
+    )
+    assert dl_resp.status_code == 200, dl_resp.text
+    days = dl_resp.json()
+    assert [d["date"] for d in days] == [
+        "2026-01-01",
+        "2026-01-03",
+        "2026-01-05",
+        "2026-01-07",
+        "2026-01-08",
+        "2026-01-10",
+        "2026-01-12",
+        "2026-01-13",
+    ]
+    day1 = days[0]
+    aller_slot = next(c for c in day1["creneaux"] if c["type"] == "aller")
+    child_tr = next(t for t in aller_slot["trajets"] if t["trajet_id"] == f_aller_id)
+    assert child_tr["correspondance_count"] == 1
+    assert child_tr["total_passagers"] == 2
+    assert "NOUMEA-KOUTIO (1)" in child_tr["correspondance_sources"]
+
+    # Export PDF structuré valide
+    pdf_resp = await api_client.get(
+        "/api/v1/export/pdf",
+        headers=headers,
+        params={"type": "transport", "service_id": svc_id, "start_date": "2026-01-01", "end_date": "2026-01-31"},
+    )
+    assert pdf_resp.status_code == 200
+    assert pdf_resp.content.startswith(b"%PDF-")

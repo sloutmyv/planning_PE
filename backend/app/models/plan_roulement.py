@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
     JSON,
+    Boolean,
     CheckConstraint,
     ForeignKey,
     Integer,
@@ -32,6 +33,9 @@ class PlanRoulement(TimestampMixin, Base):
     nom: Mapped[str] = mapped_column(String(100), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     duree_semaines: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    est_quart: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
     sequence: Mapped[list[dict[str, Any]]] = mapped_column(
         JSON, nullable=False, default=list
     )

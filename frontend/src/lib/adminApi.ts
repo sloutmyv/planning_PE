@@ -463,6 +463,7 @@ export interface PlanRoulement {
   nom: string;
   description: string | null;
   duree_semaines: number;
+  est_quart: boolean;
   sequence: SequenceSemaine[];
   service_id: number;
   service_nom: string | null;
@@ -474,6 +475,7 @@ export interface PlanRoulementPayload {
   nom: string;
   description: string | null;
   duree_semaines: number;
+  est_quart?: boolean;
   sequence: SequenceSemaine[];
   service_id: number;
 }

@@ -757,3 +757,47 @@ async def test_affectation_plan_poste_lifecycle_validation_and_protection(
             headers=admin_auth_headers,
         )
     ).status_code == 204
+
+
+async def test_plan_roulement_est_quart_crud(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+) -> None:
+    """Vérifie la valeur par défaut (False) et la persistance de est_quart sur PlanRoulement."""
+    refs = await _seed_refs(api_client, admin_auth_headers)
+
+    r_default = await api_client.post(
+        "/api/v1/admin/plans-roulement",
+        headers=admin_auth_headers,
+        json={
+            "nom": "Plan standard",
+            "service_id": refs["service1"]["id"],
+            "duree_semaines": 1,
+            "sequence": [],
+        },
+    )
+    assert r_default.status_code == 201, r_default.text
+    p_def = r_default.json()
+    assert p_def["est_quart"] is False
+
+    r_upd = await api_client.put(
+        f"/api/v1/admin/plans-roulement/{p_def['id']}",
+        headers=admin_auth_headers,
+        json={"est_quart": True},
+    )
+    assert r_upd.status_code == 200, r_upd.text
+    assert r_upd.json()["est_quart"] is True
+
+    r_get = await api_client.get(
+        f"/api/v1/admin/plans-roulement/{p_def['id']}",
+        headers=admin_auth_headers,
+    )
+    assert r_get.status_code == 200
+    assert r_get.json()["est_quart"] is True
+
+    r_null = await api_client.put(
+        f"/api/v1/admin/plans-roulement/{p_def['id']}",
+        headers=admin_auth_headers,
+        json={"est_quart": None},
+    )
+    assert r_null.status_code == 422

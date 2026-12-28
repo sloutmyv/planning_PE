@@ -51,6 +51,7 @@ interface PlanRoulementFormState {
   nom: string;
   service_id: string;
   duree_semaines: string;
+  est_quart: boolean;
   description: string;
 }
 
@@ -157,6 +158,7 @@ const INITIAL_FORM_STATE: PlanRoulementFormState = {
   nom: "",
   service_id: "",
   duree_semaines: "1",
+  est_quart: false,
   description: "",
 };
 
@@ -446,6 +448,7 @@ export default function PlansRoulementPage() {
       nom: plan.nom,
       service_id: String(plan.service_id),
       duree_semaines: String(plan.duree_semaines),
+      est_quart: Boolean(plan.est_quart),
       description: plan.description ?? "",
     });
     setSequence(normalizeSequence(plan.sequence, plan.duree_semaines));
@@ -492,6 +495,7 @@ export default function PlansRoulementPage() {
       nom: trimmedNom,
       description: form.description.trim() === "" ? null : form.description.trim(),
       duree_semaines: dureeSemaines,
+      est_quart: form.est_quart,
       sequence: finalSequence,
       service_id: serviceId,
     };
@@ -742,7 +746,14 @@ export default function PlansRoulementPage() {
                 plans.map((plan) => (
                   <tr key={plan.id} className="hover:bg-slate-50/80 transition-colors">
                     <td className="px-4 py-3 font-medium text-slate-900 whitespace-nowrap">
-                      {plan.nom}
+                      <span className="inline-flex items-center gap-2">
+                        <span>{plan.nom}</span>
+                        {plan.est_quart && (
+                          <span className="inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-indigo-700">
+                            QUART
+                          </span>
+                        )}
+                      </span>
                     </td>
                     <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
                       {plan.service_nom ?? `Service #${plan.service_id}`}
@@ -833,21 +844,44 @@ export default function PlansRoulementPage() {
             </div>
           </div>
 
-          <div className="max-w-xs space-y-1.5">
-            <label htmlFor="roulement-duree" className="block text-sm font-medium text-slate-700">
-              Durée (semaines) <span className="text-red-600">*</span>
+          <div className="flex flex-col sm:flex-row sm:items-end gap-4">
+            <div className="max-w-xs space-y-1.5 flex-1">
+              <label htmlFor="roulement-duree" className="block text-sm font-medium text-slate-700">
+                Durée (semaines) <span className="text-red-600">*</span>
+              </label>
+              <input
+                id="roulement-duree"
+                type="number"
+                required
+                min={MIN_SEMAINES}
+                max={MAX_SEMAINES}
+                step={1}
+                value={form.duree_semaines}
+                onChange={(event) => handleDureeChange(event.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+              />
+            </div>
+
+            <label
+              htmlFor="roulement-est-quart"
+              className="inline-flex items-start gap-2.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700 cursor-pointer select-none sm:max-w-md"
+            >
+              <input
+                id="roulement-est-quart"
+                type="checkbox"
+                checked={form.est_quart}
+                onChange={(event) =>
+                  setForm((prev) => ({ ...prev, est_quart: event.target.checked }))
+                }
+                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+              />
+              <span>
+                <span className="font-medium text-slate-900">Plan en QUART</span>
+                <span className="block text-xs text-slate-500">
+                  Navettes générées au début et à la fin de chaque série de quart
+                </span>
+              </span>
             </label>
-            <input
-              id="roulement-duree"
-              type="number"
-              required
-              min={MIN_SEMAINES}
-              max={MAX_SEMAINES}
-              step={1}
-              value={form.duree_semaines}
-              onChange={(event) => handleDureeChange(event.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-            />
           </div>
 
           <div className="space-y-1.5">

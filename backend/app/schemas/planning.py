@@ -331,6 +331,11 @@ class PlanningTransportIndicatorOut(BaseModel):
     trajet_id: int | None = None
     trajet_nom: str | None = None
     heure_estimee: datetime.time | None = None
+    heure_sur_site: datetime.time | None = None
+    display_date: datetime.date | None = None
+    display_demi_journee: DemiJournee | None = None
+    is_manual: bool = False
+    commentaire: str | None = None
     statut: TransportStatut
 
 

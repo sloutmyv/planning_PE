@@ -3,14 +3,14 @@ import calendar
 from datetime import date, time, timedelta
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import assert_service_access
 from app.core.exceptions import AppError
 from app.models.affectation_agent_poste import AffectationAgentPoste
 from app.models.arret_navette import ArretNavette
-from app.models.assignment import Assignment
+from app.models.assignment import Assignment, DemiJournee
 from app.models.departement import Departement
 from app.models.equipe_poste import EquipePoste
 from app.models.jour_ferie import JourFerie, TypeJourFerie
@@ -751,8 +751,17 @@ async def get_planning_grid(
                 .outerjoin(Trajet, Transport.trajet_id == Trajet.id)
                 .where(
                     Transport.user_id.in_(grid_user_ids),
-                    Transport.date >= period_start,
-                    Transport.date <= period_end,
+                    or_(
+                        and_(
+                            Transport.date >= period_start,
+                            Transport.date <= period_end,
+                        ),
+                        and_(
+                            Transport.display_date.is_not(None),
+                            Transport.display_date >= period_start,
+                            Transport.display_date <= period_end,
+                        ),
+                    ),
                     Transport.statut != TransportStatut.annule,
                 )
                 .order_by(
@@ -774,6 +783,11 @@ async def get_planning_grid(
                     "trajet_id": tr.trajet_id,
                     "trajet_nom": trajet_nom,
                     "heure_estimee": tr.heure_estimee,
+                    "heure_sur_site": tr.heure_sur_site,
+                    "display_date": tr.display_date or tr.date,
+                    "display_demi_journee": tr.display_demi_journee or DemiJournee.jour,
+                    "is_manual": tr.is_manual,
+                    "commentaire": tr.commentaire,
                     "statut": tr.statut,
                 }
             )

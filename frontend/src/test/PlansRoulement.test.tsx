@@ -154,6 +154,7 @@ describe("Planning — CRUD Plans roulement multi-semaines et multi-créneaux", 
       nom: "Cycle 24h/24",
       description: "Roulement test",
       duree_semaines: 3,
+      est_quart: true,
       sequence: expectedSequence,
       service_id: 1,
       service_nom: "Centrale Nouméa",
@@ -238,6 +239,7 @@ describe("Planning — CRUD Plans roulement multi-semaines et multi-créneaux", 
     await user.type(within(dialog).getByLabelText(/^Nom/i), "Cycle 24h/24");
     await user.selectOptions(within(dialog).getByLabelText(/^Service/i), "1");
     await user.type(within(dialog).getByLabelText(/Description/i), "Roulement test");
+    await user.click(within(dialog).getByLabelText(/Plan en QUART/i));
 
     await waitFor(() => {
       const calledUrls = fetchMock.mock.calls.map(([input]) =>
@@ -298,6 +300,7 @@ describe("Planning — CRUD Plans roulement multi-semaines et multi-créneaux", 
     await user.click(within(dialog).getByRole("button", { name: "Créer" }));
 
     expect(await screen.findByText("Cycle 24h/24")).toBeInTheDocument();
+    expect(screen.getByText("QUART")).toBeInTheDocument();
     expect(screen.getByText("3 sem.")).toBeInTheDocument();
 
     await waitFor(() => {
@@ -310,6 +313,7 @@ describe("Planning — CRUD Plans roulement multi-semaines et multi-créneaux", 
             nom: "Cycle 24h/24",
             description: "Roulement test",
             duree_semaines: 3,
+            est_quart: true,
             sequence: expectedSequence,
             service_id: 1,
           }),

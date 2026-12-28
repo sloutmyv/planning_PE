@@ -3,7 +3,7 @@ import type { ShiftTypeCategorie } from "./adminApi";
 import type { TransportStatut, TypeTransport } from "./transportApi";
 
 export type PlanningPeriod = "1j" | "1w" | "1m" | "3m" | "1y" | "custom";
-export type PlanningViewMode = "planning" | "transport" | "base_vie";
+export type PlanningViewMode = "planning" | "base_vie";
 export type DemiJournee = "07-19" | "19-07";
 export type AssignmentStatut = "planifie" | "confirme" | "realise" | "annule" | "absent";
 
@@ -123,6 +123,11 @@ export interface PlanningTransportIndicator {
   trajet_id: number | null;
   trajet_nom: string | null;
   heure_estimee: string | null;
+  heure_sur_site?: string | null;
+  display_date?: string | null;
+  display_demi_journee?: DemiJournee | null;
+  is_manual?: boolean;
+  commentaire?: string | null;
   statut: TransportStatut;
 }
 

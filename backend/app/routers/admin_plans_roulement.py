@@ -37,6 +37,7 @@ def _to_out(plan: PlanRoulement, service_nom: str | None) -> PlanRoulementOut:
         nom=plan.nom,
         description=plan.description,
         duree_semaines=plan.duree_semaines,
+        est_quart=plan.est_quart,
         sequence=[SequenceSemaine.model_validate(s) for s in plan.sequence],
         service_id=plan.service_id,
         service_nom=service_nom,

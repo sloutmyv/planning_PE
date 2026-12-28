@@ -1078,19 +1078,28 @@ Liste des transports planifiés triée par `(date ASC, type ASC, user_nom ASC, u
 
 ### POST /transport/generate
 
-Génère (ou simule avec `dry_run=true`) les navettes `aller` (si `J-1` non travaillé) et `retour` (si `J+1` non travaillé) à partir des créneaux travaillés (hors `annule`/`absent`, `est_heure_repos = false`, hors `POSTE_VACANT`) et des affectations `affectations_agent_arret`. Les trajets ayant des `horaires_effectifs` sont associés par **correspondance exacte uniquement** sur `heure_sur_site` (= début du créneau en aller, fin du créneau en retour) avec l'`heure_estimee` calculée à l'arrêt de l'agent (y compris chaînage parent → fille). Les trajets legacy sans `horaires` restent en repli.
+Génère (ou simule avec `dry_run=true`) les navettes `aller` et `retour` à partir des créneaux **sur site** (hors `annule`/`absent`, hors `POSTE_VACANT`, `categorie == 'travail'` hors `JTT`/`FE`/`MI` ou code `AS`/`NS` ; `AD` est considéré hors site) et des affectations `affectations_agent_arret`.
+- **Flag `PlanRoulement.est_quart`** :
+  - `true` (`QUART`, ou repli si aucun plan rattaché) : aller au début de la série (`J-1` hors site), retour à la date/heure réelle de fin de série (`J+1` hors site, ex. `J+1 07:00` après une nuit), ancré visuellement sur `display_date` / `display_demi_journee`.
+  - `false` (hors `QUART`) : aller si `J-1` hors site ou nuit `J-1` hors site avec début `07:45` ; retour si `J+1` hors site ou nuit `J` hors site avec fin en journée (`07:01`–`18:59`) correspondant à une `heure_sur_site` de trajet `vers_domicile`.
+- **Relais partagés** : priorité aux trajets fille en `vers_centrale` et aux trajets parent en `vers_domicile`.
+- **Mode strict** : lorsqu'un service dispose de trajets avec `TrajetHoraire`, les créneaux sans `heure_sur_site` correspondante ne génèrent pas de navette (`skipped_no_trajet`, `unmatched_samples`). Les trajets legacy sans `horaires` restent en repli.
 
 **RBAC** : `admin` / `cadre` (son service) / `manager` (ses équipes) ; `agent` → `403`.
 
 **Body** : `service_id`, `date_debut`, `date_fin` (max 366j), `equipe_ids?`, `conserver_modifications` (défaut `true`), `dry_run` (défaut `false`).
 
-**Response 200 (`TransportGenerateOut`)** : `service_id`, `date_debut`, `date_fin`, `dry_run`, `to_create`, `to_update`, `to_delete`, `preserved`, `skipped_no_arret`, `total_targeted`.
+**Response 200 (`TransportGenerateOut`)** : `service_id`, `date_debut`, `date_fin`, `dry_run`, `to_create`, `to_update`, `to_delete`, `preserved`, `skipped_no_arret`, `skipped_no_trajet`, `unmatched_samples`, `total_targeted`.
+
+### GET /transport/daily-lists
+
+Retourne les listes journalières regroupées par `date` (uniquement les jours ayant au moins un transport non annulé) → créneau `(heure_sur_site, type)` → `trajets` (parents puis filles, avec `correspondance_count` / `correspondance_sources` parent ↔ fille) → `arrets` ordonnés avec `heure_passage` et `passagers`. Mêmes filtres et RBAC strict que `GET /transport`.
 
 ### POST /transport, PUT /transport/{id}, DELETE /transport/{id}
 
-CRUD manuel (`is_manual = true`, RBAC Manager+, `409 CONFLICT_DUPLICATE` sur `(user_id, date, type)`, rejet `POSTE_VACANT` `422`, cohérence `service_id` de l'arrêt/trajet).
+CRUD manuel (`is_manual = true`, RBAC Manager+, `409 CONFLICT_DUPLICATE` sur `(user_id, date, type)`, rejet `POSTE_VACANT` `422`, cohérence `service_id` de l'arrêt/trajet). Accepte aussi `heure_sur_site`, `display_date`, `display_demi_journee`.
 
-*(Note : `GET /planning/departement` expose `transports: PlanningTransportIndicatorOut[]` sur chaque ligne agent pour les trajets non annulés ; `GET /export/pdf?type=transport` exporte en priorité les `Transport` enregistrés avec repli `"Non renseigné (Phase 6)"`.)*
+*(Note : `GET /planning/departement` expose `transports: PlanningTransportIndicatorOut[]` incluant `heure_sur_site`, `display_date`, `display_demi_journee`, `is_manual`, `commentaire` pour les trajets non annulés ; `GET /export/pdf?type=transport` génère les listes journalières structurées dès qu'il existe des `Transport` persistés, avec repli sur l'ancien tableau si aucun transport persisté.)*
 
 ---
 

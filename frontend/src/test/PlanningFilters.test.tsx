@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppRoutes } from "../App";
@@ -502,9 +502,9 @@ describe("Planning PE — Filtres et navigation", () => {
     expect(toggleButton).toHaveAttribute("aria-expanded", "true");
     const viewModeSelect = screen.getByLabelText("Type de planning");
     expect(viewModeSelect).toHaveValue("planning");
-
-    fireEvent.change(viewModeSelect, { target: { value: "transport" } });
-    expect(await screen.findByRole("region", { name: "Planning transport" })).toBeInTheDocument();
+    expect(
+      within(viewModeSelect).queryByRole("option", { name: /Planning transport/i }),
+    ).not.toBeInTheDocument();
 
     fireEvent.change(viewModeSelect, { target: { value: "base_vie" } });
     expect(

@@ -80,6 +80,7 @@ class PlanRoulementCreate(BaseModel):
     nom: str = Field(..., max_length=100)
     description: str | None = None
     duree_semaines: int = Field(default=1, ge=1, le=52)
+    est_quart: bool = False
     sequence: list[SequenceSemaine] = Field(default_factory=list)
     service_id: int
 
@@ -103,6 +104,7 @@ class PlanRoulementUpdate(BaseModel):
     nom: str | None = Field(default=None, max_length=100)
     description: str | None = None
     duree_semaines: int | None = Field(default=None, ge=1, le=52)
+    est_quart: bool | None = None
     sequence: list[SequenceSemaine] | None = None
     service_id: int | None = None
 
@@ -123,6 +125,7 @@ class PlanRoulementUpdate(BaseModel):
         for field_name in (
             "nom",
             "duree_semaines",
+            "est_quart",
             "sequence",
             "service_id",
         ):
@@ -138,6 +141,7 @@ class PlanRoulementOut(BaseModel):
     nom: str
     description: str | None = None
     duree_semaines: int
+    est_quart: bool = False
     sequence: list[SequenceSemaine]
     service_id: int
     service_nom: str | None = None

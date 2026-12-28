@@ -522,6 +522,168 @@ def render_transport_pdf(
     return _build_pdf_bytes(story, pagesize=A4, margin_mm=12.0)
 
 
+def render_transport_daily_pdf(
+    days: list[dict[str, Any]],
+    title_scope: str,
+    start_date: date,
+    end_date: date,
+) -> bytes:
+    """Génère le PDF A4 portrait des listes journalières regroupées par jour -> horaire -> trajet -> arrêt."""
+    font_regular, font_bold = register_pdf_fonts()
+    styles = _make_styles(font_regular, font_bold)
+    period_str = _format_period(start_date, end_date, font_regular)
+
+    day_banner_style = ParagraphStyle(
+        "TransportDayBanner",
+        fontName=font_bold,
+        fontSize=10,
+        leading=13,
+        textColor=colors.white,
+    )
+    slot_heading_style = ParagraphStyle(
+        "TransportSlotHeading",
+        fontName=font_bold,
+        fontSize=9,
+        leading=12,
+        textColor=colors.HexColor("#0f172a"),
+        spaceBefore=6,
+        spaceAfter=2,
+    )
+    trajet_heading_style = ParagraphStyle(
+        "TransportTrajetHeading",
+        fontName=font_bold,
+        fontSize=8,
+        leading=11,
+        textColor=colors.HexColor("#1e3a8a"),
+        spaceBefore=3,
+        spaceAfter=2,
+    )
+    relay_note_style = ParagraphStyle(
+        "TransportRelayNote",
+        fontName=font_regular,
+        fontSize=7.2,
+        leading=9.5,
+        textColor=colors.HexColor("#0369a1"),
+        spaceAfter=2,
+    )
+
+    story: list[Any] = [
+        _p("Listes journalières Transport / Navettes", styles["title"]),
+        _p(f"Périmètre : {title_scope} | Période : {period_str}", styles["subtitle"]),
+    ]
+
+    if not days:
+        story.append(_p("Aucune navette planifiée sur cette période.", styles["empty"]))
+        return _build_pdf_bytes(story, pagesize=A4, margin_mm=12.0)
+
+    col_widths = [155, 58, 314]
+    for day_idx, day_data in enumerate(days):
+        if day_idx > 0:
+            story.append(Spacer(1, 8))
+        d_val = _to_date(day_data["date"])
+        weekday = _WEEKDAYS_FR[d_val.weekday()]
+        day_total = int(day_data.get("total_passagers", 0))
+        day_label = (
+            f"{weekday} {d_val.strftime('%d/%m/%Y')} — "
+            f"{day_total} passager{'s' if day_total > 1 else ''}"
+        )
+        banner = Table(
+            [[Paragraph(escape(day_label), day_banner_style)]],
+            colWidths=[527],
+        )
+        banner.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, -1), _COLOR_HEADER_BG),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 8),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+                    ("TOPPADDING", (0, 0), (-1, -1), 5),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                ]
+            )
+        )
+        story.append(banner)
+
+        for slot in day_data.get("creneaux", []):
+            is_aller = (
+                slot["type"].value if hasattr(slot["type"], "value") else slot["type"]
+            ) == "aller"
+            h_site = slot.get("heure_sur_site")
+            h_str = h_site.strftime("%H:%M") if h_site is not None else "—"
+            slot_title = (
+                f"Vers service — Arrivée site {h_str}"
+                if is_aller
+                else f"Vers domicile — Départ site {h_str}"
+            )
+            slot_total = int(slot.get("total_passagers", 0))
+            story.append(
+                Paragraph(
+                    escape(
+                        f"{slot_title} ({slot_total} passager{'s' if slot_total > 1 else ''})"
+                    ),
+                    slot_heading_style,
+                )
+            )
+
+            for tr in slot.get("trajets", []):
+                h_dep = tr.get("heure_depart")
+                dep_str = f" — Départ {h_dep.strftime('%H:%M')}" if h_dep is not None else ""
+                tr_total = int(tr.get("total_passagers", 0))
+                story.append(
+                    Paragraph(
+                        escape(
+                            f"{tr['trajet_nom']}{dep_str} ({tr_total} passager{'s' if tr_total > 1 else ''})"
+                        ),
+                        trajet_heading_style,
+                    )
+                )
+                corr_sources = tr.get("correspondance_sources") or []
+                if corr_sources:
+                    corr_label = (
+                        f"En correspondance depuis : {', '.join(corr_sources)}"
+                        if is_aller
+                        else f"Correspondance vers : {', '.join(corr_sources)}"
+                    )
+                    story.append(Paragraph(escape(corr_label), relay_note_style))
+
+                table_data: list[list[Any]] = [
+                    [
+                        _p("Arrêt", styles["header"]),
+                        _p("Passage", styles["header"]),
+                        _p("Agents", styles["header"]),
+                    ]
+                ]
+                for arret in tr.get("arrets", []):
+                    h_pass = arret.get("heure_passage")
+                    pass_str = h_pass.strftime("%H:%M") if h_pass is not None else "-"
+                    passagers = arret.get("passagers") or []
+                    if passagers:
+                        agents_str = ", ".join(
+                            f"{p['prenom']} {p['nom']}".strip()
+                            + (f" ({p['equipe_nom']})" if p.get("equipe_nom") else "")
+                            for p in passagers
+                        )
+                    else:
+                        agents_str = "—"
+                    table_data.append(
+                        [
+                            _p(arret["arret_nom"], styles["cell_bold"]),
+                            _p(pass_str, styles["cell"]),
+                            _p(agents_str, styles["cell"]),
+                        ]
+                    )
+
+                if len(table_data) > 1:
+                    table = Table(table_data, colWidths=col_widths, repeatRows=1)
+                    table.setStyle(
+                        _base_listing_table_style(font_regular, font_bold, len(table_data))
+                    )
+                    story.append(table)
+                    story.append(Spacer(1, 3))
+
+    return _build_pdf_bytes(story, pagesize=A4, margin_mm=12.0)
+
+
 def render_base_vie_pdf(
     rows: list[dict[str, Any]],
     title_scope: str,

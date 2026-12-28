@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
-import { Bus } from "lucide-react";
+import { ArrowDown, ArrowUp } from "lucide-react";
 import type {
   DemiJournee,
   PlanningCellAssignment,
@@ -112,6 +112,11 @@ export interface CalendarGridProps {
     groupAssignments?: PlanningCellAssignment[],
   ) => void;
   highlightTypeHoraireId?: number | null;
+  showTransports?: boolean;
+  onTransportClick?: (
+    row: PlanningGridRow,
+    transport: PlanningTransportIndicator,
+  ) => void;
 }
 
 interface VisibleSlot {
@@ -188,15 +193,16 @@ function formatShortDateDdMm(iso: string): string {
   return `${parts[2]}/${parts[1]}`;
 }
 
-function formatTransportTooltip(transports: PlanningTransportIndicator[]): string {
-  return transports
-    .map((item) => {
-      const direction = item.type === "aller" ? "Aller" : "Retour";
-      const trajet = item.trajet_nom ? ` (${item.trajet_nom})` : "";
-      const hour = item.heure_estimee ? ` à ${item.heure_estimee.slice(0, 5)}` : "";
-      return `${direction} — ${item.arret_navette_nom}${trajet}${hour}`;
-    })
-    .join(" | ");
+function formatSingleTransportTooltip(
+  item: PlanningTransportIndicator,
+  cellDateIso: string,
+): string {
+  const direction = item.type === "aller" ? "Vers service" : "Vers domicile";
+  const siteHour = item.heure_sur_site ? ` (site ${item.heure_sur_site.slice(0, 5)})` : "";
+  const dateNote = item.date !== cellDateIso ? ` le ${formatShortDateDdMm(item.date)}` : "";
+  const trajet = item.trajet_nom ? ` — ${item.trajet_nom}` : "";
+  const hour = item.heure_estimee ? ` à ${item.heure_estimee.slice(0, 5)}` : "";
+  return `${direction}${siteHour}${dateNote} · ${item.arret_navette_nom}${trajet}${hour}`;
 }
 
 function computeTooltipPosition(rect: DOMRect): {
@@ -281,6 +287,8 @@ function CalendarGrid({
   grid,
   onCellClick,
   highlightTypeHoraireId = null,
+  showTransports = false,
+  onTransportClick,
 }: CalendarGridProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const targetDayThRef = useRef<HTMLTableCellElement | null>(null);
@@ -463,21 +471,24 @@ function CalendarGrid({
     return map;
   }, [grid.rows, slotIndexByKey]);
 
-  const rowTransportDayMaps = useMemo(() => {
+  const rowTransportSlotMaps = useMemo(() => {
     const maps = new Map<string, Map<string, PlanningTransportIndicator[]>>();
     for (const row of grid.rows) {
       const list = row.transports;
       if (!list || list.length === 0) continue;
-      const byDay = new Map<string, PlanningTransportIndicator[]>();
+      const bySlot = new Map<string, PlanningTransportIndicator[]>();
       for (const item of list) {
-        const existing = byDay.get(item.date);
+        const anchorDate = item.display_date ?? item.date;
+        const anchorSlot = item.display_demi_journee ?? "07-19";
+        const key = `${anchorDate}|${anchorSlot}`;
+        const existing = bySlot.get(key);
         if (existing) {
           existing.push(item);
         } else {
-          byDay.set(item.date, [item]);
+          bySlot.set(key, [item]);
         }
       }
-      maps.set(getRowKey(row), byDay);
+      maps.set(getRowKey(row), bySlot);
     }
     return maps;
   }, [grid.rows]);
@@ -597,7 +608,7 @@ function CalendarGrid({
             const cellMap = rowAssignmentMaps.get(rowKey);
             const segmentMap = rowSegmentMaps.get(rowKey);
             const mergedSpans = rowMergedSpans.get(rowKey);
-            const transportDayMap = rowTransportDayMaps.get(rowKey);
+            const transportSlotMap = rowTransportSlotMaps.get(rowKey);
             const fullName = `${row.prenom} ${row.nom}`;
             const deptSpan = deptRowSpans.get(rowIndex);
             const isLastOfTeam =
@@ -917,10 +928,9 @@ function CalendarGrid({
                 }
               }
               const cellKey = `${rowKey}|${day.iso}|${slot.value}`;
-              const dayTransports =
-                slot.value === "07-19" ? (transportDayMap?.get(day.iso) ?? []) : [];
-              const transportTooltip =
-                dayTransports.length > 0 ? formatTransportTooltip(dayTransports) : "";
+              const cellTransports = showTransports
+                ? (transportSlotMap?.get(cellSlotKey) ?? [])
+                : [];
 
               const cellTone = getCellTone(day, isHoliday);
               const borderClass =
@@ -950,15 +960,52 @@ function CalendarGrid({
                   onMouseLeave={clearTooltip}
                   className={`group/cell relative w-[44px] min-w-[44px] ${rowBottomBorder} ${borderClass} ${cellTone} p-0.5 align-middle`}
                 >
-                  {dayTransports.length > 0 && (
-                    <span
-                      data-testid="transport-indicator"
-                      title={transportTooltip}
-                      aria-label={transportTooltip}
-                      className="pointer-events-auto absolute top-0 left-0 z-[18] inline-flex h-3 w-3 items-center justify-center rounded-full bg-blue-600/90 text-white shadow-sm"
-                    >
-                      <Bus className="h-2 w-2" aria-hidden="true" />
-                    </span>
+                  {cellTransports.length > 0 && (
+                    <div className="pointer-events-auto absolute top-0 left-0 z-[18] flex items-center gap-0.5">
+                      {cellTransports.map((tr) => {
+                        const isAller = tr.type === "aller";
+                        const tooltipText = formatSingleTransportTooltip(tr, day.iso);
+                        const badgeClass = isAller
+                          ? "bg-emerald-600 text-white hover:bg-emerald-700"
+                          : "bg-amber-600 text-white hover:bg-amber-700";
+                        const icon = isAller ? (
+                          <ArrowUp className="h-2.5 w-2.5" aria-hidden="true" />
+                        ) : (
+                          <ArrowDown className="h-2.5 w-2.5" aria-hidden="true" />
+                        );
+                        if (row.can_edit && onTransportClick) {
+                          return (
+                            <button
+                              key={tr.id}
+                              type="button"
+                              data-testid="transport-indicator"
+                              data-transport-type={tr.type}
+                              title={tooltipText}
+                              aria-label={tooltipText}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                onTransportClick(row, tr);
+                              }}
+                              className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded-full shadow-sm focus:outline-none focus:ring-1 focus:ring-blue-500 ${badgeClass}`}
+                            >
+                              {icon}
+                            </button>
+                          );
+                        }
+                        return (
+                          <span
+                            key={tr.id}
+                            data-testid="transport-indicator"
+                            data-transport-type={tr.type}
+                            title={tooltipText}
+                            aria-label={tooltipText}
+                            className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded-full shadow-sm ${badgeClass}`}
+                          >
+                            {icon}
+                          </span>
+                        );
+                      })}
+                    </div>
                   )}
                   {cellSegments.length === 0 ? (
                     onCellClick ? (
@@ -1172,12 +1219,14 @@ function CalendarGrid({
     rowAssignmentMaps,
     rowSegmentMaps,
     rowMergedSpans,
-    rowTransportDayMaps,
+    rowTransportSlotMaps,
     deptRowSpans,
     onCellClick,
     handleCellClick,
     clearTooltip,
     highlightTypeHoraireId,
+    showTransports,
+    onTransportClick,
   ]);
 
   if (grid.rows.length === 0) {

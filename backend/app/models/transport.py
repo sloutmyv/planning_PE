@@ -17,6 +17,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base, TimestampMixin
+from app.models.assignment import DemiJournee
 
 if TYPE_CHECKING:
     from app.models.arret_navette import ArretNavette
@@ -46,6 +47,10 @@ class Transport(TimestampMixin, Base):
         CheckConstraint(
             "statut IN ('planifie', 'confirme', 'annule')",
             name="statut_valid",
+        ),
+        CheckConstraint(
+            "display_demi_journee IS NULL OR display_demi_journee IN ('07-19', '19-07')",
+            name="display_demi_journee_valid",
         ),
         UniqueConstraint(
             "user_id",
@@ -99,6 +104,18 @@ class Transport(TimestampMixin, Base):
         nullable=False,
     )
     heure_estimee: Mapped[datetime.time | None] = mapped_column(Time, nullable=True)
+    heure_sur_site: Mapped[datetime.time | None] = mapped_column(Time, nullable=True)
+    display_date: Mapped[datetime.date | None] = mapped_column(Date, nullable=True)
+    display_demi_journee: Mapped[DemiJournee | None] = mapped_column(
+        SAEnum(
+            DemiJournee,
+            native_enum=False,
+            length=10,
+            create_constraint=False,
+            values_callable=lambda obj: [e.value for e in obj],
+        ),
+        nullable=True,
+    )
     is_manual: Mapped[bool] = mapped_column(
         Boolean,
         default=False,

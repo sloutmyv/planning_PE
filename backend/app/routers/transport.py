@@ -19,6 +19,7 @@ from app.models.trajet import Trajet
 from app.models.transport import Transport, TransportStatut, TypeTransport
 from app.models.user import User, UserRole
 from app.schemas.transport import (
+    DailyTransportDayOut,
     TransportCreate,
     TransportGenerateOut,
     TransportGenerateRequest,
@@ -26,6 +27,7 @@ from app.schemas.transport import (
     TransportUpdate,
 )
 from app.services.transport_generator import generate_transports
+from app.services.transport_lists import build_daily_transport_lists
 
 router = APIRouter(tags=["transport"])
 
@@ -111,6 +113,9 @@ def _transport_to_out(
         trajet_nom=trajet_nom,
         statut=tr.statut,
         heure_estimee=tr.heure_estimee,
+        heure_sur_site=tr.heure_sur_site,
+        display_date=tr.display_date,
+        display_demi_journee=tr.display_demi_journee,
         is_manual=tr.is_manual,
         commentaire=tr.commentaire,
         created_at=tr.created_at,
@@ -369,6 +374,34 @@ async def list_transports(
     ]
 
 
+@router.get("/daily-lists", response_model=list[DailyTransportDayOut])
+async def get_daily_transport_lists(
+    service_id: int | None = Query(None),
+    departement_id: int | None = Query(None),
+    equipe_id: int | None = Query(None),
+    poste_id: int | None = Query(None),
+    user_id: int | None = Query(None),
+    date_debut: datetime.date | None = Query(None),
+    date_fin: datetime.date | None = Query(None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> list[DailyTransportDayOut]:
+    """Listes journalières de transport regroupées par jour -> horaire -> trajet -> arrêt."""
+    resolved_start, resolved_end = _resolve_date_range(date_debut, date_fin)
+    days = await build_daily_transport_lists(
+        db,
+        current_user,
+        start_date=resolved_start,
+        end_date=resolved_end,
+        service_id=service_id,
+        departement_id=departement_id,
+        equipe_id=equipe_id,
+        poste_id=poste_id,
+        user_id=user_id,
+    )
+    return [DailyTransportDayOut(**d) for d in days]
+
+
 @router.post("/generate", response_model=TransportGenerateOut)
 async def generate_service_transports(
     payload: TransportGenerateRequest,
@@ -495,6 +528,9 @@ async def create_manual_transport(
         trajet_id=payload.trajet_id,
         statut=payload.statut,
         heure_estimee=payload.heure_estimee,
+        heure_sur_site=payload.heure_sur_site,
+        display_date=payload.display_date,
+        display_demi_journee=payload.display_demi_journee,
         is_manual=True,
         commentaire=payload.commentaire,
     )

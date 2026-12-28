@@ -2275,14 +2275,6 @@ describe("Planning PE — Grille planning basique", () => {
     fireEvent.click(filtersBtn);
     const viewSelect = await screen.findByLabelText("Type de planning");
 
-    fireEvent.change(viewSelect, { target: { value: "transport" } });
-    await waitFor(() => {
-      const classes = rootDiv.className.split(/\s+/);
-      expect(classes).toContain("min-h-screen");
-      expect(classes).not.toContain("h-screen");
-      expect(classes).not.toContain("overflow-hidden");
-    });
-
     fireEvent.change(viewSelect, { target: { value: "base_vie" } });
     await waitFor(() => {
       const classes = rootDiv.className.split(/\s+/);

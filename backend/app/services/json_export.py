@@ -525,6 +525,7 @@ async def build_json_dump(db: AsyncSession, current_user: User) -> JsonExportDum
                 nom=pr.nom,
                 description=pr.description,
                 duree_semaines=pr.duree_semaines,
+                est_quart=pr.est_quart,
                 sequence=[
                     JsonExportSequenceSemaine.model_validate(item)
                     for item in (pr.sequence or [])
@@ -999,6 +1000,7 @@ async def _run_merge_import(
                 nom=row.nom,
                 description=row.description,
                 duree_semaines=row.duree_semaines,
+                est_quart=row.est_quart,
                 sequence=remapped_seq,
                 service_id=target_svc_id,
             )
@@ -1013,6 +1015,9 @@ async def _run_merge_import(
                 changed = True
             if obj.duree_semaines != row.duree_semaines:
                 obj.duree_semaines = row.duree_semaines
+                changed = True
+            if obj.est_quart != row.est_quart:
+                obj.est_quart = row.est_quart
                 changed = True
             if _normalize_sequence_from_db(obj.sequence) != remapped_seq:
                 obj.sequence = remapped_seq
@@ -1536,6 +1541,7 @@ async def _run_replace_import(
                     "nom": r.nom,
                     "description": r.description,
                     "duree_semaines": r.duree_semaines,
+                    "est_quart": r.est_quart,
                     "sequence": _remap_sequence(r.sequence, identity_plan_j),
                     "service_id": r.service_id,
                 }

@@ -1,17 +1,19 @@
-"""Service de génération automatique des trajets Transport (Bloc 6.2)."""
+"""Service de génération automatique des trajets Transport (QUART / hors QUART)."""
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppError
 from app.models.affectation_agent_arret import AffectationAgentArret
 from app.models.affectation_agent_poste import AffectationAgentPoste
+from app.models.affectation_plan_poste import AffectationPlanPoste
 from app.models.arret_navette import ArretNavette
 from app.models.assignment import Assignment, AssignmentStatut, DemiJournee
 from app.models.departement import Departement
+from app.models.plan_roulement import PlanRoulement
 from app.models.plan_roulement_journalier import PlanRoulementJournalier
 from app.models.service import Service
 from app.models.shift_type import ShiftType
@@ -35,6 +37,9 @@ from app.services.trajet_schedule import (
 )
 
 _MAX_GENERATE_DAYS = 366
+_MAX_UNMATCHED_SAMPLES = 15
+_OFF_SITE_WORK_CODES = ("JTT", "FE", "MI")
+_ON_SITE_ASTREINTE_CODES = ("AS", "NS")
 
 TransportKey = tuple[int, date, TypeTransport]
 
@@ -45,6 +50,7 @@ class _SlotWindow:
     end_dt: datetime
     start_time: time
     end_time: time
+    demi_journee: DemiJournee
     assign_id: int
 
 
@@ -57,6 +63,9 @@ class _TargetTransport:
     arret_navette_id: int
     trajet_id: int | None
     heure_estimee: time
+    heure_sur_site: time | None
+    display_date: date
+    display_demi_journee: DemiJournee
 
 
 async def _resolve_scope(
@@ -218,8 +227,42 @@ def _resolve_slot_times(
         end_dt=end_dt,
         start_time=start_t,
         end_time=end_t,
+        demi_journee=assign.demi_journee,
         assign_id=assign.id,
     )
+
+
+def _find_active_arret(
+    u_affs: list[AffectationAgentArret],
+    target_day: date,
+    fallback_day: date | None = None,
+) -> int | None:
+    for aff in u_affs:
+        if aff.date_debut <= target_day and (
+            aff.date_fin is None or aff.date_fin >= target_day
+        ):
+            return aff.arret_navette_id
+    if fallback_day is not None and fallback_day != target_day:
+        for aff in u_affs:
+            if aff.date_debut <= fallback_day and (
+                aff.date_fin is None or aff.date_fin >= fallback_day
+            ):
+                return aff.arret_navette_id
+    return None
+
+
+def _is_user_quart_on_day(
+    plan_ranges: list[tuple[date, date | None, bool]],
+    day: date,
+) -> bool:
+    matches = [
+        est_quart
+        for debut, fin, est_quart in plan_ranges
+        if debut <= day and (fin is None or fin >= day)
+    ]
+    if not matches:
+        return True
+    return any(matches)
 
 
 async def generate_transports(
@@ -233,15 +276,28 @@ async def generate_transports(
     conserver_modifications: bool = True,
     dry_run: bool = False,
 ) -> dict[str, Any]:
-    """Génère (ou simule avec dry_run=True) les trajets aller/retour des agents sur [date_debut, date_fin].
+    """Génère (ou simule avec dry_run=True) les trajets aller/retour sur [date_debut, date_fin].
 
     Règles métier :
-    - Un jour J travaillé génère un trajet `aller` ssi J-1 n'est pas travaillé.
-    - Un jour J travaillé génère un trajet `retour` ssi J+1 n'est pas travaillé.
-    - `total_targeted` compte chaque trajet (`aller` ou `retour`) attendu par les règles
-      sur [date_debut, date_fin].
-    - `skipped_no_arret` compte chaque trajet attendu (`aller` ou `retour`) ignoré faute
-      d'affectation active à un `ArretNavette` actif du service à la date J.
+    - Un créneau compte comme présence sur site ssi :
+      - `statut` hors `annule`/`absent`, hors `POSTE_VACANT`, et
+      - (`categorie == 'travail'`, `est_heure_repos = false`, code hors `JTT`/`FE`/`MI`)
+        OU code dans `AS`/`NS`.
+      (`AD` est à domicile et compte donc hors site.)
+    - Plans `QUART` (`est_quart=True`, ou repli si aucun plan rattaché) :
+      - Aller le 1er jour de la série (`J-1` hors site) à l'heure de début du 1er créneau.
+      - Retour à la fin de la série (`J+1` hors site) à la date/heure réelle de fin
+        du dernier créneau (ex. `J+1 07:00` après une nuit), ancré visuellement sur `J`.
+    - Plans hors `QUART` (`est_quart=False`) :
+      - Aller si `J-1` hors site, OU si la nuit de `J-1` est hors site et début = `07:45`.
+      - Retour si `J+1` hors site, OU si la nuit de `J` est hors site et la fin en journée
+        (`07:01`–`18:59`) correspond à une `heure_sur_site` de trajet `vers_domicile`.
+    - Relais partagés :
+      - `vers_centrale` : priorité aux trajets fille (ex. `KOUTIO-PE` à `MACDO Koutio`).
+      - `vers_domicile` : priorité aux trajets parent (ex. `PE-KOUTIO` à `MACDO Koutio`).
+    - Mode strict quand le service dispose de trajets avec `TrajetHoraire` :
+      si aucune `heure_sur_site` ne correspond, ne pas créer de `Transport`, incrémenter
+      `skipped_no_trajet` et consigner dans `unmatched_samples`.
     """
     _ = current_user  # RBAC vérifié en amont par le routeur
     _scope_team_ids, scope_user_ids = await _resolve_scope(
@@ -252,16 +308,17 @@ async def generate_transports(
         date_fin=date_fin,
     )
 
-    window_start = date_debut - timedelta(days=1)
-    window_end = date_fin + timedelta(days=1)
+    window_start = date_debut - timedelta(days=2)
+    window_end = date_fin + timedelta(days=2)
 
     worked_days: dict[int, set[date]] = {}
     slots_by_user_day: dict[tuple[int, date], list[_SlotWindow]] = {}
+    user_labels: dict[int, str] = {}
 
     if scope_user_ids:
         assign_rows = (
             await db.execute(
-                select(Assignment, PlanRoulementJournalier)
+                select(Assignment, PlanRoulementJournalier, User)
                 .join(ShiftType, Assignment.type_horaire_id == ShiftType.id)
                 .join(User, Assignment.user_id == User.id)
                 .outerjoin(
@@ -275,34 +332,47 @@ async def generate_transports(
                     Assignment.statut.notin_(
                         [AssignmentStatut.annule, AssignmentStatut.absent]
                     ),
-                    ShiftType.categorie == "travail",
-                    ShiftType.est_heure_repos.is_(False),
                     User.is_vacant_placeholder.is_(False),
+                    or_(
+                        and_(
+                            ShiftType.categorie == "travail",
+                            ShiftType.est_heure_repos.is_(False),
+                            func.upper(ShiftType.code).notin_(_OFF_SITE_WORK_CODES),
+                        ),
+                        func.upper(ShiftType.code).in_(_ON_SITE_ASTREINTE_CODES),
+                    ),
                 )
             )
         ).all()
 
-        for assign, plan_j in assign_rows:
+        for assign, plan_j, user_obj in assign_rows:
             worked_days.setdefault(assign.user_id, set()).add(assign.date)
-            if date_debut <= assign.date <= date_fin:
-                slots_by_user_day.setdefault(
-                    (assign.user_id, assign.date), []
-                ).append(_resolve_slot_times(assign, plan_j))
+            slots_by_user_day.setdefault(
+                (assign.user_id, assign.date), []
+            ).append(_resolve_slot_times(assign, plan_j))
+            user_labels.setdefault(
+                user_obj.id,
+                f"{user_obj.prenom} {user_obj.nom}".strip() or user_obj.matricule,
+            )
 
+    trigger_window_start = date_debut - timedelta(days=1)
     worked_user_ids = [
         uid
         for uid, days in worked_days.items()
-        if any(date_debut <= d <= date_fin for d in days)
+        if any(trigger_window_start <= d <= date_fin for d in days)
     ]
 
     affs_by_user: dict[int, list[AffectationAgentArret]] = {}
+    arret_nom_by_id: dict[int, str] = {}
+    plan_ranges_by_user: dict[int, list[tuple[date, date | None, bool]]] = {}
     exact_match: dict[tuple[DirectionTrajet, int, tuple[int, int]], tuple[int, time]] = {}
     legacy_by_dir_arret: dict[tuple[DirectionTrajet, int], Trajet] = {}
+    has_scheduled_trajets = False
 
     if worked_user_ids:
         aff_rows = (
             await db.execute(
-                select(AffectationAgentArret)
+                select(AffectationAgentArret, ArretNavette.nom)
                 .join(
                     ArretNavette,
                     AffectationAgentArret.arret_navette_id == ArretNavette.id,
@@ -311,10 +381,10 @@ async def generate_transports(
                     AffectationAgentArret.user_id.in_(worked_user_ids),
                     ArretNavette.service_id == service_id,
                     ArretNavette.actif.is_(True),
-                    AffectationAgentArret.date_debut <= date_fin,
+                    AffectationAgentArret.date_debut <= window_end,
                     or_(
                         AffectationAgentArret.date_fin.is_(None),
-                        AffectationAgentArret.date_fin >= date_debut,
+                        AffectationAgentArret.date_fin >= window_start,
                     ),
                 )
                 .order_by(
@@ -322,9 +392,60 @@ async def generate_transports(
                     AffectationAgentArret.id.asc(),
                 )
             )
-        ).scalars().all()
-        for aff in aff_rows:
+        ).all()
+        for aff, arret_nom in aff_rows:
             affs_by_user.setdefault(aff.user_id, []).append(aff)
+            arret_nom_by_id[aff.arret_navette_id] = arret_nom
+
+        # Résolution des périodes de plans de roulement (est_quart) par agent
+        plan_rows = (
+            await db.execute(
+                select(
+                    AffectationAgentPoste.user_id,
+                    AffectationAgentPoste.date_debut,
+                    AffectationAgentPoste.date_fin,
+                    AffectationPlanPoste.date_debut,
+                    AffectationPlanPoste.date_fin,
+                    PlanRoulement.est_quart,
+                )
+                .join(
+                    AffectationPlanPoste,
+                    AffectationAgentPoste.equipe_poste_id
+                    == AffectationPlanPoste.equipe_poste_id,
+                )
+                .join(
+                    PlanRoulement,
+                    AffectationPlanPoste.plan_roulement_id == PlanRoulement.id,
+                )
+                .where(
+                    AffectationAgentPoste.user_id.in_(worked_user_ids),
+                    PlanRoulement.service_id == service_id,
+                    AffectationAgentPoste.date_debut <= window_end,
+                    or_(
+                        AffectationAgentPoste.date_fin.is_(None),
+                        AffectationAgentPoste.date_fin >= window_start,
+                    ),
+                    AffectationPlanPoste.date_debut <= window_end,
+                    or_(
+                        AffectationPlanPoste.date_fin.is_(None),
+                        AffectationPlanPoste.date_fin >= window_start,
+                    ),
+                )
+            )
+        ).all()
+        for uid, ap_deb, ap_fin, pp_deb, pp_fin, est_quart in plan_rows:
+            eff_deb = max(ap_deb, pp_deb)
+            if ap_fin is None:
+                eff_fin = pp_fin
+            elif pp_fin is None:
+                eff_fin = ap_fin
+            else:
+                eff_fin = min(ap_fin, pp_fin)
+            if eff_fin is not None and eff_fin < eff_deb:
+                continue
+            plan_ranges_by_user.setdefault(uid, []).append(
+                (eff_deb, eff_fin, bool(est_quart))
+            )
 
         trajets = (
             await db.execute(
@@ -436,6 +557,10 @@ async def generate_transports(
             for pid, p_obj in parents_by_id.items():
                 specs_by_id.setdefault(pid, _build_spec(p_obj))
 
+            # Priorité relais partagés :
+            # - vers_centrale : trajets fille d'abord (ex. KOUTIO-PE à MACDO Koutio)
+            # - vers_domicile : trajets parent d'abord (ex. PE-KOUTIO à MACDO Koutio)
+            computed_trajets: list[tuple[Trajet, list[int], list[Any]]] = []
             for trajet in trajets:
                 spec = specs_by_id[trajet.id]
                 p_ids = parent_ids_by_enfant.get(trajet.id, [])
@@ -446,7 +571,20 @@ async def generate_transports(
                     spec, parent_specs=parent_specs
                 )
                 if eff_horaires:
-                    # Correspondance exacte uniquement (A4) : ne pas inscrire dans le fallback legacy.
+                    has_scheduled_trajets = True
+                computed_trajets.append((trajet, p_ids, eff_horaires))
+
+            ordered_for_match = sorted(
+                computed_trajets,
+                key=lambda item: (
+                    (0 if item[1] else 1)
+                    if item[0].direction == DirectionTrajet.vers_centrale
+                    else (0 if not item[1] else 1),
+                    item[0].id,
+                ),
+            )
+            for trajet, _p_ids, eff_horaires in ordered_for_match:
+                if eff_horaires:
                     for h in eff_horaires:
                         mkey = time_minute_key(h.heure_sur_site)
                         for p in h.passages_arrets:
@@ -455,6 +593,7 @@ async def generate_transports(
                                 (trajet.id, p.heure_passage),
                             )
                 else:
+                    spec = specs_by_id[trajet.id]
                     for stop in spec.stops:
                         legacy_by_dir_arret.setdefault(
                             (trajet.direction, stop.arret_navette_id), trajet
@@ -462,98 +601,195 @@ async def generate_transports(
 
     total_targeted = 0
     skipped_no_arret = 0
+    skipped_no_trajet = 0
+    unmatched_samples: list[str] = []
     targets: dict[TransportKey, _TargetTransport] = {}
 
     for uid in sorted(worked_user_ids):
         u_days = worked_days[uid]
         u_affs = affs_by_user.get(uid, [])
-        in_range_days = sorted(d for d in u_days if date_debut <= d <= date_fin)
-        for day in in_range_days:
-            need_aller = (day - timedelta(days=1)) not in u_days
-            need_retour = (day + timedelta(days=1)) not in u_days
-            if not need_aller and not need_retour:
-                continue
+        u_plan_ranges = plan_ranges_by_user.get(uid, [])
+        candidate_days = sorted(
+            d for d in u_days if trigger_window_start <= d <= date_fin
+        )
 
-            active_arret_id: int | None = None
-            for aff in u_affs:
-                if aff.date_debut <= day and (
-                    aff.date_fin is None or aff.date_fin >= day
-                ):
-                    active_arret_id = aff.arret_navette_id
-                    break
-
+        for day in candidate_days:
             day_slots = slots_by_user_day.get((uid, day), [])
-            day_slots.sort(key=lambda s: (s.start_dt, s.end_dt, s.assign_id))
+            if not day_slots:
+                continue
+            first_slot = min(day_slots, key=lambda s: (s.start_dt, s.end_dt, s.assign_id))
+            last_slot = max(day_slots, key=lambda s: (s.end_dt, s.start_dt, s.assign_id))
 
-            if need_aller:
-                total_targeted += 1
-                if active_arret_id is None:
-                    skipped_no_arret += 1
+            prev_day = day - timedelta(days=1)
+            next_day = day + timedelta(days=1)
+            prev_day_on_site = prev_day in u_days
+            next_day_on_site = next_day in u_days
+            prev_night_on_site = any(
+                s.demi_journee == DemiJournee.nuit
+                for s in slots_by_user_day.get((uid, prev_day), [])
+            )
+            this_night_on_site = any(
+                s.demi_journee == DemiJournee.nuit for s in day_slots
+            )
+            is_quart = _is_user_quart_on_day(u_plan_ranges, day)
+
+            # Aller (vers_centrale)
+            aller_date = day
+            aller_time = first_slot.start_time
+            if date_debut <= aller_date <= date_fin:
+                if is_quart:
+                    need_aller = not prev_day_on_site
                 else:
-                    slot_time = day_slots[0].start_time
-                    matched = exact_match.get(
-                        (
-                            DirectionTrajet.vers_centrale,
-                            active_arret_id,
-                            time_minute_key(slot_time),
-                        )
+                    need_aller = (not prev_day_on_site) or (
+                        not prev_night_on_site
+                        and time_minute_key(aller_time) == (7, 45)
                     )
-                    if matched is not None:
-                        trajet_id, heure = matched
+                if need_aller:
+                    total_targeted += 1
+                    active_arret_id = _find_active_arret(u_affs, aller_date)
+                    if active_arret_id is None:
+                        skipped_no_arret += 1
                     else:
-                        legacy = legacy_by_dir_arret.get(
-                            (DirectionTrajet.vers_centrale, active_arret_id)
+                        matched = exact_match.get(
+                            (
+                                DirectionTrajet.vers_centrale,
+                                active_arret_id,
+                                time_minute_key(aller_time),
+                            )
                         )
-                        trajet_id = legacy.id if legacy is not None else None
-                        heure = (
-                            legacy.heure_depart
-                            if legacy is not None and legacy.heure_depart is not None
-                            else slot_time
-                        )
-                    targets[(uid, day, TypeTransport.aller)] = _TargetTransport(
-                        user_id=uid,
-                        service_id=service_id,
-                        date=day,
-                        type=TypeTransport.aller,
-                        arret_navette_id=active_arret_id,
-                        trajet_id=trajet_id,
-                        heure_estimee=heure,
-                    )
+                        if matched is not None:
+                            trajet_id, heure = matched
+                            targets[(uid, aller_date, TypeTransport.aller)] = (
+                                _TargetTransport(
+                                    user_id=uid,
+                                    service_id=service_id,
+                                    date=aller_date,
+                                    type=TypeTransport.aller,
+                                    arret_navette_id=active_arret_id,
+                                    trajet_id=trajet_id,
+                                    heure_estimee=heure,
+                                    heure_sur_site=aller_time,
+                                    display_date=day,
+                                    display_demi_journee=first_slot.demi_journee,
+                                )
+                            )
+                        elif has_scheduled_trajets:
+                            skipped_no_trajet += 1
+                            if len(unmatched_samples) < _MAX_UNMATCHED_SAMPLES:
+                                unmatched_samples.append(
+                                    f"{aller_date.strftime('%d/%m/%Y')} Aller "
+                                    f"{aller_time.strftime('%H:%M')} — "
+                                    f"{user_labels.get(uid, f'#{uid}')} "
+                                    f"({arret_nom_by_id.get(active_arret_id, '?')})"
+                                )
+                        else:
+                            legacy = legacy_by_dir_arret.get(
+                                (DirectionTrajet.vers_centrale, active_arret_id)
+                            )
+                            trajet_id = legacy.id if legacy is not None else None
+                            heure = (
+                                legacy.heure_depart
+                                if legacy is not None and legacy.heure_depart is not None
+                                else aller_time
+                            )
+                            targets[(uid, aller_date, TypeTransport.aller)] = (
+                                _TargetTransport(
+                                    user_id=uid,
+                                    service_id=service_id,
+                                    date=aller_date,
+                                    type=TypeTransport.aller,
+                                    arret_navette_id=active_arret_id,
+                                    trajet_id=trajet_id,
+                                    heure_estimee=heure,
+                                    heure_sur_site=aller_time,
+                                    display_date=day,
+                                    display_demi_journee=first_slot.demi_journee,
+                                )
+                            )
 
-            if need_retour:
-                total_targeted += 1
-                if active_arret_id is None:
-                    skipped_no_arret += 1
+            # Retour (vers_domicile)
+            retour_date = last_slot.end_dt.date()
+            retour_time = last_slot.end_time
+            if date_debut <= retour_date <= date_fin:
+                active_arret_id = _find_active_arret(
+                    u_affs, retour_date, fallback_day=day
+                )
+                if is_quart:
+                    need_retour = not next_day_on_site
                 else:
-                    slot_time = day_slots[-1].end_time
-                    matched = exact_match.get(
-                        (
+                    is_daytime_departure = time(7, 1) <= retour_time <= time(18, 59)
+                    need_retour = (not next_day_on_site) or (
+                        not this_night_on_site
+                        and is_daytime_departure
+                        and active_arret_id is not None
+                        and (
                             DirectionTrajet.vers_domicile,
                             active_arret_id,
-                            time_minute_key(slot_time),
+                            time_minute_key(retour_time),
                         )
+                        in exact_match
                     )
-                    if matched is not None:
-                        trajet_id, heure = matched
+                if need_retour:
+                    total_targeted += 1
+                    if active_arret_id is None:
+                        skipped_no_arret += 1
                     else:
-                        legacy = legacy_by_dir_arret.get(
-                            (DirectionTrajet.vers_domicile, active_arret_id)
+                        matched = exact_match.get(
+                            (
+                                DirectionTrajet.vers_domicile,
+                                active_arret_id,
+                                time_minute_key(retour_time),
+                            )
                         )
-                        trajet_id = legacy.id if legacy is not None else None
-                        heure = (
-                            legacy.heure_depart
-                            if legacy is not None and legacy.heure_depart is not None
-                            else slot_time
-                        )
-                    targets[(uid, day, TypeTransport.retour)] = _TargetTransport(
-                        user_id=uid,
-                        service_id=service_id,
-                        date=day,
-                        type=TypeTransport.retour,
-                        arret_navette_id=active_arret_id,
-                        trajet_id=trajet_id,
-                        heure_estimee=heure,
-                    )
+                        if matched is not None:
+                            trajet_id, heure = matched
+                            targets[(uid, retour_date, TypeTransport.retour)] = (
+                                _TargetTransport(
+                                    user_id=uid,
+                                    service_id=service_id,
+                                    date=retour_date,
+                                    type=TypeTransport.retour,
+                                    arret_navette_id=active_arret_id,
+                                    trajet_id=trajet_id,
+                                    heure_estimee=heure,
+                                    heure_sur_site=retour_time,
+                                    display_date=day,
+                                    display_demi_journee=last_slot.demi_journee,
+                                )
+                            )
+                        elif has_scheduled_trajets:
+                            skipped_no_trajet += 1
+                            if len(unmatched_samples) < _MAX_UNMATCHED_SAMPLES:
+                                unmatched_samples.append(
+                                    f"{retour_date.strftime('%d/%m/%Y')} Retour "
+                                    f"{retour_time.strftime('%H:%M')} — "
+                                    f"{user_labels.get(uid, f'#{uid}')} "
+                                    f"({arret_nom_by_id.get(active_arret_id, '?')})"
+                                )
+                        else:
+                            legacy = legacy_by_dir_arret.get(
+                                (DirectionTrajet.vers_domicile, active_arret_id)
+                            )
+                            trajet_id = legacy.id if legacy is not None else None
+                            heure = (
+                                legacy.heure_depart
+                                if legacy is not None and legacy.heure_depart is not None
+                                else retour_time
+                            )
+                            targets[(uid, retour_date, TypeTransport.retour)] = (
+                                _TargetTransport(
+                                    user_id=uid,
+                                    service_id=service_id,
+                                    date=retour_date,
+                                    type=TypeTransport.retour,
+                                    arret_navette_id=active_arret_id,
+                                    trajet_id=trajet_id,
+                                    heure_estimee=heure,
+                                    heure_sur_site=retour_time,
+                                    display_date=day,
+                                    display_demi_journee=last_slot.demi_journee,
+                                )
+                            )
 
     # Chargement des transports existants sur [date_debut, date_fin] dans le périmètre
     existing_by_key: dict[TransportKey, Transport] = {}
@@ -603,6 +839,9 @@ async def generate_transports(
                 existing.arret_navette_id != target.arret_navette_id
                 or existing.trajet_id != target.trajet_id
                 or existing.heure_estimee != target.heure_estimee
+                or existing.heure_sur_site != target.heure_sur_site
+                or existing.display_date != target.display_date
+                or existing.display_demi_journee != target.display_demi_journee
                 or existing.is_manual is not False
                 or existing.statut != TransportStatut.planifie
             )
@@ -612,6 +851,9 @@ async def generate_transports(
                     existing.arret_navette_id = target.arret_navette_id
                     existing.trajet_id = target.trajet_id
                     existing.heure_estimee = target.heure_estimee
+                    existing.heure_sur_site = target.heure_sur_site
+                    existing.display_date = target.display_date
+                    existing.display_demi_journee = target.display_demi_journee
                     existing.statut = TransportStatut.planifie
                     existing.is_manual = False
                     existing.commentaire = None
@@ -636,6 +878,9 @@ async def generate_transports(
                     trajet_id=target.trajet_id,
                     statut=TransportStatut.planifie,
                     heure_estimee=target.heure_estimee,
+                    heure_sur_site=target.heure_sur_site,
+                    display_date=target.display_date,
+                    display_demi_journee=target.display_demi_journee,
                     is_manual=False,
                 )
             )
@@ -659,5 +904,7 @@ async def generate_transports(
         "to_delete": to_delete,
         "preserved": preserved,
         "skipped_no_arret": skipped_no_arret,
+        "skipped_no_trajet": skipped_no_trajet,
+        "unmatched_samples": unmatched_samples,
         "total_targeted": total_targeted,
     }
