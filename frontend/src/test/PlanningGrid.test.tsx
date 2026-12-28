@@ -4,7 +4,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppRoutes } from "../App";
 import { AuthProvider } from "../context/AuthContext";
 import CalendarGrid from "../components/planning/CalendarGrid";
-import { computeHalfDayGeometry } from "../components/planning/slotGeometry";
+import {
+  computeHalfDayGeometry,
+  sliceAssignmentToHalfDaySegments,
+} from "../components/planning/slotGeometry";
 import type { AuthUser, TokenResponse } from "../lib/api";
 import type { PlanningGrid, PlanningMeta } from "../lib/planningApi";
 
@@ -1983,7 +1986,89 @@ describe("Planning PE — Grille planning basique", () => {
     });
   });
 
-  it("affiche AS (18:45–07:00) et AD (16:15–07:45) en plein cadre dans la case N et rogne un libellé de département très long sans agrandir la ligne", () => {
+  it("projette les créneaux débordants sur chaque demi-journée à leur heure réelle (sliceAssignmentToHalfDaySegments)", () => {
+    const adSegments = sliceAssignmentToHalfDaySegments({
+      date: "2026-01-23",
+      demi_journee: "19-07",
+      heure_debut: "16:15:00",
+      heure_fin: "07:45:00",
+    });
+    expect(adSegments).toHaveLength(3);
+    expect(adSegments[0]).toMatchObject({
+      date: "2026-01-23",
+      demiJournee: "07-19",
+      heureDebut: "16:15",
+      heureFin: "19:00",
+      durationMinutes: 165,
+      isSpillover: true,
+    });
+    expect(adSegments[0].leftPercent).toBeCloseTo((555 / 720) * 100, 3);
+    expect(adSegments[0].widthPercent).toBeCloseTo((165 / 720) * 100, 3);
+
+    expect(adSegments[1]).toMatchObject({
+      date: "2026-01-23",
+      demiJournee: "19-07",
+      heureDebut: "19:00",
+      heureFin: "07:00",
+      leftPercent: 0,
+      widthPercent: 100,
+      durationMinutes: 720,
+      isSpillover: false,
+    });
+
+    expect(adSegments[2]).toMatchObject({
+      date: "2026-01-24",
+      demiJournee: "07-19",
+      heureDebut: "07:00",
+      heureFin: "07:45",
+      leftPercent: 0,
+      widthPercent: 6.25,
+      durationMinutes: 45,
+      isSpillover: true,
+    });
+
+    const asSegments = sliceAssignmentToHalfDaySegments({
+      date: "2026-01-05",
+      demi_journee: "19-07",
+      heure_debut: "18:45:00",
+      heure_fin: "07:00:00",
+    });
+    expect(asSegments).toHaveLength(2);
+    expect(asSegments[0]).toMatchObject({
+      date: "2026-01-05",
+      demiJournee: "07-19",
+      heureDebut: "18:45",
+      heureFin: "19:00",
+      isSpillover: true,
+    });
+    expect(asSegments[1]).toMatchObject({
+      date: "2026-01-05",
+      demiJournee: "19-07",
+      heureDebut: "19:00",
+      heureFin: "07:00",
+      isSpillover: false,
+    });
+
+    const jt01Segments = sliceAssignmentToHalfDaySegments({
+      date: "2026-01-05",
+      demi_journee: "07-19",
+      heure_debut: "07:45:00",
+      heure_fin: "18:45:00",
+    });
+    expect(jt01Segments).toHaveLength(1);
+    expect(jt01Segments[0].isSpillover).toBe(false);
+
+    const ntc01Segments = sliceAssignmentToHalfDaySegments({
+      date: "2026-01-05",
+      demi_journee: "19-07",
+      heure_debut: "19:00:00",
+      heure_fin: "07:00:00",
+    });
+    expect(ntc01Segments).toHaveLength(1);
+    expect(ntc01Segments[0].isSpillover).toBe(false);
+  });
+
+  it("affiche les débordements AS/AD aux bonnes heures (clic éditant l'origine) et garde le libellé département visible et tronqué dans le flux", () => {
     const longDeptName =
       "Département Maintenance Opérationnelle et Conduite Très Longue Désignation";
     const grid = makeGrid({
@@ -2046,29 +2131,53 @@ describe("Planning PE — Grille planning basique", () => {
       ],
     });
 
-    render(<CalendarGrid grid={grid} onCellClick={vi.fn()} />);
+    const onCellClick = vi.fn();
+    render(<CalendarGrid grid={grid} onCellClick={onCellClick} />);
+
+    // AS (18:45–07:00 le 05/01) : débordement 18:45–19:00 collé à droite en 05/01 J + plein cadre en 05/01 N
+    const asSpillBtn = screen.getByRole("button", {
+      name: "Marc Durand - 05/01/2026 - 07-19 - AS (18:45–19:00)",
+    });
+    expect(asSpillBtn.style.right).toBe("0%");
+    expect(parseFloat(asSpillBtn.style.width)).toBeCloseTo((15 / 720) * 100, 3);
 
     const asBtn = screen.getByRole("button", { name: "Marc Durand - 05/01/2026 - 19-07 - AS" });
     expect(asBtn.style.left).toBe("0%");
     expect(asBtn.style.width).toBe("100%");
     expect(within(asBtn).getByText("AS")).toBeInTheDocument();
 
+    // AD (16:15–07:45 le 06/01) : 16:15–19:00 sur 06/01 J + plein cadre sur 06/01 N + 07:00–07:45 sur 07/01 J
+    const adPreSpillBtn = screen.getByRole("button", {
+      name: "Marc Durand - 06/01/2026 - 07-19 - AD (16:15–19:00)",
+    });
+    expect(parseFloat(adPreSpillBtn.style.left)).toBeCloseTo((555 / 720) * 100, 2);
+    expect(parseFloat(adPreSpillBtn.style.width)).toBeCloseTo((165 / 720) * 100, 2);
+
     const adBtn = screen.getByRole("button", { name: "Marc Durand - 06/01/2026 - 19-07 - AD" });
     expect(adBtn.style.left).toBe("0%");
     expect(adBtn.style.width).toBe("100%");
     expect(within(adBtn).getByText("AD")).toBeInTheDocument();
 
+    const adPostSpillBtn = screen.getByRole("button", {
+      name: "Marc Durand - 07/01/2026 - 07-19 - AD (07:00–07:45)",
+    });
+    expect(adPostSpillBtn.style.left).toBe("0%");
+    expect(parseFloat(adPostSpillBtn.style.width)).toBeCloseTo(6.25, 2);
+
+    // Cliquer sur le débordement AD 16:15–19:00 ouvre l'édition sur l'assignment d'origine (06/01 19-07)
+    fireEvent.click(adPreSpillBtn);
+    expect(onCellClick).toHaveBeenCalledTimes(1);
+    expect(onCellClick.mock.calls[0][1]).toBe("2026-01-06");
+    expect(onCellClick.mock.calls[0][2]).toBe("19-07");
+    expect(onCellClick.mock.calls[0][3]).toMatchObject({ id: 302, type_horaire_code: "AD" });
+
+    // Libellé département dans le flux normal (pas absolute) avec maxHeight explicite = 22px pour 1 ligne
     const deptLabel = screen.getByText(longDeptName);
     const deptTd = deptLabel.closest("td")!;
     expect(deptTd).toHaveAttribute("title", longDeptName);
-    expect(deptTd.className).toContain("overflow-hidden");
-
-    const deptOverlay = deptLabel.parentElement!;
-    expect(deptOverlay.className).toContain("absolute");
-    expect(deptOverlay.className).toContain("inset-0");
-    expect(deptOverlay.className).toContain("overflow-hidden");
-
-    expect(deptLabel.className).toContain("max-h-full");
+    const deptWrapper = deptLabel.parentElement!;
+    expect(deptWrapper.className).not.toContain("absolute");
+    expect(deptLabel.style.maxHeight).toBe("22px");
     expect(deptLabel.className).toContain("overflow-hidden");
     expect(deptLabel.className).toContain("text-ellipsis");
     expect(deptLabel.className).toContain("whitespace-nowrap");

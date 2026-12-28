@@ -10,6 +10,104 @@ export interface HalfDayGeometry {
   endOffsetMin: number;
 }
 
+export interface HalfDaySegment {
+  date: string;
+  demiJournee: DemiJournee;
+  heureDebut: string;
+  heureFin: string;
+  leftPercent: number;
+  widthPercent: number;
+  durationMinutes: number;
+  startOffsetMin: number;
+  endOffsetMin: number;
+  isSpillover: boolean;
+}
+
+function formatAbsMinutesToHhMm(absMin: number): string {
+  const mod = ((absMin % 1440) + 1440) % 1440;
+  const hh = String(Math.floor(mod / 60)).padStart(2, "0");
+  const mm = String(mod % 60).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
+export function sliceAssignmentToHalfDaySegments(
+  assignment: Pick<PlanningCellAssignment, "date" | "demi_journee" | "heure_debut" | "heure_fin">,
+): HalfDaySegment[] {
+  const fullSegment: HalfDaySegment = {
+    date: assignment.date,
+    demiJournee: assignment.demi_journee,
+    heureDebut: assignment.heure_debut
+      ? assignment.heure_debut.slice(0, 5)
+      : assignment.demi_journee === "19-07"
+        ? "19:00"
+        : "07:00",
+    heureFin: assignment.heure_fin
+      ? assignment.heure_fin.slice(0, 5)
+      : assignment.demi_journee === "19-07"
+        ? "07:00"
+        : "19:00",
+    leftPercent: 0,
+    widthPercent: 100,
+    durationMinutes: HALF_DAY_MINUTES,
+    startOffsetMin: 0,
+    endOffsetMin: HALF_DAY_MINUTES,
+    isSpillover: false,
+  };
+
+  if (!assignment.heure_debut || !assignment.heure_fin) {
+    return [fullSegment];
+  }
+
+  const startMin = parseTimeToMinutes(assignment.heure_debut);
+  const endMin = parseTimeToMinutes(assignment.heure_fin);
+  if (startMin === null || endMin === null) {
+    return [fullSegment];
+  }
+
+  const startAbs =
+    assignment.demi_journee === "19-07" && startMin < 420
+      ? startMin + 1440
+      : startMin;
+  const shiftDuration =
+    endMin <= startMin ? endMin + 1440 - startMin : endMin - startMin;
+  const endAbs = startAbs + shiftDuration;
+
+  const segments: HalfDaySegment[] = [];
+  let cur = startAbs;
+  while (cur < endAbs) {
+    const h = Math.floor((cur - 420) / 720);
+    const winStart = 420 + h * 720;
+    const winEnd = winStart + HALF_DAY_MINUTES;
+    const segEnd = Math.min(endAbs, winEnd);
+    const dayOffset = Math.floor(h / 2);
+    const isNight = ((h % 2) + 2) % 2 === 1;
+    const segDate =
+      dayOffset === 0 ? assignment.date : addDaysIso(assignment.date, dayOffset);
+    const segDj: DemiJournee = isNight ? "19-07" : "07-19";
+    const startOffsetMin = cur - winStart;
+    const endOffsetMin = segEnd - winStart;
+    const durationMinutes = endOffsetMin - startOffsetMin;
+
+    segments.push({
+      date: segDate,
+      demiJournee: segDj,
+      heureDebut: formatAbsMinutesToHhMm(cur),
+      heureFin: formatAbsMinutesToHhMm(segEnd),
+      leftPercent: (startOffsetMin / HALF_DAY_MINUTES) * 100,
+      widthPercent: (durationMinutes / HALF_DAY_MINUTES) * 100,
+      durationMinutes,
+      startOffsetMin,
+      endOffsetMin,
+      isSpillover:
+        segDate !== assignment.date || segDj !== assignment.demi_journee,
+    });
+
+    cur = segEnd;
+  }
+
+  return segments.length > 0 ? segments : [fullSegment];
+}
+
 export interface CellEffectiveWorkSummary {
   totalEffectiveMinutes: number;
   overtimeMinutes: number;

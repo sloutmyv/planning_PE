@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { Bus } from "lucide-react";
 import type {
@@ -15,6 +15,8 @@ import {
   computeGroupDateTimeRange,
   computeHalfDayGeometry,
   formatDurationHours,
+  sliceAssignmentToHalfDaySegments,
+  type HalfDaySegment,
 } from "./slotGeometry";
 
 const STICKY_WIDTH = 362; // 26 (Département) + 96 (Équipe) + 105 (Poste) + 135 (Agent)
@@ -124,6 +126,11 @@ interface MergedSpanInfo {
   startIdx: number;
   endIdx: number;
   assignments: PlanningCellAssignment[];
+}
+
+interface PositionedCellSegment {
+  assignment: PlanningCellAssignment;
+  segment: HalfDaySegment;
 }
 
 interface HoveredTooltipState {
@@ -409,6 +416,27 @@ export default function CalendarGrid({
     return maps;
   }, [grid.rows]);
 
+  const rowSegmentMaps = useMemo(() => {
+    const maps = new Map<string, Map<string, PositionedCellSegment[]>>();
+    for (const row of grid.rows) {
+      const rowKey = getRowKey(row);
+      const segMap = new Map<string, PositionedCellSegment[]>();
+      for (const assignment of row.assignments) {
+        for (const segment of sliceAssignmentToHalfDaySegments(assignment)) {
+          const key = `${segment.date}|${segment.demiJournee}`;
+          const existing = segMap.get(key);
+          if (existing) {
+            existing.push({ assignment, segment });
+          } else {
+            segMap.set(key, [{ assignment, segment }]);
+          }
+        }
+      }
+      maps.set(rowKey, segMap);
+    }
+    return maps;
+  }, [grid.rows]);
+
   const rowDayMaps = useMemo(() => {
     const maps = new Map<string, Map<string, PlanningCellAssignment[]>>();
     for (const row of grid.rows) {
@@ -580,6 +608,7 @@ export default function CalendarGrid({
           {grid.rows.map((row, rowIndex) => {
             const rowKey = getRowKey(row);
             const cellMap = rowAssignmentMaps.get(rowKey);
+            const segmentMap = rowSegmentMaps.get(rowKey);
             const mergedSpans = rowMergedSpans.get(rowKey);
             const transportDayMap = rowTransportDayMaps.get(rowKey);
             const fullName = `${row.prenom} ${row.nom}`;
@@ -626,8 +655,14 @@ export default function CalendarGrid({
                   highlightTypeHoraireId !== null &&
                   first.type_horaire_id !== highlightTypeHoraireId;
 
-                // Collecter les autres créneaux ne faisant pas partie de ce groupe sur [startIdx..endIdx]
+                // Collecter les autres segments ne faisant pas partie de ce groupe sur [startIdx..endIdx]
+                const otherSegments: {
+                  assignment: PlanningCellAssignment;
+                  segment: HalfDaySegment;
+                  localIdx: number;
+                }[] = [];
                 const otherAssignments: { assignment: PlanningCellAssignment; localIdx: number }[] = [];
+                const seenOtherIds = new Set<number>();
                 const distinctDays: DayDescriptor[] = [];
                 const seenDayIso = new Set<string>();
                 for (let s = merged.startIdx; s <= merged.endIdx; s += 1) {
@@ -636,13 +671,21 @@ export default function CalendarGrid({
                     seenDayIso.add(slotItem.day.iso);
                     distinctDays.push(slotItem.day);
                   }
-                  const slotList = cellMap?.get(slotItem.key) ?? [];
-                  for (const item of slotList) {
+                  const segList = segmentMap?.get(slotItem.key) ?? [];
+                  for (const { assignment: item, segment } of segList) {
                     if (item.custom_group_id !== merged.groupId) {
-                      otherAssignments.push({
+                      otherSegments.push({
                         assignment: item,
+                        segment,
                         localIdx: s - merged.startIdx,
                       });
+                      if (!seenOtherIds.has(item.id)) {
+                        seenOtherIds.add(item.id);
+                        otherAssignments.push({
+                          assignment: item,
+                          localIdx: s - merged.startIdx,
+                        });
+                      }
                     }
                   }
                 }
@@ -789,14 +832,9 @@ export default function CalendarGrid({
                         </div>
                       )}
 
-                      {otherAssignments.map(({ assignment: other, localIdx }) => {
-                        const geom = computeHalfDayGeometry(
-                          other.demi_journee,
-                          other.heure_debut,
-                          other.heure_fin,
-                        );
-                        const oLeft = ((localIdx * 720 + geom.startOffsetMin) / totalSpanMin) * 100;
-                        const oWidth = (geom.durationMinutes / totalSpanMin) * 100;
+                      {otherSegments.map(({ assignment: other, segment, localIdx }) => {
+                        const oLeft = ((localIdx * 720 + segment.startOffsetMin) / totalSpanMin) * 100;
+                        const oWidth = (segment.durationMinutes / totalSpanMin) * 100;
                         const oPx = (oWidth / 100) * (K * 42);
                         const oDimmed =
                           highlightTypeHoraireId !== null &&
@@ -804,20 +842,25 @@ export default function CalendarGrid({
                         const oZClass =
                           other.type_horaire_code.toUpperCase() === "HS" ? "z-[15]" : "z-10";
                         const oSlotDay = visibleSlots[merged.startIdx + localIdx].day;
-                        const oCellList = cellMap?.get(`${other.date}|${other.demi_journee}`) ?? [];
-                        const oAria = `${fullName} - ${oSlotDay.displayDate} - ${other.demi_journee} - ${other.type_horaire_code}`;
+                        const oSlotDj = visibleSlots[merged.startIdx + localIdx].slot.value;
+                        const oCellList = cellMap?.get(`${other.date}|${other.demi_journee}`) ?? [other];
+                        const oAria = segment.isSpillover
+                          ? `${fullName} - ${oSlotDay.displayDate} - ${oSlotDj} - ${other.type_horaire_code} (${segment.heureDebut}–${segment.heureFin})`
+                          : `${fullName} - ${oSlotDay.displayDate} - ${other.demi_journee} - ${other.type_horaire_code}`;
+                        const oKey = `${other.id}-${segment.date}-${segment.demiJournee}-${segment.startOffsetMin}`;
+                        const oStyle: CSSProperties = {
+                          left: `${oLeft}%`,
+                          width: `${oWidth}%`,
+                          minWidth: segment.widthPercent < 10 ? "2px" : "4px",
+                        };
 
                         if (onCellClick) {
                           return (
                             <button
-                              key={other.id}
+                              key={oKey}
                               type="button"
                               aria-label={oAria}
-                              style={{
-                                left: `${oLeft}%`,
-                                width: `${oWidth}%`,
-                                minWidth: "4px",
-                              }}
+                              style={oStyle}
                               onClick={() => {
                                 const peerGroup = other.custom_group_id
                                   ? row.assignments.filter(
@@ -840,6 +883,7 @@ export default function CalendarGrid({
                                 dimmed={oDimmed}
                                 widthPercent={oWidth}
                                 effectivePx={oPx}
+                                showYellowDot={segment.isSpillover ? false : undefined}
                                 disableNativeTitle
                               />
                             </button>
@@ -848,13 +892,9 @@ export default function CalendarGrid({
 
                         return (
                           <div
-                            key={other.id}
+                            key={oKey}
                             aria-label={oAria}
-                            style={{
-                              left: `${oLeft}%`,
-                              width: `${oWidth}%`,
-                              minWidth: "4px",
-                            }}
+                            style={oStyle}
                             className={`absolute inset-y-0 ${oZClass} px-[0.5px]`}
                           >
                             <ShiftBadge
@@ -862,6 +902,7 @@ export default function CalendarGrid({
                               dimmed={oDimmed}
                               widthPercent={oWidth}
                               effectivePx={oPx}
+                              showYellowDot={segment.isSpillover ? false : undefined}
                               disableNativeTitle
                             />
                           </div>
@@ -877,7 +918,17 @@ export default function CalendarGrid({
 
               const { day, slot } = visibleSlots[vsIdx];
               const isHoliday = holidaysByIso.has(day.iso);
-              const cellAssignments = cellMap?.get(`${day.iso}|${slot.value}`) ?? [];
+              const cellSlotKey = `${day.iso}|${slot.value}`;
+              const nativeCellAssignments = cellMap?.get(cellSlotKey) ?? [];
+              const cellSegments = segmentMap?.get(cellSlotKey) ?? [];
+              const seenTooltipIds = new Set<number>();
+              const tooltipCellAssignments: PlanningCellAssignment[] = [];
+              for (const { assignment } of cellSegments) {
+                if (!seenTooltipIds.has(assignment.id)) {
+                  seenTooltipIds.add(assignment.id);
+                  tooltipCellAssignments.push(assignment);
+                }
+              }
               const cellKey = `${rowKey}|${day.iso}|${slot.value}`;
               const dayTransports =
                 slot.value === "07-19" ? (transportDayMap?.get(day.iso) ?? []) : [];
@@ -906,7 +957,7 @@ export default function CalendarGrid({
                       rowKey,
                       day,
                       slot,
-                      cellAssignments,
+                      cellAssignments: tooltipCellAssignments,
                     });
                   }}
                   onMouseLeave={clearTooltip}
@@ -922,7 +973,7 @@ export default function CalendarGrid({
                       <Bus className="h-2 w-2" aria-hidden="true" />
                     </span>
                   )}
-                  {cellAssignments.length === 0 ? (
+                  {cellSegments.length === 0 ? (
                     onCellClick ? (
                       <button
                         type="button"
@@ -945,50 +996,56 @@ export default function CalendarGrid({
                           type="button"
                           aria-label={`${fullName} - ${day.displayDate} - ${slot.value} - Ajouter sur zone libre`}
                           onClick={() =>
-                            handleCellClick(row, day.iso, slot.value, null, cellAssignments)
+                            handleCellClick(row, day.iso, slot.value, null, nativeCellAssignments)
                           }
                           className="absolute inset-0 z-0 rounded hover:bg-slate-200/50 focus:outline-none focus:ring-1 focus:ring-blue-500"
                         />
                       )}
 
-                      {cellAssignments.map((assignment) => {
-                        const { leftPercent, widthPercent } = computeHalfDayGeometry(
-                          slot.value,
-                          assignment.heure_debut,
-                          assignment.heure_fin,
-                        );
+                      {cellSegments.map(({ assignment, segment }) => {
                         const isDimmed =
                           highlightTypeHoraireId !== null &&
                           assignment.type_horaire_id !== highlightTypeHoraireId;
-                        const ariaLabel = `${fullName} - ${day.displayDate} - ${slot.value} - ${assignment.type_horaire_code}`;
+                        const ariaLabel = segment.isSpillover
+                          ? `${fullName} - ${day.displayDate} - ${slot.value} - ${assignment.type_horaire_code} (${segment.heureDebut}–${segment.heureFin})`
+                          : `${fullName} - ${day.displayDate} - ${slot.value} - ${assignment.type_horaire_code}`;
                         const zClass =
                           assignment.type_horaire_code.toUpperCase() === "HS"
                             ? "z-[15]"
                             : "z-10";
+                        const segKey = `${assignment.id}-${segment.date}-${segment.demiJournee}-${segment.startOffsetMin}`;
+                        const badgePositionStyle: CSSProperties =
+                          segment.endOffsetMin === 720 && segment.widthPercent < 10
+                            ? { right: "0%", width: `${segment.widthPercent}%`, minWidth: "2px" }
+                            : {
+                                left: `${segment.leftPercent}%`,
+                                width: `${segment.widthPercent}%`,
+                                minWidth: segment.widthPercent < 10 ? "2px" : "4px",
+                              };
 
                         if (onCellClick) {
                           return (
                             <button
-                              key={assignment.id}
+                              key={segKey}
                               type="button"
                               aria-label={ariaLabel}
-                              style={{
-                                left: `${leftPercent}%`,
-                                width: `${widthPercent}%`,
-                                minWidth: "4px",
-                              }}
+                              style={badgePositionStyle}
                               onClick={() => {
                                 const peerGroup = assignment.custom_group_id
                                   ? row.assignments.filter(
                                       (a) => a.custom_group_id === assignment.custom_group_id,
                                     )
                                   : [];
+                                const originCellAssignments =
+                                  cellMap?.get(`${assignment.date}|${assignment.demi_journee}`) ?? [
+                                    assignment,
+                                  ];
                                 handleCellClick(
                                   row,
-                                  day.iso,
-                                  slot.value,
+                                  assignment.date,
+                                  assignment.demi_journee,
                                   assignment,
-                                  cellAssignments,
+                                  originCellAssignments,
                                   peerGroup.length >= 2 ? peerGroup : undefined,
                                 );
                               }}
@@ -997,7 +1054,8 @@ export default function CalendarGrid({
                               <ShiftBadge
                                 assignment={assignment}
                                 dimmed={isDimmed}
-                                widthPercent={widthPercent}
+                                widthPercent={segment.widthPercent}
+                                showYellowDot={segment.isSpillover ? false : undefined}
                                 disableNativeTitle
                               />
                             </button>
@@ -1006,19 +1064,16 @@ export default function CalendarGrid({
 
                         return (
                           <div
-                            key={assignment.id}
+                            key={segKey}
                             aria-label={ariaLabel}
-                            style={{
-                              left: `${leftPercent}%`,
-                              width: `${widthPercent}%`,
-                              minWidth: "4px",
-                            }}
+                            style={badgePositionStyle}
                             className={`absolute inset-y-0 ${zClass} px-[0.5px]`}
                           >
                             <ShiftBadge
                               assignment={assignment}
                               dimmed={isDimmed}
-                              widthPercent={widthPercent}
+                              widthPercent={segment.widthPercent}
+                              showYellowDot={segment.isSpillover ? false : undefined}
                               disableNativeTitle
                             />
                           </div>
@@ -1030,7 +1085,7 @@ export default function CalendarGrid({
                           type="button"
                           aria-label={`Ajouter un créneau pour ${fullName} - ${day.displayDate} - ${slot.value}`}
                           onClick={() =>
-                            handleCellClick(row, day.iso, slot.value, null, cellAssignments)
+                            handleCellClick(row, day.iso, slot.value, null, nativeCellAssignments)
                           }
                           className="absolute right-0 top-1/2 -translate-y-1/2 z-20 inline-flex h-[16px] w-[14px] items-center justify-center rounded border border-dashed border-slate-400 bg-white/95 text-[10px] font-bold leading-none text-slate-600 opacity-0 group-hover/cell:opacity-100 focus:opacity-100 hover:border-blue-500 hover:bg-blue-50 hover:text-blue-700 transition-opacity focus:outline-none focus:ring-1 focus:ring-blue-500"
                         >
@@ -1060,10 +1115,13 @@ export default function CalendarGrid({
                   <td
                     rowSpan={deptSpan.rowSpan}
                     title={row.departement_nom ?? undefined}
-                    className={`sticky left-0 z-20 w-[26px] min-w-[26px] max-w-[26px] ${deptBottomBorder} border-r border-r-slate-200 bg-slate-50 p-0 text-center align-middle overflow-hidden`}
+                    className={`sticky left-0 z-20 w-[26px] min-w-[26px] max-w-[26px] ${deptBottomBorder} border-r border-r-slate-200 bg-slate-50 px-0 py-0.5 text-center align-middle`}
                   >
-                    <div className="absolute inset-0 flex items-center justify-center overflow-hidden py-0.5">
-                      <span className="block max-h-full overflow-hidden text-ellipsis whitespace-nowrap [writing-mode:vertical-rl] rotate-180 text-[10px] font-semibold uppercase tracking-wider text-slate-400 select-none leading-none">
+                    <div className="mx-auto flex items-center justify-center">
+                      <span
+                        style={{ maxHeight: `${Math.max(18, deptSpan.rowSpan * 26 - 4)}px` }}
+                        className="block overflow-hidden text-ellipsis whitespace-nowrap [writing-mode:vertical-rl] rotate-180 text-[10px] font-semibold uppercase tracking-wider text-slate-400 select-none leading-none"
+                      >
                         {deptSpan.label}
                       </span>
                     </div>
