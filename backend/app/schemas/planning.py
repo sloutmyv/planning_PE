@@ -138,6 +138,44 @@ class PlanningRegenerateOut(BaseModel):
     per_team: list[TeamRegenerateSummaryOut]
 
 
+class TeamClearSummaryOut(BaseModel):
+    equipe_id: int
+    equipe_nom: str
+    deleted: int
+    preserved: int
+
+
+class PlanningClearRequest(_MultiTeamPlanningRequest):
+    date_debut: datetime.date
+    date_fin: datetime.date
+    conserver_modifications: bool = True
+    dry_run: bool = False
+
+    @model_validator(mode="after")
+    def validate_period(self) -> "PlanningClearRequest":
+        if self.date_fin < self.date_debut:
+            raise ValueError(
+                "La date de fin doit être postérieure ou égale à la date de début"
+            )
+        if (self.date_fin - self.date_debut).days > 730:
+            raise ValueError(
+                "La période d'effacement ne peut pas dépasser 730 jours"
+            )
+        return self
+
+
+class PlanningClearOut(BaseModel):
+    equipe_id: int | None
+    equipe_ids: list[int]
+    date_debut: datetime.date
+    date_fin: datetime.date
+    conserver_modifications: bool
+    dry_run: bool
+    deleted: int
+    preserved: int
+    per_team: list[TeamClearSummaryOut]
+
+
 class AssignmentOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

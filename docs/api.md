@@ -481,6 +481,56 @@ Régénérer (ou prévisualiser avec `dry_run: true`) le planning d'une ou plusi
 }
 ```
 
+### POST /planning/clear
+
+Effacer (ou prévisualiser avec `dry_run: true`) les créneaux de planning d'une ou plusieurs équipes entre deux dates (`date_debut` et `date_fin` incluses, plage maximale de `730` jours).
+
+**Droits** : contrôle d'écriture équipe/service sur chaque équipe ciblée, identique à `POST /planning/generate`.
+
+**Body** :
+```json
+{
+  "equipe_ids": [5, 6],
+  "date_debut": "2026-12-01",
+  "date_fin": "2026-12-31",
+  "conserver_modifications": true,
+  "dry_run": true
+}
+```
+
+**Règles métier** :
+- Si `conserver_modifications = true` (défaut), seuls les créneaux auto-générés (`is_manual = false`) sont supprimés ; les créneaux manuels sont comptabilisés dans `preserved`.
+- Si `conserver_modifications = false`, tous les créneaux de la période pour les équipes ciblées sont supprimés.
+- Si `dry_run = true`, aucune suppression n'est effectuée en base.
+
+**Response 200** :
+```json
+{
+  "equipe_id": null,
+  "equipe_ids": [5, 6],
+  "date_debut": "2026-12-01",
+  "date_fin": "2026-12-31",
+  "conserver_modifications": true,
+  "dry_run": true,
+  "deleted": 120,
+  "preserved": 4,
+  "per_team": [
+    {
+      "equipe_id": 5,
+      "equipe_nom": "Équipe A",
+      "deleted": 60,
+      "preserved": 2
+    },
+    {
+      "equipe_id": 6,
+      "equipe_nom": "Équipe B",
+      "deleted": 60,
+      "preserved": 2
+    }
+  ]
+}
+```
+
 ---
 
 ## 3. Affectations (Assignments)

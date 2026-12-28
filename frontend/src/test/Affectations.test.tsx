@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -1167,5 +1167,101 @@ describe("Planning — Affectations périodiques (Bloc 3.1)", () => {
         name: "Équipe Nouméa Nuit (Conduite)",
       }),
     ).toBeInTheDocument();
+  });
+
+  it("permet d'effacer le planning sur une période après aperçu préalable obligatoire", async () => {
+    const fetchMock = setupDefaultFetchMock();
+    const currentImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/v1/planning/clear" && init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        return jsonResponse({
+          equipe_id: null,
+          equipe_ids: body.equipe_ids,
+          date_debut: body.date_debut,
+          date_fin: body.date_fin,
+          conserver_modifications: body.conserver_modifications,
+          dry_run: body.dry_run,
+          deleted: 42,
+          preserved: body.conserver_modifications ? 3 : 0,
+          per_team: [
+            {
+              equipe_id: 100,
+              equipe_nom: "Équipe A",
+              deleted: 20,
+              preserved: body.conserver_modifications ? 1 : 0,
+            },
+            {
+              equipe_id: 200,
+              equipe_nom: "Équipe B",
+              deleted: 22,
+              preserved: body.conserver_modifications ? 2 : 0,
+            },
+          ],
+        });
+      }
+      return currentImpl(input, init);
+    });
+
+    const user = userEvent.setup();
+    renderWithRouter("/admin/affectations");
+    await screen.findByText("Jean Dupont");
+
+    await user.click(screen.getByRole("tab", { name: "Génération & Régénération" }));
+    const panel = screen.getByRole("tabpanel", { name: "Génération & Régénération" });
+
+    expect(within(panel).getByText("Quelle action choisir ?")).toBeInTheDocument();
+    expect(within(panel).getByText("Effacer le planning sur une période")).toBeInTheDocument();
+
+    const clearApplyButton = within(panel).getByRole("button", { name: "Effacer le planning" });
+    expect(clearApplyButton).toBeDisabled();
+
+    // Sélection des deux équipes dans le sélecteur Effacement (3e fieldset)
+    const fieldsets = within(panel).getAllByRole("group");
+    const clearFieldset = fieldsets[2];
+    await user.click(within(clearFieldset).getByLabelText(/Équipe A/i));
+    await user.click(within(clearFieldset).getByLabelText(/Équipe Yaté/i));
+
+    const startInput = within(panel).getByLabelText("Effacer du");
+    const endInput = within(panel).getByLabelText("Effacer au");
+    fireEvent.change(startInput, { target: { value: "2026-09-01" } });
+    fireEvent.change(endInput, { target: { value: "2026-09-30" } });
+
+    // 1. Aperçu obligatoire (dry_run: true)
+    await user.click(within(panel).getByRole("button", { name: "Aperçu avant effacement" }));
+    const previewCard = await within(panel).findByLabelText("Résultat de l'effacement");
+    expect(
+      within(previewCard).getByText("Aperçu avant effacement (aucune suppression)"),
+    ).toBeInTheDocument();
+    expect(within(previewCard).getByText("42")).toBeInTheDocument();
+    expect(within(previewCard).getByText("3")).toBeInTheDocument();
+    expect(clearApplyButton).toBeEnabled();
+
+    // 2. Effacement effectif (dry_run: false)
+    await user.click(clearApplyButton);
+    expect(await within(previewCard).findByText("Effacement effectué")).toBeInTheDocument();
+
+    await waitFor(() => {
+      const clearCalls = fetchMock.mock.calls.filter(([input, init]) => {
+        const url = typeof input === "string" ? input : input.toString();
+        return url === "/api/v1/planning/clear" && init?.method === "POST";
+      });
+      expect(clearCalls).toHaveLength(2);
+      expect(JSON.parse(String(clearCalls[0][1]?.body))).toEqual({
+        equipe_ids: [100, 200],
+        date_debut: "2026-09-01",
+        date_fin: "2026-09-30",
+        conserver_modifications: true,
+        dry_run: true,
+      });
+      expect(JSON.parse(String(clearCalls[1][1]?.body))).toEqual({
+        equipe_ids: [100, 200],
+        date_debut: "2026-09-01",
+        date_fin: "2026-09-30",
+        conserver_modifications: true,
+        dry_run: false,
+      });
+    });
   });
 });

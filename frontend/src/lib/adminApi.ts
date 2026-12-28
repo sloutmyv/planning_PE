@@ -1314,6 +1314,43 @@ export async function regeneratePlanning(
   });
 }
 
+export interface TeamClearSummary {
+  equipe_id: number;
+  equipe_nom: string;
+  deleted: number;
+  preserved: number;
+}
+
+export interface ClearPlanningPayload {
+  equipe_id?: number;
+  equipe_ids?: number[];
+  date_debut: string;
+  date_fin: string;
+  conserver_modifications: boolean;
+  dry_run: boolean;
+}
+
+export interface ClearPlanningResult {
+  equipe_id: number | null;
+  equipe_ids: number[];
+  date_debut: string;
+  date_fin: string;
+  conserver_modifications: boolean;
+  dry_run: boolean;
+  deleted: number;
+  preserved: number;
+  per_team: TeamClearSummary[];
+}
+
+export async function clearPlanning(
+  payload: ClearPlanningPayload,
+): Promise<ClearPlanningResult> {
+  return apiFetch<ClearPlanningResult>("/planning/clear", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function listPlanningAssignments(
   params: ListPlanningAssignmentsParams = {},
 ): Promise<PaginatedResponse<PlanningAssignment>> {

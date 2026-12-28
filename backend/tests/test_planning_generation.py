@@ -1646,6 +1646,18 @@ async def test_regenerate_other_team_assignment_conflict(
         c for c in body["conflicts"] if c["code"] == "OTHER_TEAM_ASSIGNMENT"
     ]
     assert len(other_conflicts) == 2
+    assert any(
+        f"{env['agent1'].prenom} {env['agent1'].nom}" in c["detail"]
+        and env["t1_other"].nom in c["detail"]
+        and "#" not in c["detail"]
+        for c in other_conflicts
+    )
+    assert any(
+        f"{env['agent1'].prenom} {env['agent1'].nom}" in c["detail"]
+        and "aucune équipe" in c["detail"]
+        and "#" not in c["detail"]
+        for c in other_conflicts
+    )
 
     # La ligne de l'autre équipe est intacte
     other_assign = (
@@ -2838,3 +2850,190 @@ async def test_generate_and_regenerate_vacant_placeholder_covers_all_plan_types(
         st_pv.id,
         st_pv.id,
     ]
+
+
+async def test_clear_planning_multi_dry_run_preserve_manual_and_rbac(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+    db_session: AsyncSession,
+) -> None:
+    """POST /planning/clear supporte multi-équipes, dry_run, préservation manuelle, validations et RBAC."""
+    env = await _seed_planning_env(db_session)
+
+    agent_s2 = User(
+        matricule="AG_S2_CLR",
+        nom="Sud",
+        prenom="Luc",
+        role=UserRole.agent,
+        service_id=env["s2"].id,
+        departement_id=env["t2"].departement_id,
+        equipe_id=env["t2"].id,
+    )
+    cadre_s2 = User(
+        matricule="CAD_S2_CLR",
+        nom="Cadre",
+        prenom="S2",
+        role=UserRole.cadre,
+        service_id=env["s2"].id,
+    )
+    db_session.add_all([agent_s2, cadre_s2])
+    await db_session.flush()
+
+    db_session.add_all(
+        [
+            # t1 dans la période : 1 auto + 1 manuel
+            Assignment(
+                user_id=env["agent1"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date=date(2026, 9, 10),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=env["st_jt"].id,
+                statut=AssignmentStatut.planifie,
+                is_manual=False,
+            ),
+            Assignment(
+                user_id=env["agent1"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date=date(2026, 9, 11),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=env["st_jt"].id,
+                statut=AssignmentStatut.confirme,
+                is_manual=True,
+            ),
+            # t1 hors période : doit toujours rester intact
+            Assignment(
+                user_id=env["agent1"].id,
+                equipe_id=env["t1"].id,
+                poste_id=env["p1"].id,
+                date=date(2026, 10, 5),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=env["st_jt"].id,
+                statut=AssignmentStatut.planifie,
+                is_manual=False,
+            ),
+            # t2 dans la période : 1 auto
+            Assignment(
+                user_id=agent_s2.id,
+                equipe_id=env["t2"].id,
+                date=date(2026, 9, 12),
+                demi_journee=DemiJournee.jour,
+                type_horaire_id=env["st_jt"].id,
+                statut=AssignmentStatut.planifie,
+                is_manual=False,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    # Validations 422
+    r_bad_order = await api_client.post(
+        "/api/v1/planning/clear",
+        headers=admin_auth_headers,
+        json={
+            "equipe_ids": [env["t1"].id],
+            "date_debut": "2026-09-20",
+            "date_fin": "2026-09-10",
+        },
+    )
+    assert r_bad_order.status_code == 422
+
+    r_too_long = await api_client.post(
+        "/api/v1/planning/clear",
+        headers=admin_auth_headers,
+        json={
+            "equipe_ids": [env["t1"].id],
+            "date_debut": "2026-01-01",
+            "date_fin": "2028-02-01",
+        },
+    )
+    assert r_too_long.status_code == 422
+
+    # RBAC 403 : agent et cadre hors périmètre
+    r_agent = await api_client.post(
+        "/api/v1/planning/clear",
+        headers=_auth_headers(env["agent1"]),
+        json={
+            "equipe_ids": [env["t1"].id],
+            "date_debut": "2026-09-01",
+            "date_fin": "2026-09-30",
+        },
+    )
+    assert r_agent.status_code == 403
+
+    r_cadre_cross = await api_client.post(
+        "/api/v1/planning/clear",
+        headers=_auth_headers(cadre_s2),
+        json={
+            "equipe_ids": [env["t1"].id],
+            "date_debut": "2026-09-01",
+            "date_fin": "2026-09-30",
+        },
+    )
+    assert r_cadre_cross.status_code == 403
+
+    # 1. dry_run=True avec conserver_modifications=True
+    r_preview = await api_client.post(
+        "/api/v1/planning/clear",
+        headers=admin_auth_headers,
+        json={
+            "equipe_ids": [env["t1"].id, env["t2"].id],
+            "date_debut": "2026-09-01",
+            "date_fin": "2026-09-30",
+            "conserver_modifications": True,
+            "dry_run": True,
+        },
+    )
+    assert r_preview.status_code == 200
+    preview = r_preview.json()
+    assert preview["equipe_id"] is None
+    assert preview["equipe_ids"] == [env["t1"].id, env["t2"].id]
+    assert preview["deleted"] == 2
+    assert preview["preserved"] == 1
+    assert preview["per_team"] == [
+        {"equipe_id": env["t1"].id, "equipe_nom": env["t1"].nom, "deleted": 1, "preserved": 1},
+        {"equipe_id": env["t2"].id, "equipe_nom": env["t2"].nom, "deleted": 1, "preserved": 0},
+    ]
+    assert int((await db_session.execute(select(func.count(Assignment.id)))).scalar_one()) == 4
+
+    # 2. dry_run=False avec conserver_modifications=True -> supprime les 2 auto, garde manuel et hors-période
+    r_apply_keep = await api_client.post(
+        "/api/v1/planning/clear",
+        headers=admin_auth_headers,
+        json={
+            "equipe_ids": [env["t1"].id, env["t2"].id],
+            "date_debut": "2026-09-01",
+            "date_fin": "2026-09-30",
+            "conserver_modifications": True,
+            "dry_run": False,
+        },
+    )
+    assert r_apply_keep.status_code == 200
+    assert r_apply_keep.json()["deleted"] == 2
+    assert r_apply_keep.json()["preserved"] == 1
+    remaining = (
+        await db_session.execute(select(Assignment).order_by(Assignment.date.asc()))
+    ).scalars().all()
+    assert [(a.date, a.is_manual) for a in remaining] == [
+        (date(2026, 9, 11), True),
+        (date(2026, 10, 5), False),
+    ]
+
+    # 3. dry_run=False avec conserver_modifications=False -> supprime le manuel dans la période, garde hors-période
+    r_apply_all = await api_client.post(
+        "/api/v1/planning/clear",
+        headers=admin_auth_headers,
+        json={
+            "equipe_ids": [env["t1"].id],
+            "date_debut": "2026-09-01",
+            "date_fin": "2026-09-30",
+            "conserver_modifications": False,
+            "dry_run": False,
+        },
+    )
+    assert r_apply_all.status_code == 200
+    assert r_apply_all.json()["deleted"] == 1
+    assert r_apply_all.json()["preserved"] == 0
+    final_rows = (await db_session.execute(select(Assignment))).scalars().all()
+    assert [a.date for a in final_rows] == [date(2026, 10, 5)]

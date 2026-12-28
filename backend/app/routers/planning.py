@@ -18,6 +18,8 @@ from app.models.user import User, UserRole
 from app.schemas.common import PaginatedResponse, build_paginated
 from app.schemas.planning import (
     AssignmentOut,
+    PlanningClearOut,
+    PlanningClearRequest,
     PlanningDeviationOut,
     PlanningGenerateOut,
     PlanningGenerateRequest,
@@ -28,6 +30,7 @@ from app.schemas.planning import (
     PlanningRegenerateRequest,
 )
 from app.services.planning_generator import (
+    clear_planning_multi,
     generate_planning_multi,
     regenerate_planning_multi,
 )
@@ -121,6 +124,27 @@ async def regenerate_team_planning(
         dry_run=payload.dry_run,
     )
     return PlanningRegenerateOut(**result)
+
+
+@router.post("/clear", response_model=PlanningClearOut)
+async def clear_team_planning(
+    payload: PlanningClearRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> PlanningClearOut:
+    """Efface (ou simule avec dry_run=True) les créneaux d'une ou plusieurs équipes entre deux dates."""
+    equipe_ids = payload.resolved_equipe_ids
+    for eq_id in equipe_ids:
+        await require_planning_write_for_team(db, current_user, eq_id)
+    result = await clear_planning_multi(
+        db=db,
+        equipe_ids=equipe_ids,
+        date_debut=payload.date_debut,
+        date_fin=payload.date_fin,
+        conserver_modifications=payload.conserver_modifications,
+        dry_run=payload.dry_run,
+    )
+    return PlanningClearOut(**result)
 
 
 @router.get("/assignments", response_model=PaginatedResponse[AssignmentOut])

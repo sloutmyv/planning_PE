@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import date, time, timedelta
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppError
@@ -446,8 +446,19 @@ async def generate_planning_multi(
         team_conflicts = [{**c, "equipe_id": eq_id} for c in raw_conflicts]
 
         existing_keys: set[SlotKey] = set()
+        user_names_by_id: dict[int, str] = {}
         if targets:
             target_user_ids = {target.user_id for target in targets.values()}
+            user_rows = (
+                await db.execute(
+                    select(User.id, User.prenom, User.nom).where(
+                        User.id.in_(target_user_ids)
+                    )
+                )
+            ).all()
+            user_names_by_id = {
+                uid: f"{prenom} {nom}" for uid, prenom, nom in user_rows
+            }
             existing_rows = (
                 await db.execute(
                     select(
@@ -477,12 +488,15 @@ async def generate_planning_multi(
         for key, target in targets.items():
             if key in existing_keys or key in planned_keys:
                 team_skipped += 1
+                user_label = user_names_by_id.get(
+                    target.user_id, f"l'agent #{target.user_id}"
+                )
                 team_conflicts.append(
                     {
                         "code": "ALREADY_EXISTS",
                         "detail": (
                             f"Un créneau existe déjà le {target.date.isoformat()} "
-                            f"({target.demi_journee.value}) pour l'agent #{target.user_id}"
+                            f"({target.demi_journee.value}) pour {user_label}"
                         ),
                         "date": target.date,
                         "user_id": target.user_id,
@@ -751,12 +765,26 @@ async def regenerate_planning_multi(
     for state in pass1_states:
         eq_id = state.equipe_id
         other_team_by_key: dict[SlotKey, Assignment] = {}
+        user_names_by_id: dict[int, str] = {}
+        other_team_names_by_id: dict[int, str] = {
+            tid: t.nom for tid, t in teams_by_id.items()
+        }
         new_target_user_ids = {
             target.user_id
             for key, target in state.targets.items()
             if key not in state.existing_by_key
         }
         if new_target_user_ids:
+            user_rows = (
+                await db.execute(
+                    select(User.id, User.prenom, User.nom).where(
+                        User.id.in_(new_target_user_ids)
+                    )
+                )
+            ).all()
+            user_names_by_id = {
+                uid: f"{prenom} {nom}" for uid, prenom, nom in user_rows
+            }
             other_rows = (
                 await db.execute(
                     select(Assignment, User.is_vacant_placeholder)
@@ -775,6 +803,19 @@ async def regenerate_planning_multi(
                 ): a
                 for a, is_vac in other_rows
             }
+            missing_team_ids = {
+                a.equipe_id
+                for a, _is_vac in other_rows
+                if a.equipe_id is not None and a.equipe_id not in other_team_names_by_id
+            }
+            if missing_team_ids:
+                extra_teams = (
+                    await db.execute(
+                        select(Team.id, Team.nom).where(Team.id.in_(missing_team_ids))
+                    )
+                ).all()
+                for tid, tnom in extra_teams:
+                    other_team_names_by_id[tid] = tnom
 
         team_to_create = 0
         team_holidays_applied = state.holidays_applied
@@ -786,14 +827,20 @@ async def regenerate_planning_multi(
 
             claiming_eq_id = batch_claimed_keys.get(key)
             other_assign = other_team_by_key.get(key)
+            user_label = user_names_by_id.get(
+                target.user_id, f"L'agent #{target.user_id}"
+            )
 
             if claiming_eq_id is not None:
+                claiming_nom = other_team_names_by_id.get(
+                    claiming_eq_id, f"#{claiming_eq_id}"
+                )
                 state.conflicts.append(
                     {
                         "code": "OTHER_TEAM_ASSIGNMENT",
                         "detail": (
-                            f"L'agent #{target.user_id} a déjà un créneau le {target.date.isoformat()} "
-                            f"({target.demi_journee.value}) sur l'équipe #{claiming_eq_id}"
+                            f"{user_label} a déjà un créneau le {target.date.isoformat()} "
+                            f"({target.demi_journee.value}) sur l'équipe « {claiming_nom} »"
                         ),
                         "date": target.date,
                         "user_id": target.user_id,
@@ -805,17 +852,21 @@ async def regenerate_planning_multi(
                 continue
 
             if other_assign is not None and key not in batch_deleted_keys:
-                team_label = (
-                    f"l'équipe #{other_assign.equipe_id}"
-                    if other_assign.equipe_id is not None
-                    else "aucune équipe"
-                )
+                if other_assign.equipe_id is not None:
+                    other_team_nom = other_team_names_by_id.get(
+                        other_assign.equipe_id, f"#{other_assign.equipe_id}"
+                    )
+                    team_label = f"l'équipe « {other_team_nom} »"
+                    advice = " (sélectionnez aussi cette équipe en régénération ou effacez son planning sur la période)"
+                else:
+                    team_label = "aucune équipe"
+                    advice = ""
                 state.conflicts.append(
                     {
                         "code": "OTHER_TEAM_ASSIGNMENT",
                         "detail": (
-                            f"L'agent #{target.user_id} a déjà un créneau le {target.date.isoformat()} "
-                            f"({target.demi_journee.value}) sur {team_label}"
+                            f"{user_label} a déjà un créneau le {target.date.isoformat()} "
+                            f"({target.demi_journee.value}) sur {team_label}{advice}"
                         ),
                         "date": target.date,
                         "user_id": target.user_id,
@@ -831,7 +882,7 @@ async def regenerate_planning_multi(
                     {
                         "code": "OTHER_TEAM_ASSIGNMENT",
                         "detail": (
-                            f"L'agent #{target.user_id} a déjà un créneau le {target.date.isoformat()} "
+                            f"{user_label} a déjà un créneau le {target.date.isoformat()} "
                             f"({target.demi_journee.value}) sur une autre équipe du lot"
                         ),
                         "date": target.date,
@@ -953,3 +1004,106 @@ async def regenerate_planning(
         jours_feries_mode=jours_feries_mode,
         dry_run=dry_run,
     )
+
+
+async def clear_planning_multi(
+    db: AsyncSession,
+    equipe_ids: list[int],
+    date_debut: date,
+    date_fin: date,
+    conserver_modifications: bool = True,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Efface (ou simule avec dry_run=True) les créneaux d'une ou plusieurs équipes entre deux dates."""
+    ordered_equipe_ids, teams_by_id = await _load_teams_by_id(db, equipe_ids)
+
+    if date_fin < date_debut:
+        raise AppError(
+            422,
+            "La date de fin doit être postérieure ou égale à la date de début",
+            "VALIDATION_ERROR",
+            field="date_fin",
+        )
+    if (date_fin - date_debut).days > 730:
+        raise AppError(
+            422,
+            "La période d'effacement ne peut pas dépasser 730 jours",
+            "VALIDATION_ERROR",
+            field="date_fin",
+        )
+
+    total_deleted = 0
+    total_preserved = 0
+    per_team: list[dict[str, Any]] = []
+
+    for eq_id in ordered_equipe_ids:
+        base_filters = [
+            Assignment.equipe_id == eq_id,
+            Assignment.date >= date_debut,
+            Assignment.date <= date_fin,
+        ]
+        if conserver_modifications:
+            team_deleted = int(
+                (
+                    await db.execute(
+                        select(func.count(Assignment.id)).where(
+                            *base_filters,
+                            Assignment.is_manual.is_(False),
+                        )
+                    )
+                ).scalar_one()
+            )
+            team_preserved = int(
+                (
+                    await db.execute(
+                        select(func.count(Assignment.id)).where(
+                            *base_filters,
+                            Assignment.is_manual.is_(True),
+                        )
+                    )
+                ).scalar_one()
+            )
+            if not dry_run and team_deleted > 0:
+                await db.execute(
+                    delete(Assignment).where(
+                        *base_filters,
+                        Assignment.is_manual.is_(False),
+                    )
+                )
+        else:
+            team_deleted = int(
+                (
+                    await db.execute(
+                        select(func.count(Assignment.id)).where(*base_filters)
+                    )
+                ).scalar_one()
+            )
+            team_preserved = 0
+            if not dry_run and team_deleted > 0:
+                await db.execute(delete(Assignment).where(*base_filters))
+
+        total_deleted += team_deleted
+        total_preserved += team_preserved
+        per_team.append(
+            {
+                "equipe_id": eq_id,
+                "equipe_nom": teams_by_id[eq_id].nom,
+                "deleted": team_deleted,
+                "preserved": team_preserved,
+            }
+        )
+
+    if not dry_run and total_deleted > 0:
+        await db.commit()
+
+    return {
+        "equipe_id": ordered_equipe_ids[0] if len(ordered_equipe_ids) == 1 else None,
+        "equipe_ids": ordered_equipe_ids,
+        "date_debut": date_debut,
+        "date_fin": date_fin,
+        "conserver_modifications": conserver_modifications,
+        "dry_run": dry_run,
+        "deleted": total_deleted,
+        "preserved": total_preserved,
+        "per_team": per_team,
+    }

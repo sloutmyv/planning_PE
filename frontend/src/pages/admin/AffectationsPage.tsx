@@ -9,6 +9,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Trash2,
 } from "lucide-react";
 import { DeleteIconButton, EditIconButton } from "../../components/admin/ActionIconButtons";
 import ConfirmDialog from "../../components/admin/ConfirmDialog";
@@ -16,6 +17,7 @@ import Modal from "../../components/admin/Modal";
 import Pagination from "../../components/admin/Pagination";
 import TeamMultiSelect from "../../components/admin/TeamMultiSelect";
 import {
+  clearPlanning,
   createAgentPosteAffectation,
   createPlanPosteAffectation,
   deleteAgentPosteAffectation,
@@ -36,6 +38,7 @@ import {
   type AffectationPlanPoste,
   type AffectationStatus,
   type Agent,
+  type ClearPlanningResult,
   type Departement,
   type GeneratePlanningResult,
   type JoursFeriesMode,
@@ -284,6 +287,19 @@ export default function AffectationsPage() {
   const [regenError, setRegenError] = useState<string | null>(null);
   const [regenResult, setRegenResult] = useState<RegeneratePlanningResult | null>(null);
   const [regenPreviewSignature, setRegenPreviewSignature] = useState<string | null>(
+    null,
+  );
+
+  // Effacement planning sur une période
+  const [clearEquipeIds, setClearEquipeIds] = useState<number[]>([]);
+  const [clearDateDebut, setClearDateDebut] = useState(firstDayOfCurrentMonthIso);
+  const [clearDateFin, setClearDateFin] = useState(lastDayOfCurrentMonthIso);
+  const [clearConserverModifs, setClearConserverModifs] = useState(true);
+  const [isClearing, setIsClearing] = useState(false);
+  const [clearAction, setClearAction] = useState<"preview" | "apply" | null>(null);
+  const [clearError, setClearError] = useState<string | null>(null);
+  const [clearResult, setClearResult] = useState<ClearPlanningResult | null>(null);
+  const [clearPreviewSignature, setClearPreviewSignature] = useState<string | null>(
     null,
   );
 
@@ -943,6 +959,76 @@ export default function AffectationsPage() {
     }
   };
 
+  const currentClearSignature = `${[...clearEquipeIds].sort((a, b) => a - b).join(",")}|${clearDateDebut}|${clearDateFin}|${clearConserverModifs}`;
+  const isClearPreviewValid =
+    clearPreviewSignature !== null && clearPreviewSignature === currentClearSignature;
+
+  const invalidateClearPreview = () => {
+    setClearPreviewSignature(null);
+    setClearResult(null);
+    setClearError(null);
+  };
+
+  const validateClearForm = (): boolean => {
+    if (clearEquipeIds.length === 0) {
+      setClearError("Veuillez sélectionner au moins une équipe.");
+      return false;
+    }
+    if (!clearDateDebut || !clearDateFin) {
+      setClearError("Les dates de début et de fin sont obligatoires.");
+      return false;
+    }
+    if (clearDateFin < clearDateDebut) {
+      setClearError(
+        "La date de fin doit être postérieure ou égale à la date de début.",
+      );
+      return false;
+    }
+    return true;
+  };
+
+  const handleRunClear = async (dryRun: boolean) => {
+    setClearError(null);
+    if (!validateClearForm()) {
+      return;
+    }
+    if (!dryRun && !isClearPreviewValid) {
+      return;
+    }
+    setIsClearing(true);
+    setClearAction(dryRun ? "preview" : "apply");
+    try {
+      const result = await clearPlanning({
+        equipe_ids: clearEquipeIds,
+        date_debut: clearDateDebut,
+        date_fin: clearDateFin,
+        conserver_modifications: clearConserverModifs,
+        dry_run: dryRun,
+      });
+      setClearResult(result);
+      if (dryRun) {
+        setClearPreviewSignature(currentClearSignature);
+      } else {
+        setClearPreviewSignature(null);
+      }
+    } catch (err) {
+      if (dryRun) {
+        setClearPreviewSignature(null);
+      }
+      setClearError(
+        getErrorMessage(
+          err,
+          dryRun
+            ? "Impossible de lancer l'aperçu avant effacement."
+            : "Impossible d'effacer le planning.",
+        ),
+      );
+    } finally {
+      setIsClearing(false);
+      setClearAction(null);
+    }
+  };
+
   const activeTabDef =
     AFFECTATION_TABS.find((t) => t.id === activeTab) ?? AFFECTATION_TABS[0];
 
@@ -1322,6 +1408,31 @@ export default function AffectationsPage() {
           aria-labelledby="tab-generation"
           className="space-y-6"
         >
+          <div className="rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-3 text-xs text-blue-900 space-y-1.5">
+            <div className="flex items-center gap-2 font-semibold text-blue-950">
+              <Info className="h-4 w-4 shrink-0 text-blue-700" aria-hidden="true" />
+              <span>Quelle action choisir ?</span>
+            </div>
+            <ul className="list-disc space-y-1 pl-6 text-blue-900">
+              <li>
+                <strong>Génération</strong> : initialise une période vierge en ajoutant
+                uniquement les créneaux manquants (ne modifie ni ne supprime jamais
+                l&apos;existant).
+              </li>
+              <li>
+                <strong>Régénération</strong> : resynchronise une période existante avec
+                les affectations et roulements actuels (crée, met à jour et supprime les
+                créneaux auto-générés). Lorsqu&apos;un agent change d&apos;équipe,
+                sélectionnez <strong>l&apos;ancienne et la nouvelle équipe ensemble</strong>.
+              </li>
+              <li>
+                <strong>Effacement</strong> : supprime les créneaux d&apos;une ou plusieurs
+                équipes entre deux dates (avec aperçu préalable obligatoire et option de
+                conservation des modifications manuelles).
+              </li>
+            </ul>
+          </div>
+
           <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-5">
             <div className="flex items-start gap-3">
               <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-700">
@@ -1332,8 +1443,9 @@ export default function AffectationsPage() {
                   Générer le planning d&apos;une ou plusieurs équipes
                 </h2>
                 <p className="mt-0.5 text-sm text-slate-600">
-                  Génère les créneaux journaliers (07-19 / 19-07) à partir des
-                  affectations agents et plans de roulement actifs sur la période.
+                  Ajoute uniquement les créneaux manquants à partir des affectations et
+                  plans de roulement actifs, sans modifier ni supprimer les créneaux déjà
+                  présents.
                 </p>
               </div>
             </div>
@@ -1628,9 +1740,10 @@ export default function AffectationsPage() {
                   Régénération à partir d&apos;une date
                 </h2>
                 <p className="mt-0.5 text-sm text-slate-600">
-                  Recalcule le planning d&apos;une ou plusieurs équipes à partir
-                  d&apos;une date d&apos;effet après un changement d&apos;affectation ou
-                  de roulement.
+                  Resynchronise le planning (création, mise à jour et suppression des
+                  créneaux auto-générés) à partir d&apos;une date d&apos;effet. Pour
+                  déplacer un agent, sélectionnez son ancienne et sa nouvelle équipe en
+                  même temps.
                 </p>
               </div>
             </div>
@@ -1962,6 +2075,225 @@ export default function AffectationsPage() {
                         affiché(s).
                       </p>
                     )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Effacement du planning sur une période */}
+          <div className="rounded-xl border border-red-200/80 bg-white p-5 shadow-sm space-y-5">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-red-50 text-red-700">
+                <Trash2 className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">
+                  Effacer le planning sur une période
+                </h2>
+                <p className="mt-0.5 text-sm text-slate-600">
+                  Supprime les créneaux d&apos;une ou plusieurs équipes entre deux dates
+                  (aperçu préalable obligatoire).
+                </p>
+              </div>
+            </div>
+
+            {clearError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{clearError}</span>
+              </div>
+            )}
+
+            <TeamMultiSelect
+              idPrefix="clear-equipes"
+              equipes={equipes}
+              departements={departements}
+              services={services}
+              selectedIds={clearEquipeIds}
+              onChange={(ids) => {
+                setClearEquipeIds(ids);
+                invalidateClearPreview();
+              }}
+              disabled={isClearing}
+            />
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor="clear-date-debut"
+                  className="mb-1 block text-sm font-medium text-slate-700"
+                >
+                  Effacer du
+                </label>
+                <input
+                  id="clear-date-debut"
+                  type="date"
+                  required
+                  value={clearDateDebut}
+                  onChange={(e) => {
+                    setClearDateDebut(e.target.value);
+                    invalidateClearPreview();
+                  }}
+                  className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="clear-date-fin"
+                  className="mb-1 block text-sm font-medium text-slate-700"
+                >
+                  Effacer au
+                </label>
+                <input
+                  id="clear-date-fin"
+                  type="date"
+                  required
+                  value={clearDateFin}
+                  onChange={(e) => {
+                    setClearDateFin(e.target.value);
+                    invalidateClearPreview();
+                  }}
+                  className="h-10 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2.5">
+              <input
+                id="clear-conserver-modifications"
+                type="checkbox"
+                checked={clearConserverModifs}
+                onChange={(e) => {
+                  setClearConserverModifs(e.target.checked);
+                  invalidateClearPreview();
+                }}
+                className="h-4 w-4 rounded border-slate-300 text-red-600 focus:ring-2 focus:ring-red-600"
+              />
+              <label
+                htmlFor="clear-conserver-modifications"
+                className="text-sm font-medium text-slate-700"
+              >
+                Conserver les modifications manuelles lors de l&apos;effacement
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 border-t border-slate-100 pt-4">
+              <button
+                type="button"
+                disabled={isClearing}
+                onClick={() => {
+                  void handleRunClear(true);
+                }}
+                className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-red-600 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {isClearing && clearAction === "preview" ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Eye className="h-4 w-4" aria-hidden="true" />
+                )}
+                <span>Aperçu avant effacement</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isClearing || !isClearPreviewValid}
+                onClick={() => {
+                  void handleRunClear(false);
+                }}
+                className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-red-600 px-4 text-sm font-semibold text-white shadow-sm hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-red-600 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {isClearing && clearAction === "apply" ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Trash2 className="h-4 w-4" aria-hidden="true" />
+                )}
+                <span>Effacer le planning</span>
+              </button>
+              {!isClearPreviewValid && (
+                <span className="text-xs text-slate-500">
+                  Lancez d&apos;abord « Aperçu avant effacement » pour activer la
+                  suppression.
+                </span>
+              )}
+            </div>
+
+            {clearResult && (
+              <div
+                aria-label="Résultat de l'effacement"
+                className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 space-y-4"
+              >
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span
+                    className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
+                      clearResult.dry_run
+                        ? "border-amber-200 bg-amber-50 text-amber-800"
+                        : "border-red-200 bg-red-50 text-red-700"
+                    }`}
+                  >
+                    {clearResult.dry_run
+                      ? "Aperçu avant effacement (aucune suppression)"
+                      : "Effacement effectué"}
+                  </span>
+                  <span className="text-xs text-slate-600">
+                    {formatDate(clearResult.date_debut)} →{" "}
+                    {formatDate(clearResult.date_fin)}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="rounded-lg border border-slate-200 bg-white p-3">
+                    <div className="text-xs font-medium text-slate-500">
+                      {clearResult.dry_run
+                        ? "Créneaux à supprimer"
+                        : "Créneaux supprimés"}
+                    </div>
+                    <div className="mt-1 text-2xl font-bold text-red-700">
+                      {clearResult.deleted}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-white p-3">
+                    <div className="text-xs font-medium text-slate-500">
+                      Modifications manuelles préservées
+                    </div>
+                    <div className="mt-1 text-2xl font-bold text-slate-700">
+                      {clearResult.preserved}
+                    </div>
+                  </div>
+                </div>
+
+                {clearResult.per_team.length > 1 && (
+                  <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+                    <table className="min-w-full divide-y divide-slate-200 text-xs">
+                      <thead className="bg-slate-50 text-left font-semibold uppercase tracking-wider text-slate-500">
+                        <tr>
+                          <th className="px-3 py-2">Équipe</th>
+                          <th className="px-3 py-2 text-right">
+                            {clearResult.dry_run ? "À suppr." : "Supprimés"}
+                          </th>
+                          <th className="px-3 py-2 text-right">Préservés</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 bg-white">
+                        {clearResult.per_team.map((teamSummary) => (
+                          <tr key={teamSummary.equipe_id}>
+                            <td className="px-3 py-2 font-medium text-slate-900">
+                              {teamSummary.equipe_nom}
+                            </td>
+                            <td className="px-3 py-2 text-right text-red-700">
+                              {teamSummary.deleted}
+                            </td>
+                            <td className="px-3 py-2 text-right text-slate-600">
+                              {teamSummary.preserved}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
                 )}
               </div>

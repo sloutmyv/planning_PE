@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { memo, type CSSProperties } from "react";
 import type { AssignmentStatut, PlanningCellAssignment } from "../../lib/planningApi";
 import {
   canCodeFitInWidth,
@@ -62,7 +62,7 @@ export interface ShiftBadgeProps {
   disableNativeTitle?: boolean;
 }
 
-export default function ShiftBadge({
+function ShiftBadge({
   assignment,
   dimmed = false,
   widthPercent = 100,
@@ -72,28 +72,6 @@ export default function ShiftBadge({
   effectivePx,
   disableNativeTitle = false,
 }: ShiftBadgeProps) {
-  const badgeRef = useRef<HTMLSpanElement | null>(null);
-  const [measuredWidthPx, setMeasuredWidthPx] = useState<number | null>(null);
-
-  useEffect(() => {
-    const el = badgeRef.current;
-    if (!el || typeof ResizeObserver === "undefined") {
-      return;
-    }
-
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries[0];
-      if (entry) {
-        setMeasuredWidthPx(entry.contentRect.width);
-      }
-    });
-    observer.observe(el);
-
-    return () => {
-      observer.disconnect();
-    };
-  }, []);
-
   const bgColor = normalizeHexColor(assignment.type_horaire_couleur);
   const textColor = getContrastTextColor(bgColor);
 
@@ -133,11 +111,9 @@ export default function ShiftBadge({
   }
 
   const availablePx =
-    measuredWidthPx !== null && measuredWidthPx > 0
-      ? measuredWidthPx
-      : effectivePx !== undefined
-        ? effectivePx
-        : (widthPercent / 100) * 42;
+    effectivePx !== undefined
+      ? effectivePx
+      : (widthPercent / 100) * 42;
   const showLabel = canCodeFitInWidth(assignment.type_horaire_code, availablePx);
   const shouldShowYellowDot =
     showYellowDot !== undefined
@@ -146,7 +122,6 @@ export default function ShiftBadge({
 
   return (
     <span
-      ref={badgeRef}
       title={disableNativeTitle ? undefined : tooltip}
       data-label-hidden={showLabel ? undefined : "true"}
       style={style}
@@ -169,3 +144,5 @@ export default function ShiftBadge({
     </span>
   );
 }
+
+export default memo(ShiftBadge);

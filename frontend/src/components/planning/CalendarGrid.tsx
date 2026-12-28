@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { Bus } from "lucide-react";
 import type {
@@ -277,7 +277,7 @@ function detectMergedSpans(
   return byStartIdx;
 }
 
-export default function CalendarGrid({
+function CalendarGrid({
   grid,
   onCellClick,
   highlightTypeHoraireId = null,
@@ -505,22 +505,9 @@ export default function CalendarGrid({
     return spans;
   }, [grid.rows]);
 
-  if (grid.rows.length === 0) {
+  const tableElement = useMemo(() => {
+    if (grid.rows.length === 0) return null;
     return (
-      <div className="rounded-xl border border-slate-200 bg-white p-10 text-center shadow-sm">
-        <p className="text-sm font-medium text-slate-900">Aucun agent à afficher</p>
-        <p className="mt-1 text-sm text-slate-500">
-          Aucun agent ne correspond à cette période ou à votre périmètre.
-        </p>
-      </div>
-    );
-  }
-
-  return (
-    <div
-      ref={containerRef}
-      className="max-h-full overflow-auto rounded-xl border border-slate-200 bg-white shadow-sm"
-    >
       <table className="w-max min-w-full border-separate border-spacing-0 text-left text-xs">
         <thead className="sticky top-0 z-30 bg-white">
           <tr>
@@ -1174,6 +1161,42 @@ export default function CalendarGrid({
           })}
         </tbody>
       </table>
+    );
+  }, [
+    grid.rows,
+    days,
+    visibleSlots,
+    slotIndexByKey,
+    targetDayIso,
+    holidaysByIso,
+    rowAssignmentMaps,
+    rowSegmentMaps,
+    rowMergedSpans,
+    rowTransportDayMaps,
+    deptRowSpans,
+    onCellClick,
+    handleCellClick,
+    clearTooltip,
+    highlightTypeHoraireId,
+  ]);
+
+  if (grid.rows.length === 0) {
+    return (
+      <div className="rounded-xl border border-slate-200 bg-white p-10 text-center shadow-sm">
+        <p className="text-sm font-medium text-slate-900">Aucun agent à afficher</p>
+        <p className="mt-1 text-sm text-slate-500">
+          Aucun agent ne correspond à cette période ou à votre périmètre.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      ref={containerRef}
+      className="max-h-full overflow-auto rounded-xl border border-slate-200 bg-white shadow-sm"
+    >
+      {tableElement}
 
       {hovered &&
         typeof document !== "undefined" &&
@@ -1376,3 +1399,5 @@ export default function CalendarGrid({
     </div>
   );
 }
+
+export default memo(CalendarGrid);

@@ -4,6 +4,7 @@ from pathlib import Path
 import redis.asyncio as aioredis
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
@@ -29,6 +30,7 @@ app = FastAPI(title="Planning PE", version=APP_VERSION)
 # AdminGuardMiddleware ajouté avant CORSMiddleware afin que CORS reste externe
 # et pose ses headers même sur les réponses 401/403 du guard.
 app.add_middleware(AdminGuardMiddleware)
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,

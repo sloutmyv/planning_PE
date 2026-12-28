@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   BarChart3,
@@ -442,23 +442,26 @@ export default function PlanningPage() {
     navigate("/login", { replace: true });
   };
 
-  const handleCellClick = (
-    row: PlanningGridRow,
-    date: string,
-    demiJournee: DemiJournee,
-    assignment: PlanningCellAssignment | null,
-    existingCellAssignments: PlanningCellAssignment[],
-    groupAssignments?: PlanningCellAssignment[],
-  ) => {
-    setSelectedCell({
-      row,
-      date,
-      demiJournee,
-      assignment,
-      existingCellAssignments,
-      groupAssignments,
-    });
-  };
+  const handleCellClick = useCallback(
+    (
+      row: PlanningGridRow,
+      date: string,
+      demiJournee: DemiJournee,
+      assignment: PlanningCellAssignment | null,
+      existingCellAssignments: PlanningCellAssignment[],
+      groupAssignments?: PlanningCellAssignment[],
+    ) => {
+      setSelectedCell({
+        row,
+        date,
+        demiJournee,
+        assignment,
+        existingCellAssignments,
+        groupAssignments,
+      });
+    },
+    [],
+  );
 
   const handleCellSaved = (
     targetRow: PlanningGridRow,
