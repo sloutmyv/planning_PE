@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   AlertCircle,
   ArrowDown,
   ArrowUp,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Loader2,
   Plus,
   Search,
@@ -81,7 +83,7 @@ const STATUS_BADGE_CONFIG: Record<
     className: "border-blue-200 bg-blue-50 text-blue-700",
   },
   past: {
-    label: "Passée",
+    label: "Historique",
     className: "border-slate-200 bg-slate-100 text-slate-600",
   },
 };
@@ -113,6 +115,49 @@ function formatTimeShort(value: string | null): string {
 
 function todayIso(): string {
   return new Date().toISOString().slice(0, 10);
+}
+
+function addDaysIso(dateIso: string, deltaDays: number): string {
+  const parts = dateIso.split("-").map(Number);
+  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) {
+    return dateIso;
+  }
+  const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + deltaDays));
+  return dt.toISOString().slice(0, 10);
+}
+
+function formatPeriodeLabel(dateDebut: string, dateFin: string | null): string {
+  return dateFin
+    ? `Du ${formatDateFr(dateDebut)} au ${formatDateFr(dateFin)}`
+    : `Depuis le ${formatDateFr(dateDebut)}`;
+}
+
+function getOpenPreviousConflict(
+  items: AffectationAgentArret[],
+  dateDebut: string,
+): AffectationAgentArret | null {
+  if (!dateDebut) {
+    return null;
+  }
+  const candidates = items
+    .filter((item) => item.date_fin === null && item.date_debut < dateDebut)
+    .sort((a, b) => b.date_debut.localeCompare(a.date_debut) || b.id - a.id);
+  return candidates[0] ?? null;
+}
+
+function getSuggestedNextDateDebut(items: AffectationAgentArret[]): string {
+  if (items.length === 0) {
+    return todayIso();
+  }
+  if (items.some((item) => item.date_fin === null)) {
+    return todayIso();
+  }
+  const maxDateFin = items.reduce(
+    (max, item) =>
+      item.date_fin && item.date_fin > max ? item.date_fin : max,
+    items[0].date_fin ?? items[0].date_debut,
+  );
+  return addDaysIso(maxDateFin, 1);
 }
 
 function isVacantAgent(agent: Agent): boolean {
@@ -154,6 +199,36 @@ interface TrajetFormState {
 interface AffectationFormState {
   service_id: string;
   user_id: string;
+  arret_navette_id: string;
+  date_debut: string;
+  date_fin: string;
+  close_previous: boolean;
+}
+
+interface AgentArretGroup {
+  user_id: number;
+  agentLabel: string;
+  user_nom: string;
+  user_prenom: string;
+  user_matricule: string | null;
+  service_id: number | null;
+  service_nom: string | null;
+  activeItems: AffectationAgentArret[];
+  upcomingItems: AffectationAgentArret[];
+  pastItems: AffectationAgentArret[];
+  allItems: AffectationAgentArret[];
+}
+
+interface InlineAddArretFormState {
+  arret_navette_id: string;
+  date_debut: string;
+  date_fin: string;
+  close_previous: boolean;
+}
+
+interface InlineEditArretFormState {
+  affectation_id: number;
+  service_id: number | null;
   arret_navette_id: string;
   date_debut: string;
   date_fin: string;
@@ -1073,12 +1148,10 @@ export default function TransportAdminPage() {
   };
 
   // -------------------------------------------------------------------------
-  // Onglet 3 : Affectations Agents -> Arrêts
+  // Onglet 3 : Affectations Agents -> Arrêts (vue regroupée par agent)
   // -------------------------------------------------------------------------
-  const [affectations, setAffectations] = useState<AffectationAgentArret[]>([]);
-  const [affTotal, setAffTotal] = useState(0);
+  const [allAffectations, setAllAffectations] = useState<AffectationAgentArret[]>([]);
   const [affPage, setAffPage] = useState(1);
-  const [affPages, setAffPages] = useState(1);
   const [affLoading, setAffLoading] = useState(false);
   const [affError, setAffError] = useState<string | null>(null);
   const [affServiceFilter, setAffServiceFilter] = useState("");
@@ -1086,14 +1159,32 @@ export default function TransportAdminPage() {
   const [affStatusFilter, setAffStatusFilter] = useState<"" | AffectationAgentArretStatus>("");
   const [affSearch, setAffSearch] = useState("");
 
+  const [expandedAffUserIds, setExpandedAffUserIds] = useState<Set<number>>(
+    () => new Set(),
+  );
+  const [inlineAddForms, setInlineAddForms] = useState<
+    Record<number, InlineAddArretFormState>
+  >({});
+  const [inlineAddErrors, setInlineAddErrors] = useState<Record<number, string | null>>(
+    {},
+  );
+  const [inlineAddSubmittingUserId, setInlineAddSubmittingUserId] = useState<
+    number | null
+  >(null);
+  const [inlineEditAff, setInlineEditAff] = useState<InlineEditArretFormState | null>(
+    null,
+  );
+  const [inlineEditError, setInlineEditError] = useState<string | null>(null);
+  const [inlineEditSubmitting, setInlineEditSubmitting] = useState(false);
+
   const [affModalOpen, setAffModalOpen] = useState(false);
-  const [editingAff, setEditingAff] = useState<AffectationAgentArret | null>(null);
   const [affForm, setAffForm] = useState<AffectationFormState>({
     service_id: "",
     user_id: "",
     arret_navette_id: "",
     date_debut: todayIso(),
     date_fin: "",
+    close_previous: true,
   });
   const [affFormError, setAffFormError] = useState<string | null>(null);
   const [affSubmitting, setAffSubmitting] = useState(false);
@@ -1106,17 +1197,11 @@ export default function TransportAdminPage() {
     setAffLoading(true);
     setAffError(null);
     try {
-      const response = await listAffectationsAgentArret({
-        page: affPage,
-        page_size: PAGE_SIZE,
-        service_id: affServiceFilter ? Number(affServiceFilter) : undefined,
-        arret_navette_id: affArretFilter ? Number(affArretFilter) : undefined,
-        status: affStatusFilter || undefined,
-        search: affSearch.trim() || undefined,
-      });
-      setAffectations(response.items);
-      setAffTotal(response.total);
-      setAffPages(Math.max(response.pages, 1));
+      const items = await fetchAllPages(
+        (page, pageSize) => listAffectationsAgentArret({ page, page_size: pageSize }),
+        200,
+      );
+      setAllAffectations(items);
     } catch (err) {
       setAffError(
         getErrorMessage(err, "Impossible de charger les affectations agents → arrêts."),
@@ -1124,13 +1209,120 @@ export default function TransportAdminPage() {
     } finally {
       setAffLoading(false);
     }
-  }, [affPage, affServiceFilter, affArretFilter, affStatusFilter, affSearch]);
+  }, []);
 
   useEffect(() => {
     if (activeTab === "affectations") {
       void fetchAffectations();
     }
   }, [activeTab, fetchAffectations]);
+
+  const allAffGroups = useMemo<AgentArretGroup[]>(() => {
+    const byUser = new Map<number, AffectationAgentArret[]>();
+    for (const aff of allAffectations) {
+      const bucket = byUser.get(aff.user_id);
+      if (bucket) {
+        bucket.push(aff);
+      } else {
+        byUser.set(aff.user_id, [aff]);
+      }
+    }
+
+    const groups: AgentArretGroup[] = [];
+    for (const [userId, items] of byUser.entries()) {
+      const activeItems = items
+        .filter((i) => i.status === "active")
+        .sort((a, b) => a.date_debut.localeCompare(b.date_debut) || a.id - b.id);
+      const upcomingItems = items
+        .filter((i) => i.status === "upcoming")
+        .sort((a, b) => a.date_debut.localeCompare(b.date_debut) || a.id - b.id);
+      const pastItems = items
+        .filter((i) => i.status === "past")
+        .sort((a, b) => b.date_debut.localeCompare(a.date_debut) || b.id - a.id);
+      const primary = activeItems[0] ?? upcomingItems[0] ?? pastItems[0] ?? items[0];
+      const userNom = primary.user_nom ?? "";
+      const userPrenom = primary.user_prenom ?? "";
+      const agentLabel =
+        userNom || userPrenom
+          ? `${userPrenom} ${userNom}`.trim()
+          : `Agent #${userId}`;
+
+      groups.push({
+        user_id: userId,
+        agentLabel,
+        user_nom: userNom,
+        user_prenom: userPrenom,
+        user_matricule: primary.user_matricule,
+        service_id: primary.service_id,
+        service_nom: primary.service_nom,
+        activeItems,
+        upcomingItems,
+        pastItems,
+        allItems: [...items],
+      });
+    }
+
+    return groups.sort(
+      (a, b) =>
+        a.user_nom.localeCompare(b.user_nom, "fr") ||
+        a.user_prenom.localeCompare(b.user_prenom, "fr") ||
+        a.user_id - b.user_id,
+    );
+  }, [allAffectations]);
+
+  const filteredAffGroups = useMemo(() => {
+    const svcId = affServiceFilter ? Number(affServiceFilter) : null;
+    const arretId = affArretFilter ? Number(affArretFilter) : null;
+    const needle = affSearch.trim().toLowerCase();
+
+    return allAffGroups.filter((group) => {
+      const agentMatchesSearch =
+        !needle ||
+        group.agentLabel.toLowerCase().includes(needle) ||
+        (group.user_matricule ?? "").toLowerCase().includes(needle);
+
+      return group.allItems.some((item) => {
+        if (svcId !== null && item.service_id !== svcId) {
+          return false;
+        }
+        if (arretId !== null && item.arret_navette_id !== arretId) {
+          return false;
+        }
+        if (affStatusFilter && item.status !== affStatusFilter) {
+          return false;
+        }
+        if (needle && !agentMatchesSearch) {
+          const arretName =
+            item.arret_navette_nom ||
+            arretById.get(item.arret_navette_id)?.nom ||
+            "";
+          if (!arretName.toLowerCase().includes(needle)) {
+            return false;
+          }
+        }
+        return true;
+      });
+    });
+  }, [
+    allAffGroups,
+    affServiceFilter,
+    affArretFilter,
+    affStatusFilter,
+    affSearch,
+    arretById,
+  ]);
+
+  const affTotal = filteredAffGroups.length;
+  const affPages = Math.max(1, Math.ceil(affTotal / PAGE_SIZE));
+  const currentAffPage = Math.min(affPage, affPages);
+  const paginatedAffGroups = useMemo(
+    () =>
+      filteredAffGroups.slice(
+        (currentAffPage - 1) * PAGE_SIZE,
+        currentAffPage * PAGE_SIZE,
+      ),
+    [filteredAffGroups, currentAffPage],
+  );
 
   const filterArretsForAff = useMemo(() => {
     if (!affServiceFilter) {
@@ -1153,45 +1345,215 @@ export default function TransportAdminPage() {
       return selectableAgents;
     }
     const svcId = Number(affForm.service_id);
-    const matching = selectableAgents.filter((ag) => ag.service_id === svcId);
-    // Si un agent en édition n'a pas ce service_id, on le conserve pour l'affichage
-    if (editingAff && !matching.some((ag) => ag.id === editingAff.user_id)) {
-      const current = selectableAgents.find((ag) => ag.id === editingAff.user_id);
-      if (current) {
-        return [current, ...matching];
-      }
+    return selectableAgents.filter((ag) => ag.service_id === svcId);
+  }, [selectableAgents, affForm.service_id]);
+
+  const modalOpenPrev = useMemo(() => {
+    if (!affForm.user_id) {
+      return null;
     }
-    return matching;
-  }, [selectableAgents, affForm.service_id, editingAff]);
+    const userId = Number(affForm.user_id);
+    if (Number.isNaN(userId)) {
+      return null;
+    }
+    const userItems = allAffectations.filter((item) => item.user_id === userId);
+    return getOpenPreviousConflict(userItems, affForm.date_debut);
+  }, [allAffectations, affForm.user_id, affForm.date_debut]);
+
+  const getInlineAddForm = (group: AgentArretGroup): InlineAddArretFormState =>
+    inlineAddForms[group.user_id] ?? {
+      arret_navette_id: "",
+      date_debut: getSuggestedNextDateDebut(group.allItems),
+      date_fin: "",
+      close_previous: true,
+    };
+
+  const updateInlineAddForm = (
+    group: AgentArretGroup,
+    patch: Partial<InlineAddArretFormState>,
+  ) => {
+    setInlineAddForms((prev) => ({
+      ...prev,
+      [group.user_id]: {
+        ...(prev[group.user_id] ?? {
+          arret_navette_id: "",
+          date_debut: getSuggestedNextDateDebut(group.allItems),
+          date_fin: "",
+          close_previous: true,
+        }),
+        ...patch,
+      },
+    }));
+    setInlineAddErrors((prev) => ({ ...prev, [group.user_id]: null }));
+  };
+
+  const toggleAffGroupExpanded = (userId: number) => {
+    setExpandedAffUserIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(userId)) {
+        next.delete(userId);
+      } else {
+        next.add(userId);
+      }
+      return next;
+    });
+  };
+
+  const handleOpenInlineAddForGroup = (group: AgentArretGroup) => {
+    setExpandedAffUserIds((prev) => {
+      const next = new Set(prev);
+      next.add(group.user_id);
+      return next;
+    });
+    setInlineAddForms((prev) => {
+      if (prev[group.user_id]) {
+        return prev;
+      }
+      return {
+        ...prev,
+        [group.user_id]: {
+          arret_navette_id: "",
+          date_debut: getSuggestedNextDateDebut(group.allItems),
+          date_fin: "",
+          close_previous: true,
+        },
+      };
+    });
+    setInlineAddErrors((prev) => ({ ...prev, [group.user_id]: null }));
+    setTimeout(() => {
+      document.getElementById(`inline-add-arret-${group.user_id}`)?.focus();
+    }, 0);
+  };
+
+  const handleInlineAddSubmit = async (
+    event: FormEvent<HTMLFormElement>,
+    group: AgentArretGroup,
+  ) => {
+    event.preventDefault();
+    const form = getInlineAddForm(group);
+    setInlineAddErrors((prev) => ({ ...prev, [group.user_id]: null }));
+
+    const arretId = Number(form.arret_navette_id);
+    if (!form.arret_navette_id || Number.isNaN(arretId)) {
+      setInlineAddErrors((prev) => ({
+        ...prev,
+        [group.user_id]: "Veuillez sélectionner un arrêt navette.",
+      }));
+      return;
+    }
+    if (!form.date_debut) {
+      setInlineAddErrors((prev) => ({
+        ...prev,
+        [group.user_id]: "Veuillez renseigner la date de début.",
+      }));
+      return;
+    }
+    if (form.date_fin && form.date_fin < form.date_debut) {
+      setInlineAddErrors((prev) => ({
+        ...prev,
+        [group.user_id]:
+          "La date de fin ne peut pas être antérieure à la date de début.",
+      }));
+      return;
+    }
+
+    const openPrev = getOpenPreviousConflict(group.allItems, form.date_debut);
+    const shouldClosePrevious = Boolean(openPrev && form.close_previous);
+    const dateFin = form.date_fin.trim() === "" ? null : form.date_fin.trim();
+
+    setInlineAddSubmittingUserId(group.user_id);
+    try {
+      await createAffectationAgentArret({
+        user_id: group.user_id,
+        arret_navette_id: arretId,
+        date_debut: form.date_debut,
+        date_fin: dateFin,
+        ...(shouldClosePrevious ? { close_previous: true } : {}),
+      });
+      setInlineAddForms((prev) => {
+        const next = { ...prev };
+        delete next[group.user_id];
+        return next;
+      });
+      await fetchAffectations();
+    } catch (err) {
+      setInlineAddErrors((prev) => ({
+        ...prev,
+        [group.user_id]: getErrorMessage(
+          err,
+          "Une erreur est survenue lors de l'ajout de la période.",
+        ),
+      }));
+    } finally {
+      setInlineAddSubmittingUserId(null);
+    }
+  };
+
+  const handleStartInlineEditAff = (item: AffectationAgentArret) => {
+    setInlineEditError(null);
+    setInlineEditAff({
+      affectation_id: item.id,
+      service_id: item.service_id,
+      arret_navette_id: String(item.arret_navette_id),
+      date_debut: item.date_debut,
+      date_fin: item.date_fin ?? "",
+    });
+  };
+
+  const handleSaveInlineEditAff = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!inlineEditAff) {
+      return;
+    }
+    setInlineEditError(null);
+
+    const arretId = Number(inlineEditAff.arret_navette_id);
+    if (!inlineEditAff.arret_navette_id || Number.isNaN(arretId)) {
+      setInlineEditError("Veuillez sélectionner un arrêt navette.");
+      return;
+    }
+    if (!inlineEditAff.date_debut) {
+      setInlineEditError("Veuillez renseigner la date de début.");
+      return;
+    }
+    if (inlineEditAff.date_fin && inlineEditAff.date_fin < inlineEditAff.date_debut) {
+      setInlineEditError(
+        "La date de fin ne peut pas être antérieure à la date de début.",
+      );
+      return;
+    }
+
+    const dateFin =
+      inlineEditAff.date_fin.trim() === "" ? null : inlineEditAff.date_fin.trim();
+
+    setInlineEditSubmitting(true);
+    try {
+      await updateAffectationAgentArret(inlineEditAff.affectation_id, {
+        arret_navette_id: arretId,
+        date_debut: inlineEditAff.date_debut,
+        date_fin: dateFin,
+      });
+      setInlineEditAff(null);
+      await fetchAffectations();
+    } catch (err) {
+      setInlineEditError(
+        getErrorMessage(err, "Impossible de modifier cette période."),
+      );
+    } finally {
+      setInlineEditSubmitting(false);
+    }
+  };
 
   const openCreateAffModal = () => {
     const defaultServiceId =
       affServiceFilter || (services[0] ? String(services[0].id) : "");
-    setEditingAff(null);
     setAffForm({
       service_id: defaultServiceId,
       user_id: "",
       arret_navette_id: affArretFilter || "",
       date_debut: todayIso(),
       date_fin: "",
-    });
-    setAffFormError(null);
-    setAffModalOpen(true);
-  };
-
-  const openEditAffModal = (item: AffectationAgentArret) => {
-    setEditingAff(item);
-    setAffForm({
-      service_id:
-        item.service_id !== null
-          ? String(item.service_id)
-          : arretById.get(item.arret_navette_id)
-            ? String(arretById.get(item.arret_navette_id)!.service_id)
-            : "",
-      user_id: String(item.user_id),
-      arret_navette_id: String(item.arret_navette_id),
-      date_debut: item.date_debut,
-      date_fin: item.date_fin ?? "",
+      close_previous: true,
     });
     setAffFormError(null);
     setAffModalOpen(true);
@@ -1202,7 +1564,6 @@ export default function TransportAdminPage() {
       return;
     }
     setAffModalOpen(false);
-    setEditingAff(null);
     setAffFormError(null);
   };
 
@@ -1239,25 +1600,28 @@ export default function TransportAdminPage() {
     }
 
     const dateFin = affForm.date_fin.trim() === "" ? null : affForm.date_fin.trim();
+    const shouldClosePrevious = Boolean(modalOpenPrev && affForm.close_previous);
 
     setAffSubmitting(true);
     try {
-      if (editingAff) {
-        await updateAffectationAgentArret(editingAff.id, {
-          arret_navette_id: arretId,
-          date_debut: affForm.date_debut,
-          date_fin: dateFin,
-        });
-      } else {
-        await createAffectationAgentArret({
-          user_id: userId,
-          arret_navette_id: arretId,
-          date_debut: affForm.date_debut,
-          date_fin: dateFin,
-        });
-      }
+      await createAffectationAgentArret({
+        user_id: userId,
+        arret_navette_id: arretId,
+        date_debut: affForm.date_debut,
+        date_fin: dateFin,
+        ...(shouldClosePrevious ? { close_previous: true } : {}),
+      });
       setAffModalOpen(false);
-      setEditingAff(null);
+      setExpandedAffUserIds((prev) => {
+        const next = new Set(prev);
+        next.add(userId);
+        return next;
+      });
+      setInlineAddForms((prev) => {
+        const next = { ...prev };
+        delete next[userId];
+        return next;
+      });
       await fetchAffectations();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409 && err.code === "CONFLICT_OVERLAP") {
@@ -1279,16 +1643,17 @@ export default function TransportAdminPage() {
     if (!deletingAff) {
       return;
     }
+    const deletedId = deletingAff.id;
     setDeleteAffLoading(true);
     setDeleteAffError(null);
     try {
-      await deleteAffectationAgentArret(deletingAff.id);
+      await deleteAffectationAgentArret(deletedId);
       setDeletingAff(null);
-      if (affectations.length === 1 && affPage > 1) {
-        setAffPage(affPage - 1);
-      } else {
-        await fetchAffectations();
+      if (inlineEditAff?.affectation_id === deletedId) {
+        setInlineEditAff(null);
+        setInlineEditError(null);
       }
+      await fetchAffectations();
     } catch (err) {
       setDeleteAffError(
         getErrorMessage(err, "Impossible de supprimer cette affectation."),
@@ -2121,7 +2486,7 @@ export default function TransportAdminPage() {
                 <option value="">Toutes</option>
                 <option value="active">En cours</option>
                 <option value="upcoming">À venir</option>
-                <option value="past">Passées</option>
+                <option value="past">Historique</option>
               </select>
             </div>
           </div>
@@ -2141,6 +2506,9 @@ export default function TransportAdminPage() {
               <table className="min-w-full divide-y divide-slate-200 text-sm">
                 <thead className="bg-slate-50">
                   <tr>
+                    <th scope="col" className="w-10 px-2 py-3">
+                      <span className="sr-only">Déplier</span>
+                    </th>
                     <th scope="col" className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap">
                       Agent
                     </th>
@@ -2148,10 +2516,7 @@ export default function TransportAdminPage() {
                       Service
                     </th>
                     <th scope="col" className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap">
-                      Arrêt
-                    </th>
-                    <th scope="col" className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap">
-                      Période
+                      Arrêt en cours
                     </th>
                     <th scope="col" className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap">
                       Statut
@@ -2171,63 +2536,516 @@ export default function TransportAdminPage() {
                         </span>
                       </td>
                     </tr>
-                  ) : affectations.length === 0 ? (
+                  ) : paginatedAffGroups.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
                         Aucune affectation agent → arrêt trouvée.
                       </td>
                     </tr>
                   ) : (
-                    affectations.map((item) => {
-                      const badge = STATUS_BADGE_CONFIG[item.status];
-                      const agentLabel =
-                        item.user_nom || item.user_prenom
-                          ? `${item.user_prenom ?? ""} ${item.user_nom ?? ""}`.trim()
-                          : `Agent #${item.user_id}`;
+                    paginatedAffGroups.map((group) => {
+                      const isExpanded = expandedAffUserIds.has(group.user_id);
+                      const primaryActive = group.activeItems[0] ?? null;
+                      const nextUpcoming = group.upcomingItems[0] ?? null;
+                      const latestPast = group.pastItems[0] ?? null;
+                      const groupStatus: AffectationAgentArretStatus =
+                        group.activeItems.length > 0
+                          ? "active"
+                          : group.upcomingItems.length > 0
+                            ? "upcoming"
+                            : "past";
+                      const badge = STATUS_BADGE_CONFIG[groupStatus];
+                      const fullServiceName =
+                        group.service_nom ??
+                        (group.service_id !== null
+                          ? serviceNameById.get(group.service_id) ??
+                            `Service #${group.service_id}`
+                          : "—");
+                      const serviceCodeLabel =
+                        group.service_id !== null
+                          ? (serviceCodeById.get(group.service_id) ?? fullServiceName)
+                          : "—";
+
+                      const currentAndUpcoming = [
+                        ...group.activeItems,
+                        ...group.upcomingItems,
+                      ];
+                      const inlineForm = getInlineAddForm(group);
+                      const inlineOpenPrev = getOpenPreviousConflict(
+                        group.allItems,
+                        inlineForm.date_debut,
+                      );
+                      const inlineAddError = inlineAddErrors[group.user_id] ?? null;
+                      const isInlineAddSubmitting =
+                        inlineAddSubmittingUserId === group.user_id;
+                      const groupArrets =
+                        group.service_id !== null
+                          ? allArrets.filter((a) => a.service_id === group.service_id)
+                          : allArrets;
+                      const inlineArretsOptions =
+                        groupArrets.length > 0 ? groupArrets : allArrets;
+
+                      const renderPeriodRow = (item: AffectationAgentArret) => {
+                        const itemBadge = STATUS_BADGE_CONFIG[item.status];
+                        const isEditingThis =
+                          inlineEditAff?.affectation_id === item.id;
+                        const editArrets =
+                          item.service_id !== null
+                            ? allArrets.filter((a) => a.service_id === item.service_id)
+                            : allArrets;
+                        const editArretOptions =
+                          editArrets.length > 0 ? editArrets : allArrets;
+                        const arretLabel =
+                          item.arret_navette_nom ||
+                          arretById.get(item.arret_navette_id)?.nom ||
+                          `Arrêt #${item.arret_navette_id}`;
+
+                        return (
+                          <li key={item.id} className="px-3 py-2 text-xs space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+                                <span
+                                  className={
+                                    item.status === "past"
+                                      ? "font-medium text-slate-600"
+                                      : "font-medium text-slate-900"
+                                  }
+                                >
+                                  {arretLabel}
+                                </span>
+                                <span className="text-slate-300" aria-hidden="true">
+                                  ·
+                                </span>
+                                <span className="text-[11px] text-slate-600 whitespace-nowrap">
+                                  {formatPeriodeLabel(item.date_debut, item.date_fin)}
+                                </span>
+                                <span
+                                  className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${itemBadge.className}`}
+                                >
+                                  {itemBadge.label}
+                                </span>
+                              </div>
+                              <div className="inline-flex items-center gap-1 shrink-0">
+                                <EditIconButton
+                                  label={`Modifier la période ${arretLabel} (${formatDateFr(item.date_debut)})`}
+                                  onClick={() => handleStartInlineEditAff(item)}
+                                  disabled={inlineEditSubmitting}
+                                />
+                                <DeleteIconButton
+                                  label={`Supprimer la période ${arretLabel} (${formatDateFr(item.date_debut)})`}
+                                  onClick={() => {
+                                    setDeletingAff(item);
+                                    setDeleteAffError(null);
+                                  }}
+                                  disabled={inlineEditSubmitting}
+                                />
+                              </div>
+                            </div>
+
+                            {isEditingThis && inlineEditAff && (
+                              <form
+                                onSubmit={(event) =>
+                                  void handleSaveInlineEditAff(event)
+                                }
+                                className="space-y-2 rounded border border-slate-200 bg-slate-50 p-2.5"
+                              >
+                                {inlineEditError && (
+                                  <div
+                                    role="alert"
+                                    className="flex items-start gap-2 rounded border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] text-red-800"
+                                  >
+                                    <AlertCircle
+                                      className="h-3.5 w-3.5 mt-0.5 shrink-0 text-red-600"
+                                      aria-hidden="true"
+                                    />
+                                    <span>{inlineEditError}</span>
+                                  </div>
+                                )}
+                                <div className="flex flex-wrap items-end gap-2">
+                                  <div className="min-w-[180px] flex-1">
+                                    <label
+                                      htmlFor={`edit-aff-arret-${item.id}`}
+                                      className="block text-[10px] font-medium text-slate-600 mb-0.5"
+                                    >
+                                      Arrêt navette
+                                    </label>
+                                    <select
+                                      id={`edit-aff-arret-${item.id}`}
+                                      required
+                                      value={inlineEditAff.arret_navette_id}
+                                      onChange={(event) =>
+                                        setInlineEditAff((prev) =>
+                                          prev
+                                            ? {
+                                                ...prev,
+                                                arret_navette_id: event.target.value,
+                                              }
+                                            : null,
+                                        )
+                                      }
+                                      disabled={inlineEditSubmitting}
+                                      className="h-8 w-full rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                                    >
+                                      <option value="">Sélectionner...</option>
+                                      {editArretOptions.map((arret) => (
+                                        <option key={arret.id} value={arret.id}>
+                                          {arret.nom}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                  <div>
+                                    <label
+                                      htmlFor={`edit-aff-debut-${item.id}`}
+                                      className="block text-[10px] font-medium text-slate-600 mb-0.5"
+                                    >
+                                      Date début
+                                    </label>
+                                    <input
+                                      id={`edit-aff-debut-${item.id}`}
+                                      type="date"
+                                      required
+                                      value={inlineEditAff.date_debut}
+                                      onChange={(event) =>
+                                        setInlineEditAff((prev) =>
+                                          prev
+                                            ? { ...prev, date_debut: event.target.value }
+                                            : null,
+                                        )
+                                      }
+                                      disabled={inlineEditSubmitting}
+                                      className="h-8 rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label
+                                      htmlFor={`edit-aff-fin-${item.id}`}
+                                      className="block text-[10px] font-medium text-slate-600 mb-0.5"
+                                    >
+                                      Date fin (opt.)
+                                    </label>
+                                    <input
+                                      id={`edit-aff-fin-${item.id}`}
+                                      type="date"
+                                      value={inlineEditAff.date_fin}
+                                      onChange={(event) =>
+                                        setInlineEditAff((prev) =>
+                                          prev
+                                            ? { ...prev, date_fin: event.target.value }
+                                            : null,
+                                        )
+                                      }
+                                      disabled={inlineEditSubmitting}
+                                      className="h-8 rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                                    />
+                                  </div>
+                                  <button
+                                    type="submit"
+                                    disabled={inlineEditSubmitting}
+                                    className="h-8 rounded bg-blue-600 px-3 text-[11px] font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                                  >
+                                    Enregistrer
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setInlineEditAff(null);
+                                      setInlineEditError(null);
+                                    }}
+                                    disabled={inlineEditSubmitting}
+                                    className="h-8 rounded border border-slate-300 bg-white px-3 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                                  >
+                                    Annuler
+                                  </button>
+                                </div>
+                              </form>
+                            )}
+                          </li>
+                        );
+                      };
 
                       return (
-                        <tr key={item.id} className="hover:bg-slate-50/80 transition-colors">
-                          <td className="px-4 py-3 whitespace-nowrap">
-                            <div className="font-medium text-slate-900">{agentLabel}</div>
-                            {item.user_matricule && (
-                              <div className="text-xs text-slate-500">{item.user_matricule}</div>
-                            )}
-                          </td>
-                          <td className="px-4 py-3 text-slate-700 whitespace-nowrap">
-                            {item.service_nom ??
-                              (item.service_id !== null
-                                ? serviceNameById.get(item.service_id) ?? `Service #${item.service_id}`
-                                : "—")}
-                          </td>
-                          <td className="px-4 py-3 text-slate-900 whitespace-nowrap">
-                            {item.arret_navette_nom ||
-                              arretById.get(item.arret_navette_id)?.nom ||
-                              `Arrêt #${item.arret_navette_id}`}
-                          </td>
-                          <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
-                            {item.date_fin
-                              ? `Du ${formatDateFr(item.date_debut)} au ${formatDateFr(item.date_fin)}`
-                              : `Depuis le ${formatDateFr(item.date_debut)}`}
-                          </td>
-                          <td className="px-4 py-3 whitespace-nowrap">
-                            <span
-                              className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${badge.className}`}
+                        <Fragment key={group.user_id}>
+                          <tr className="hover:bg-slate-50/80 transition-colors">
+                            <td className="px-2 py-3 text-center">
+                              <button
+                                type="button"
+                                onClick={() => toggleAffGroupExpanded(group.user_id)}
+                                aria-expanded={isExpanded}
+                                aria-label={`Afficher les périodes de ${group.agentLabel}`}
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                              >
+                                {isExpanded ? (
+                                  <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                                ) : (
+                                  <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                                )}
+                              </button>
+                            </td>
+                            <td className="px-4 py-3 whitespace-nowrap">
+                              <div className="font-medium text-slate-900">
+                                {group.agentLabel}
+                              </div>
+                              {group.user_matricule && (
+                                <div className="text-xs text-slate-500 font-mono">
+                                  {group.user_matricule}
+                                </div>
+                              )}
+                            </td>
+                            <td
+                              className="px-4 py-3 text-slate-700 whitespace-nowrap font-medium text-xs"
+                              title={fullServiceName}
                             >
-                              {badge.label}
-                            </span>
-                          </td>
-                          <td className="px-4 py-3 text-right whitespace-nowrap">
-                            <div className="inline-flex items-center gap-1">
-                              <EditIconButton onClick={() => openEditAffModal(item)} />
-                              <DeleteIconButton
-                                onClick={() => {
-                                  setDeletingAff(item);
-                                  setDeleteAffError(null);
-                                }}
-                              />
-                            </div>
-                          </td>
-                        </tr>
+                              {serviceCodeLabel}
+                            </td>
+                            <td className="px-4 py-3">
+                              {primaryActive ? (
+                                <div className="space-y-0.5">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-medium text-slate-900">
+                                      {primaryActive.arret_navette_nom ||
+                                        arretById.get(primaryActive.arret_navette_id)
+                                          ?.nom ||
+                                        `Arrêt #${primaryActive.arret_navette_id}`}
+                                    </span>
+                                    {group.upcomingItems.length > 0 && (
+                                      <span className="inline-flex items-center rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10px] font-medium text-blue-700">
+                                        +{group.upcomingItems.length} à venir
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-xs text-slate-500">
+                                    {formatPeriodeLabel(
+                                      primaryActive.date_debut,
+                                      primaryActive.date_fin,
+                                    )}
+                                  </div>
+                                </div>
+                              ) : nextUpcoming ? (
+                                <div className="space-y-0.5">
+                                  <div className="text-slate-600 text-xs">
+                                    Aucun arrêt en cours
+                                  </div>
+                                  <div className="text-xs text-blue-700">
+                                    Prochain :{" "}
+                                    <span className="font-medium">
+                                      {nextUpcoming.arret_navette_nom ||
+                                        arretById.get(nextUpcoming.arret_navette_id)
+                                          ?.nom ||
+                                        `Arrêt #${nextUpcoming.arret_navette_id}`}
+                                    </span>{" "}
+                                    (dès le {formatDateFr(nextUpcoming.date_debut)})
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="space-y-0.5">
+                                  <div className="text-slate-500 text-xs">
+                                    Aucun arrêt en cours
+                                  </div>
+                                  {latestPast && (
+                                    <div className="text-xs text-slate-400">
+                                      Dernier : {latestPast.arret_navette_nom} (jusqu&apos;au{" "}
+                                      {formatDateFr(latestPast.date_fin)})
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-4 py-3 whitespace-nowrap">
+                              <span
+                                className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${badge.className}`}
+                              >
+                                {badge.label}
+                              </span>
+                            </td>
+                            <td className="px-4 py-3 text-right whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenInlineAddForGroup(group)}
+                                aria-label={`Ajouter une période pour ${group.agentLabel}`}
+                                className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                              >
+                                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Période</span>
+                              </button>
+                            </td>
+                          </tr>
+
+                          {isExpanded && (
+                            <tr className="bg-slate-50/70">
+                              <td colSpan={6} className="px-6 py-4 space-y-4">
+                                {/* Bloc 1 : Périodes en cours et à venir */}
+                                <div className="space-y-2">
+                                  <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+                                    Périodes en cours et à venir
+                                  </h4>
+                                  {currentAndUpcoming.length === 0 ? (
+                                    <p className="text-xs text-slate-500">
+                                      Aucune période en cours ou à venir.
+                                    </p>
+                                  ) : (
+                                    <ul className="divide-y divide-slate-100 rounded-md border border-slate-200 bg-white">
+                                      {currentAndUpcoming.map(renderPeriodRow)}
+                                    </ul>
+                                  )}
+                                </div>
+
+                                {/* Bloc 2 : Formulaire inline + Ajouter une période d'arrêt */}
+                                <form
+                                  onSubmit={(event) =>
+                                    void handleInlineAddSubmit(event, group)
+                                  }
+                                  className="space-y-2.5 rounded-md border border-slate-200 bg-white p-3"
+                                >
+                                  <p className="text-xs font-semibold text-slate-700">
+                                    + Ajouter une période d&apos;arrêt
+                                  </p>
+                                  {inlineAddError && (
+                                    <div
+                                      role="alert"
+                                      className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-2.5 py-2 text-xs text-red-800"
+                                    >
+                                      <AlertCircle
+                                        className="h-3.5 w-3.5 mt-0.5 shrink-0 text-red-600"
+                                        aria-hidden="true"
+                                      />
+                                      <span>{inlineAddError}</span>
+                                    </div>
+                                  )}
+                                  <div className="flex flex-col sm:flex-row sm:items-end gap-2">
+                                    <div className="flex-1 min-w-[180px]">
+                                      <label
+                                        htmlFor={`inline-add-arret-${group.user_id}`}
+                                        className="block text-[11px] font-medium text-slate-600 mb-1"
+                                      >
+                                        Arrêt navette
+                                      </label>
+                                      <select
+                                        id={`inline-add-arret-${group.user_id}`}
+                                        value={inlineForm.arret_navette_id}
+                                        onChange={(event) =>
+                                          updateInlineAddForm(group, {
+                                            arret_navette_id: event.target.value,
+                                          })
+                                        }
+                                        disabled={isInlineAddSubmitting}
+                                        className="h-8 w-full rounded border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                                      >
+                                        <option value="">Choisir un arrêt...</option>
+                                        {inlineArretsOptions.map((arret) => (
+                                          <option key={arret.id} value={arret.id}>
+                                            {arret.nom}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+
+                                    <div>
+                                      <label
+                                        htmlFor={`inline-add-debut-${group.user_id}`}
+                                        className="block text-[11px] font-medium text-slate-600 mb-1"
+                                      >
+                                        Date début
+                                      </label>
+                                      <input
+                                        id={`inline-add-debut-${group.user_id}`}
+                                        type="date"
+                                        required
+                                        value={inlineForm.date_debut}
+                                        onChange={(event) =>
+                                          updateInlineAddForm(group, {
+                                            date_debut: event.target.value,
+                                          })
+                                        }
+                                        disabled={isInlineAddSubmitting}
+                                        className="h-8 rounded border border-slate-300 px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                                      />
+                                    </div>
+
+                                    <div>
+                                      <label
+                                        htmlFor={`inline-add-fin-${group.user_id}`}
+                                        className="block text-[11px] font-medium text-slate-600 mb-1"
+                                      >
+                                        Date fin (opt.)
+                                      </label>
+                                      <input
+                                        id={`inline-add-fin-${group.user_id}`}
+                                        type="date"
+                                        value={inlineForm.date_fin}
+                                        onChange={(event) =>
+                                          updateInlineAddForm(group, {
+                                            date_fin: event.target.value,
+                                          })
+                                        }
+                                        disabled={isInlineAddSubmitting}
+                                        className="h-8 rounded border border-slate-300 px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                                      />
+                                    </div>
+
+                                    <button
+                                      type="submit"
+                                      disabled={
+                                        isInlineAddSubmitting ||
+                                        !inlineForm.arret_navette_id
+                                      }
+                                      className="h-8 inline-flex items-center justify-center gap-1 rounded bg-slate-900 px-3 text-xs font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
+                                    >
+                                      {isInlineAddSubmitting && (
+                                        <Loader2
+                                          className="h-3.5 w-3.5 animate-spin"
+                                          aria-hidden="true"
+                                        />
+                                      )}
+                                      <span>Ajouter</span>
+                                    </button>
+                                  </div>
+
+                                  {inlineOpenPrev && (
+                                    <label
+                                      htmlFor={`inline-close-prev-${group.user_id}`}
+                                      className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs text-amber-900 cursor-pointer select-none"
+                                    >
+                                      <input
+                                        id={`inline-close-prev-${group.user_id}`}
+                                        type="checkbox"
+                                        checked={inlineForm.close_previous}
+                                        onChange={(event) =>
+                                          updateInlineAddForm(group, {
+                                            close_previous: event.target.checked,
+                                          })
+                                        }
+                                        className="mt-0.5 h-3.5 w-3.5 rounded border-amber-300 text-blue-600 focus:ring-blue-600"
+                                      />
+                                      <span>
+                                        Clôturer automatiquement «{" "}
+                                        <strong>{inlineOpenPrev.arret_navette_nom}</strong> »
+                                        (depuis le {formatDateFr(inlineOpenPrev.date_debut)}) au{" "}
+                                        <strong>
+                                          {formatDateFr(
+                                            addDaysIso(inlineForm.date_debut, -1),
+                                          )}
+                                        </strong>
+                                      </span>
+                                    </label>
+                                  )}
+                                </form>
+
+                                {/* Bloc 3 : Historique */}
+                                {group.pastItems.length > 0 && (
+                                  <div className="rounded-md border border-slate-200 bg-white/70 p-2.5 space-y-1.5">
+                                    <p className="text-[11px] font-semibold text-slate-500">
+                                      Historique
+                                    </p>
+                                    <ul className="divide-y divide-slate-200/70">
+                                      {group.pastItems.map(renderPeriodRow)}
+                                    </ul>
+                                  </div>
+                                )}
+                              </td>
+                            </tr>
+                          )}
+                        </Fragment>
                       );
                     })
                   )}
@@ -2235,7 +3053,7 @@ export default function TransportAdminPage() {
               </table>
             </div>
             <Pagination
-              page={affPage}
+              page={currentAffPage}
               pages={affPages}
               total={affTotal}
               pageSize={PAGE_SIZE}
@@ -3116,11 +3934,7 @@ export default function TransportAdminPage() {
       <Modal
         isOpen={affModalOpen}
         onClose={closeAffModal}
-        title={
-          editingAff
-            ? "Modifier l'affectation agent → arrêt"
-            : "Nouvelle affectation agent → arrêt"
-        }
+        title="Nouvelle affectation agent → arrêt"
         size="md"
       >
         <form onSubmit={handleAffSubmit} className="space-y-4">
@@ -3234,6 +4048,34 @@ export default function TransportAdminPage() {
             </div>
           </div>
 
+          {modalOpenPrev && (
+            <label
+              htmlFor="aff-close-prev"
+              className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900 cursor-pointer select-none"
+            >
+              <input
+                id="aff-close-prev"
+                type="checkbox"
+                checked={affForm.close_previous}
+                onChange={(event) =>
+                  setAffForm((prev) => ({
+                    ...prev,
+                    close_previous: event.target.checked,
+                  }))
+                }
+                className="mt-0.5 h-4 w-4 rounded border-amber-300 text-blue-600 focus:ring-blue-600"
+              />
+              <span>
+                Clôturer automatiquement «{" "}
+                <strong>{modalOpenPrev.arret_navette_nom}</strong> » (depuis le{" "}
+                {formatDateFr(modalOpenPrev.date_debut)}) au{" "}
+                <strong>
+                  {formatDateFr(addDaysIso(affForm.date_debut, -1))}
+                </strong>
+              </span>
+            </label>
+          )}
+
           <div className="flex items-center justify-end gap-2 pt-2">
             <button
               type="button"
@@ -3249,7 +4091,7 @@ export default function TransportAdminPage() {
               className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
             >
               {affSubmitting && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-              <span>{editingAff ? "Enregistrer" : "Créer"}</span>
+              <span>Créer</span>
             </button>
           </div>
         </form>

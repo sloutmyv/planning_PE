@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -309,13 +309,13 @@ describe("Admin Transport — Référentiels, page_size & Trajets hiérarchiques
 
     expect(await screen.findByRole("heading", { name: "Transport" })).toBeInTheDocument();
 
+    // Alerte visible pour l'échec agents (plus de catch silencieux)
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Agents/i);
+
     // Vérifier qu'aucun appel ne demande page_size=500
     expect(requestedUrls.some((u) => u.includes("page_size=500"))).toBe(false);
     expect(requestedUrls.some((u) => u.includes("/admin/services?page=1&page_size=200"))).toBe(true);
     expect(requestedUrls.some((u) => u.includes("/admin/agents?page=1&page_size=200"))).toBe(true);
-
-    // Alerte visible pour l'échec agents (plus de catch silencieux)
-    expect(await screen.findByRole("alert")).toHaveTextContent(/Agents/i);
 
     // La liste des services dans « Nouvel arrêt navette » reste peuplée !
     await user.click(screen.getByRole("button", { name: "Nouvel arrêt" }));
@@ -720,10 +720,26 @@ describe("Admin Transport — Référentiels, page_size & Trajets hiérarchiques
     expect(within(retourRow).getByText("NOU")).toHaveAttribute("title", "Centrale Nouméa");
   });
 
-  it("crée une affectation agent → arrêt et affiche un conflit 409 CONFLICT_OVERLAP", async () => {
+  it("regroupe les périodes d'arrêt par agent, enchaîne avec close_previous, édite inline et supprime", async () => {
     const arrets = makeInitialArrets();
     const affectations: AffectationAgentArret[] = [];
+    const postPayloads: Array<Record<string, unknown>> = [];
+    let putPayload: Record<string, unknown> | null = null;
+    let deletedId: number | null = null;
     let attempt = 0;
+    let nextId = 77;
+    const today = new Date().toISOString().slice(0, 10);
+
+    const computeStatus = (debut: string, fin: string | null) => {
+      if (fin && fin < today) return { status: "past" as const, active: false };
+      if (debut > today) return { status: "upcoming" as const, active: false };
+      return { status: "active" as const, active: true };
+    };
+
+    const minusOneDay = (iso: string) => {
+      const [y, m, d] = iso.split("-").map(Number);
+      return new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10);
+    };
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -745,14 +761,15 @@ describe("Admin Transport — Référentiels, page_size & Trajets hiérarchiques
         return jsonResponse(paginated([], 200), 200);
       }
       if (url.startsWith("/api/v1/admin/affectations/agent-arret") && method === "GET") {
-        return jsonResponse(paginated(affectations, 20), 200);
+        return jsonResponse(paginated(affectations, 200), 200);
       }
       if (url.endsWith("/api/v1/admin/affectations/agent-arret") && method === "POST") {
         attempt += 1;
         if (attempt === 1) {
           return jsonResponse(
             {
-              detail: "Chevauchement détecté pour cet agent sur la période demandée.",
+              detail:
+                "Jean Dupont est déjà affecté à l'arrêt « Gare Moselle » à partir du 01/01/2025",
               code: "CONFLICT_OVERLAP",
             },
             409,
@@ -763,23 +780,69 @@ describe("Admin Transport — Référentiels, page_size & Trajets hiérarchiques
           arret_navette_id: number;
           date_debut: string;
           date_fin: string | null;
+          close_previous?: boolean;
         };
+        postPayloads.push(body);
+        if (body.close_previous) {
+          const prevOpen = affectations.find(
+            (a) =>
+              a.user_id === body.user_id &&
+              a.date_fin === null &&
+              a.date_debut < body.date_debut,
+          );
+          if (prevOpen) {
+            prevOpen.date_fin = minusOneDay(body.date_debut);
+            const prevSt = computeStatus(prevOpen.date_debut, prevOpen.date_fin);
+            prevOpen.status = prevSt.status;
+            prevOpen.active = prevSt.active;
+          }
+        }
+        const st = computeStatus(body.date_debut, body.date_fin);
         const created: AffectationAgentArret = {
-          id: 77,
-          ...body,
+          id: nextId++,
+          user_id: body.user_id,
+          arret_navette_id: body.arret_navette_id,
+          date_debut: body.date_debut,
+          date_fin: body.date_fin,
           user_matricule: "AG010",
           user_nom: "Dupont",
           user_prenom: "Jean",
-          arret_navette_nom: "Gare Moselle",
+          arret_navette_nom:
+            arrets.find((a) => a.id === body.arret_navette_id)?.nom ?? "Arrêt",
           service_id: 1,
           service_nom: "Centrale Nouméa",
-          status: "active",
-          active: true,
+          status: st.status,
+          active: st.active,
           created_at: "2026-01-02T00:00:00Z",
           updated_at: "2026-01-02T00:00:00Z",
         };
         affectations.push(created);
         return jsonResponse(created, 201);
+      }
+      if (url.match(/\/api\/v1\/admin\/affectations\/agent-arret\/\d+$/) && method === "PUT") {
+        const id = Number(url.split("/").pop());
+        const body = JSON.parse(String(init?.body)) as {
+          arret_navette_id: number;
+          date_debut: string;
+          date_fin: string | null;
+        };
+        putPayload = body;
+        const target = affectations.find((a) => a.id === id)!;
+        target.arret_navette_id = body.arret_navette_id;
+        target.arret_navette_nom =
+          arrets.find((a) => a.id === body.arret_navette_id)?.nom ?? target.arret_navette_nom;
+        target.date_debut = body.date_debut;
+        target.date_fin = body.date_fin;
+        const st = computeStatus(target.date_debut, target.date_fin);
+        target.status = st.status;
+        target.active = st.active;
+        return jsonResponse(target, 200);
+      }
+      if (url.match(/\/api\/v1\/admin\/affectations\/agent-arret\/\d+$/) && method === "DELETE") {
+        deletedId = Number(url.split("/").pop());
+        const idx = affectations.findIndex((a) => a.id === deletedId);
+        if (idx >= 0) affectations.splice(idx, 1);
+        return new Response(null, { status: 204 });
       }
 
       return jsonResponse({ detail: `Unexpected: ${method} ${url}` }, 500);
@@ -794,6 +857,7 @@ describe("Admin Transport — Référentiels, page_size & Trajets hiérarchiques
       await screen.findByText("Aucune affectation agent → arrêt trouvée."),
     ).toBeInTheDocument();
 
+    // 1. Modale : rejet 409 détaillé puis création initiale (2025-01-01, ouverte)
     await user.click(screen.getByRole("button", { name: "Nouvelle affectation" }));
     const dialog = screen.getByRole("dialog", { name: "Nouvelle affectation agent → arrêt" });
 
@@ -803,17 +867,85 @@ describe("Admin Transport — Référentiels, page_size & Trajets hiérarchiques
     await user.selectOptions(within(dialog).getByLabelText(/Service/), "1");
     await user.selectOptions(within(dialog).getByLabelText(/Arrêt navette/), "1");
     await user.selectOptions(agentSelect, "10");
+    fireEvent.change(within(dialog).getByLabelText(/Date début/), {
+      target: { value: "2025-01-01" },
+    });
 
     await user.click(within(dialog).getByRole("button", { name: "Créer" }));
     expect(
       await within(dialog).findByText(
-        "Chevauchement détecté pour cet agent sur la période demandée.",
+        "Jean Dupont est déjà affecté à l'arrêt « Gare Moselle » à partir du 01/01/2025",
       ),
     ).toBeInTheDocument();
 
     await user.click(within(dialog).getByRole("button", { name: "Créer" }));
+    expect(await screen.findByText("Jean Dupont")).toBeInTheDocument();
+
+    // 2. La ligne de l'agent est dépliée automatiquement ; ajout d'une 2e période enchaînée au 01/01/2026
+    const inlineArret = await screen.findByLabelText("Arrêt navette", {
+      selector: "#inline-add-arret-10",
+    });
+    await user.selectOptions(inlineArret, "2");
+    fireEvent.change(
+      screen.getByLabelText("Date début", { selector: "#inline-add-debut-10" }),
+      { target: { value: "2026-01-01" } },
+    );
+
+    const closePrevCheckbox = screen.getByLabelText(
+      /Clôturer automatiquement « Gare Moselle » .* au 31\/12\/2025/i,
+    );
+    expect(closePrevCheckbox).toBeChecked();
+
+    await user.click(screen.getByRole("button", { name: "Ajouter" }));
+
     await waitFor(() => {
-      expect(screen.getByText("Jean Dupont")).toBeInTheDocument();
+      expect(postPayloads).toHaveLength(2);
+    });
+    expect(postPayloads[1]).toEqual({
+      user_id: 10,
+      arret_navette_id: 2,
+      date_debut: "2026-01-01",
+      date_fin: null,
+      close_previous: true,
+    });
+
+    // Regroupement : 1 seule ligne principale pour Jean Dupont + section Historique pour la période 2025
+    expect(screen.getAllByText("Jean Dupont")).toHaveLength(1);
+    expect(await screen.findByText("Historique", { selector: "p" })).toBeInTheDocument();
+    expect(screen.getByText(/Du 01\/01\/2025 au 31\/12\/2025/)).toBeInTheDocument();
+    expect(screen.getAllByText(/Depuis le 01\/01\/2026/).length).toBeGreaterThanOrEqual(1);
+
+    // 3. Édition inline de la période active (id=78)
+    await user.click(
+      screen.getByRole("button", {
+        name: "Modifier la période Place des Cocotiers (01/01/2026)",
+      }),
+    );
+    const editArretSelect = screen.getByLabelText("Arrêt navette", {
+      selector: "#edit-aff-arret-78",
+    });
+    await user.selectOptions(editArretSelect, "1");
+    await user.click(screen.getByRole("button", { name: "Enregistrer" }));
+
+    await waitFor(() => {
+      expect(putPayload).toEqual({
+        arret_navette_id: 1,
+        date_debut: "2026-01-01",
+        date_fin: null,
+      });
+    });
+
+    // 4. Suppression de la période active via ConfirmDialog
+    await user.click(
+      screen.getByRole("button", {
+        name: "Supprimer la période Gare Moselle (01/01/2026)",
+      }),
+    );
+    const confirmDialog = screen.getByRole("dialog", { name: "Supprimer l'affectation" });
+    await user.click(within(confirmDialog).getByRole("button", { name: "Supprimer" }));
+
+    await waitFor(() => {
+      expect(deletedId).toBe(78);
     });
   });
 

@@ -174,6 +174,7 @@ export interface AffectationAgentArretCreate {
   arret_navette_id: number;
   date_debut: string;
   date_fin?: string | null;
+  close_previous?: boolean;
 }
 
 export interface AffectationAgentArretUpdate {

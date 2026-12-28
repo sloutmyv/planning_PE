@@ -396,6 +396,7 @@ class AffectationAgentArretCreate(BaseModel):
     arret_navette_id: int
     date_debut: date
     date_fin: date | None = None
+    close_previous: bool = False
 
     @model_validator(mode="after")
     def validate_date_range(self) -> "AffectationAgentArretCreate":

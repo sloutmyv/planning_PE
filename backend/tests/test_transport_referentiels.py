@@ -542,6 +542,7 @@ async def test_affectations_agent_arret_crud_overlap_vacant_and_filters(
     )
     assert overlap_resp.status_code == 409
     assert overlap_resp.json()["code"] == "CONFLICT_OVERLAP"
+    assert "Arrêt Nord" in overlap_resp.json()["detail"]
 
     # Période contiguë future -> 201 (upcoming)
     c_upcoming = await api_client.post(
@@ -606,6 +607,7 @@ async def test_affectations_agent_arret_crud_overlap_vacant_and_filters(
     )
     assert put_overlap.status_code == 409
     assert put_overlap.json()["code"] == "CONFLICT_OVERLAP"
+    assert "Arrêt Sud" in put_overlap.json()["detail"]
 
     # PUT avec date_fin < date_debut existante -> 422 VALIDATION_ERROR
     put_bad_date = await api_client.put(
@@ -630,6 +632,140 @@ async def test_affectations_agent_arret_crud_overlap_vacant_and_filters(
         headers=admin_auth_headers,
     )
     assert del_resp.status_code == 204
+
+
+async def test_affectation_agent_arret_close_previous_chaining(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+) -> None:
+    """Enchaînement atomique des périodes d'arrêt avec close_previous=True et rollback sur conflit."""
+    ctx = await _setup_services_and_users(api_client, admin_auth_headers)
+
+    a1 = (
+        await api_client.post(
+            "/api/v1/admin/arrets-navette",
+            headers=admin_auth_headers,
+            json={"nom": "Arrêt A", "service_id": ctx["s1"]},
+        )
+    ).json()
+    a2 = (
+        await api_client.post(
+            "/api/v1/admin/arrets-navette",
+            headers=admin_auth_headers,
+            json={"nom": "Arrêt B", "service_id": ctx["s1"]},
+        )
+    ).json()
+
+    # 1. Période ouverte initiale : Arrêt A depuis le 01/01/2026
+    r1 = await api_client.post(
+        "/api/v1/admin/affectations/agent-arret",
+        headers=admin_auth_headers,
+        json={
+            "user_id": ctx["u1"],
+            "arret_navette_id": a1["id"],
+            "date_debut": "2026-01-01",
+            "date_fin": None,
+        },
+    )
+    assert r1.status_code == 201, r1.text
+    aff1 = r1.json()
+
+    # 2. Sans close_previous : 409 détaillé citant Arrêt A et 01/01/2026
+    r_conflict = await api_client.post(
+        "/api/v1/admin/affectations/agent-arret",
+        headers=admin_auth_headers,
+        json={
+            "user_id": ctx["u1"],
+            "arret_navette_id": a2["id"],
+            "date_debut": "2026-03-01",
+            "date_fin": "2026-05-31",
+            "close_previous": False,
+        },
+    )
+    assert r_conflict.status_code == 409
+    assert r_conflict.json()["code"] == "CONFLICT_OVERLAP"
+    assert "Arrêt A" in r_conflict.json()["detail"]
+    assert "01/01/2026" in r_conflict.json()["detail"]
+
+    # 3. Avec close_previous=True : clôture atomique de Arrêt A au 28/02/2026 + création Arrêt B
+    r2 = await api_client.post(
+        "/api/v1/admin/affectations/agent-arret",
+        headers=admin_auth_headers,
+        json={
+            "user_id": ctx["u1"],
+            "arret_navette_id": a2["id"],
+            "date_debut": "2026-03-01",
+            "date_fin": "2026-05-31",
+            "close_previous": True,
+        },
+    )
+    assert r2.status_code == 201, r2.text
+    aff2 = r2.json()
+
+    listed = (
+        await api_client.get(
+            f"/api/v1/admin/affectations/agent-arret?user_id={ctx['u1']}",
+            headers=admin_auth_headers,
+        )
+    ).json()["items"]
+    by_id = {item["id"]: item for item in listed}
+    assert by_id[aff1["id"]]["date_fin"] == "2026-02-28"
+    assert by_id[aff2["id"]]["date_debut"] == "2026-03-01"
+    assert by_id[aff2["id"]]["date_fin"] == "2026-05-31"
+
+    # 4. 3e période contiguë avec close_previous=True sans aucune période ouverte -> 201
+    r3 = await api_client.post(
+        "/api/v1/admin/affectations/agent-arret",
+        headers=admin_auth_headers,
+        json={
+            "user_id": ctx["u1"],
+            "arret_navette_id": a1["id"],
+            "date_debut": "2026-06-01",
+            "date_fin": None,
+            "close_previous": True,
+        },
+    )
+    assert r3.status_code == 201, r3.text
+    aff3 = r3.json()
+
+    # 5. Refus 409 si date_debut <= prev_open.date_debut (période ouverte inchangée)
+    r_same_day = await api_client.post(
+        "/api/v1/admin/affectations/agent-arret",
+        headers=admin_auth_headers,
+        json={
+            "user_id": ctx["u1"],
+            "arret_navette_id": a2["id"],
+            "date_debut": "2026-06-01",
+            "close_previous": True,
+        },
+    )
+    assert r_same_day.status_code == 409
+    assert "Arrêt A" in r_same_day.json()["detail"]
+
+    # 6. Refus 409 si conflit avec une autre période fermée (atomicité : aff3 reste ouverte)
+    r_other_overlap = await api_client.post(
+        "/api/v1/admin/affectations/agent-arret",
+        headers=admin_auth_headers,
+        json={
+            "user_id": ctx["u1"],
+            "arret_navette_id": a2["id"],
+            "date_debut": "2026-04-01",
+            "date_fin": "2026-04-15",
+            "close_previous": True,
+        },
+    )
+    assert r_other_overlap.status_code == 409
+    assert "Arrêt B" in r_other_overlap.json()["detail"]
+    assert "01/03/2026" in r_other_overlap.json()["detail"]
+
+    listed_after = (
+        await api_client.get(
+            f"/api/v1/admin/affectations/agent-arret?user_id={ctx['u1']}",
+            headers=admin_auth_headers,
+        )
+    ).json()["items"]
+    by_id_after = {item["id"]: item for item in listed_after}
+    assert by_id_after[aff3["id"]]["date_fin"] is None
 
 
 async def test_conflict_in_use_guards_for_arret_service_and_agent(

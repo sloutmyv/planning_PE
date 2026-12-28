@@ -1,5 +1,5 @@
 """Endpoints CRUD d'administration pour les référentiels Transport (Bloc 6.1)."""
-from datetime import date
+from datetime import date, timedelta
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Response, status
@@ -656,13 +656,40 @@ async def _check_agent_arret_overlap(
     if exclude_id is not None:
         conditions.append(AffectationAgentArret.id != exclude_id)
 
-    overlap = (
-        await db.execute(select(AffectationAgentArret.id).where(*conditions).limit(1))
-    ).scalar_one_or_none()
-    if overlap is not None:
+    overlap_row = (
+        await db.execute(
+            select(
+                AffectationAgentArret,
+                User.prenom,
+                User.nom,
+                ArretNavette.nom,
+            )
+            .join(User, AffectationAgentArret.user_id == User.id)
+            .join(
+                ArretNavette,
+                AffectationAgentArret.arret_navette_id == ArretNavette.id,
+            )
+            .where(*conditions)
+            .limit(1)
+        )
+    ).one_or_none()
+    if overlap_row is not None:
+        ov_aff, ov_prenom, ov_nom, ov_arret_nom = overlap_row
+        debut_fr = ov_aff.date_debut.strftime("%d/%m/%Y")
+        if ov_aff.date_fin is None:
+            detail = (
+                f"{ov_prenom} {ov_nom} est déjà affecté à l'arrêt « {ov_arret_nom} » "
+                f"à partir du {debut_fr}"
+            )
+        else:
+            fin_fr = ov_aff.date_fin.strftime("%d/%m/%Y")
+            detail = (
+                f"{ov_prenom} {ov_nom} est déjà affecté à l'arrêt « {ov_arret_nom} » "
+                f"du {debut_fr} au {fin_fr}"
+            )
         raise AppError(
             409,
-            "Cet agent est déjà affecté à un arrêt navette sur cette période",
+            detail,
             "CONFLICT_OVERLAP",
             field="date_debut",
         )
@@ -1429,11 +1456,30 @@ async def create_agent_arret_affectation(
         )
     arret, service = arret_row
 
+    prev_open: AffectationAgentArret | None = None
+    if payload.close_previous:
+        prev_open = (
+            await db.execute(
+                select(AffectationAgentArret)
+                .where(
+                    AffectationAgentArret.user_id == payload.user_id,
+                    AffectationAgentArret.date_fin.is_(None),
+                    AffectationAgentArret.date_debut < payload.date_debut,
+                )
+                .order_by(
+                    AffectationAgentArret.date_debut.desc(),
+                    AffectationAgentArret.id.desc(),
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
     await _check_agent_arret_overlap(
         db,
         user_id=payload.user_id,
         date_debut=payload.date_debut,
         date_fin=payload.date_fin,
+        exclude_id=prev_open.id if prev_open is not None else None,
     )
 
     user_matricule = user.matricule
@@ -1442,6 +1488,10 @@ async def create_agent_arret_affectation(
     service_id_val = service.id
     service_nom = service.nom
     arret_nom = arret.nom
+
+    if prev_open is not None:
+        prev_open.date_fin = payload.date_debut - timedelta(days=1)
+        await db.flush()
 
     aff = AffectationAgentArret(
         user_id=payload.user_id,

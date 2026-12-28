@@ -1057,6 +1057,13 @@ Gestion des trajets navette (tables `trajets`, `trajet_parents`, `trajet_arrets`
 
 **Suppression (`DELETE /admin/trajets/{id}`)** : verrouillée en `409 CONFLICT_IN_USE` (groupe `trajets_filles`) si le trajet est référencé comme parent (via `trajet_parents` ou `parent_trajet_id`) par au moins un trajet fille.
 
+### CRUD /admin/affectations/agent-arret
+
+Gestion des affectations périodiques agent → arrêt navette (table `affectations_agent_arret`, contrainte GiST anti-chevauchement `ex_aff_agent_arret_user_period`, `admin` uniquement).
+
+- **`POST /admin/affectations/agent-arret`** : accepte `user_id`, `arret_navette_id`, `date_debut`, `date_fin?` et `close_previous` (`bool`, défaut `false`). Lorsque `close_previous=true`, si l'agent possède une affectation ouverte (`date_fin IS NULL`) débutant strictement avant `date_debut`, celle-ci est clôturée atomiquement à `date_debut - 1 jour` avant l'insertion (après vérification préalable de tout autre conflit).
+- **Conflit `409 CONFLICT_OVERLAP`** : retourne un message détaillé citant l'agent, le nom de l'arrêt navette et les dates exactes de la période en conflit (`à partir du DD/MM/YYYY` ou `du DD/MM/YYYY au DD/MM/YYYY`).
+
 ### GET /admin/transport/config & PUT /admin/transport/config/{service_id}
 
 Configuration e-mails transport par service (table `transport_configs`, `admin` uniquement). `GET` accepte `?service_id=` et retourne les valeurs par défaut non persistées si le service n'est pas encore configuré ; `PUT` effectue un upsert (`email_transporteur`, `email_interne`, `actif`).
