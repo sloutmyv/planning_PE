@@ -19,9 +19,8 @@ import CalendarGrid from "../components/planning/CalendarGrid";
 import PlanningBaseVieView from "../components/planning/PlanningBaseVieView";
 import PlanningToolbar from "../components/planning/PlanningToolbar";
 import {
-  TransportDailyListsModal,
+  AddTransportModal,
   TransportEditModal,
-  TransportGenerateModal,
 } from "../components/planning/TransportPlanningModals";
 import { useAuth } from "../context/AuthContext";
 import { ApiError, type UserRole } from "../lib/api";
@@ -167,8 +166,7 @@ export default function PlanningPage() {
 
   const [viewMode, setViewMode] = useState<PlanningViewMode>("planning");
   const [showTransports, setShowTransports] = useState(false);
-  const [isGenTransportOpen, setIsGenTransportOpen] = useState(false);
-  const [isTransportListsOpen, setIsTransportListsOpen] = useState(false);
+  const [isAddTransportOpen, setIsAddTransportOpen] = useState(false);
   const [editingTransport, setEditingTransport] = useState<{
     row: PlanningGridRow;
     transport: PlanningTransportIndicator;
@@ -822,8 +820,6 @@ export default function PlanningPage() {
           canAddSlot={canAddSlot}
           showTransports={showTransports}
           onToggleShowTransports={setShowTransports}
-          onOpenGenerateTransport={() => setIsGenTransportOpen(true)}
-          onOpenTransportLists={() => setIsTransportListsOpen(true)}
           meta={meta}
           fallbackServiceName={displayedService?.nom ?? null}
           serviceId={serviceFilter}
@@ -838,6 +834,7 @@ export default function PlanningPage() {
           onPrev={() => handleNavigatePeriod(-1)}
           onNext={() => handleNavigatePeriod(1)}
           onAddSlot={() => setIsAddSlotOpen(true)}
+          onAddTransport={() => setIsAddTransportOpen(true)}
           onDepartementChange={handleDepartementChange}
           onEquipeChange={handleEquipeChange}
           onPosteChange={handlePosteChange}
@@ -922,15 +919,15 @@ export default function PlanningPage() {
         onAdded={() => setRefreshTick((tick) => tick + 1)}
       />
 
-      <TransportGenerateModal
-        isOpen={isGenTransportOpen}
-        meta={meta}
+      <AddTransportModal
+        isOpen={isAddTransportOpen}
+        agents={meta?.agents ?? []}
+        arrets={meta?.arrets_navette ?? []}
+        trajets={meta?.trajets ?? []}
         serviceId={serviceFilter ?? grid?.service?.id ?? null}
-        equipeId={equipeFilter}
-        startDate={viewStartDate}
-        endDate={viewEndDate}
-        onClose={() => setIsGenTransportOpen(false)}
-        onGenerated={() => {
+        defaultDate={addSlotDefaultDate}
+        onClose={() => setIsAddTransportOpen(false)}
+        onAdded={() => {
           setShowTransports(true);
           setRefreshTick((tick) => tick + 1);
         }}
@@ -940,19 +937,12 @@ export default function PlanningPage() {
         isOpen={editingTransport !== null}
         row={editingTransport?.row ?? null}
         transport={editingTransport?.transport ?? null}
+        arrets={(meta?.arrets_navette ?? []).filter((a) => {
+          const svcId = serviceFilter ?? grid?.service?.id ?? null;
+          return svcId === null || a.service_id === svcId;
+        })}
         onClose={() => setEditingTransport(null)}
         onSaved={() => setRefreshTick((tick) => tick + 1)}
-      />
-
-      <TransportDailyListsModal
-        isOpen={isTransportListsOpen}
-        serviceId={serviceFilter ?? grid?.service?.id ?? null}
-        departementId={departementFilter}
-        equipeId={equipeFilter}
-        posteId={posteFilter}
-        startDate={viewStartDate}
-        endDate={viewEndDate}
-        onClose={() => setIsTransportListsOpen(false)}
       />
     </div>
   );

@@ -138,7 +138,7 @@ function ShiftBadge({
         <span
           title={disableNativeTitle ? undefined : "Créneau sur mesure"}
           aria-label="Créneau sur mesure"
-          className="absolute -top-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-amber-400 ring-1 ring-white"
+          className="absolute bottom-0.5 left-0.5 h-1.5 w-1.5 rounded-full bg-amber-400 ring-1 ring-white"
         />
       )}
     </span>

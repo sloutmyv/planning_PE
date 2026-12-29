@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { Bus, ChevronLeft, ChevronRight, Plus, RotateCcw, SlidersHorizontal, Sparkles } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Bus, CalendarPlus, ChevronDown, ChevronLeft, ChevronRight, Plus, RotateCcw, SlidersHorizontal } from "lucide-react";
 import { PERIOD_PRESETS, type PeriodPreset } from "../../lib/periodRange";
 import type { PlanningMeta, PlanningViewMode } from "../../lib/planningApi";
 
@@ -13,8 +13,6 @@ export interface PlanningToolbarProps {
   canAddSlot: boolean;
   showTransports?: boolean;
   onToggleShowTransports?: (checked: boolean) => void;
-  onOpenGenerateTransport?: () => void;
-  onOpenTransportLists?: () => void;
   meta: PlanningMeta | null;
   fallbackServiceName?: string | null;
   serviceId: number | null;
@@ -29,6 +27,7 @@ export interface PlanningToolbarProps {
   onPrev: () => void;
   onNext: () => void;
   onAddSlot: () => void;
+  onAddTransport?: () => void;
   onDepartementChange: (departementId: number | null) => void;
   onEquipeChange: (equipeId: number | null) => void;
   onPosteChange: (posteId: number | null) => void;
@@ -52,8 +51,6 @@ export default function PlanningToolbar({
   canAddSlot,
   showTransports = false,
   onToggleShowTransports,
-  onOpenGenerateTransport,
-  onOpenTransportLists,
   meta,
   fallbackServiceName = null,
   serviceId,
@@ -68,6 +65,7 @@ export default function PlanningToolbar({
   onPrev,
   onNext,
   onAddSlot,
+  onAddTransport,
   onDepartementChange,
   onEquipeChange,
   onPosteChange,
@@ -75,6 +73,28 @@ export default function PlanningToolbar({
   onResetFilters,
 }: PlanningToolbarProps) {
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const addMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!addMenuOpen) return;
+    const handleMouseDown = (event: MouseEvent) => {
+      if (addMenuRef.current && !addMenuRef.current.contains(event.target as Node)) {
+        setAddMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setAddMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleMouseDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleMouseDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [addMenuOpen]);
 
   const services = meta?.services ?? [];
 
@@ -228,37 +248,53 @@ export default function PlanningToolbar({
             </label>
           )}
 
-          {viewMode === "planning" && showTransports && onOpenTransportLists && (
-            <button
-              type="button"
-              onClick={onOpenTransportLists}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 whitespace-nowrap"
-            >
-              <Bus className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Listes journalières</span>
-            </button>
-          )}
-
-          {viewMode === "planning" && showTransports && canAddSlot && onOpenGenerateTransport && (
-            <button
-              type="button"
-              onClick={onOpenGenerateTransport}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50 px-2.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 whitespace-nowrap"
-            >
-              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Générer transports</span>
-            </button>
-          )}
-
           {canAddSlot && (
-            <button
-              type="button"
-              onClick={onAddSlot}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md bg-slate-900 px-3 text-xs font-medium text-white hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
-            >
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Ajouter un créneau</span>
-            </button>
+            <div ref={addMenuRef} className="relative">
+              <button
+                type="button"
+                aria-haspopup="menu"
+                aria-expanded={addMenuOpen}
+                onClick={() => setAddMenuOpen((prev) => !prev)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-slate-900 px-3 text-xs font-medium text-white hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Ajouter</span>
+                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+
+              {addMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Options d'ajout"
+                  className="absolute right-0 mt-1.5 w-44 rounded-lg border border-slate-200 bg-white py-1 shadow-lg z-50"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setAddMenuOpen(false);
+                      onAddSlot();
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 focus:bg-slate-50 focus:outline-none"
+                  >
+                    <CalendarPlus className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                    <span>Un créneau</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setAddMenuOpen(false);
+                      onAddTransport?.();
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 focus:bg-slate-50 focus:outline-none"
+                  >
+                    <Bus className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                    <span>Une navette</span>
+                  </button>
+                </div>
+              )}
+            </div>
           )}
 
           <button

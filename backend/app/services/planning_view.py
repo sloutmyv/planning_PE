@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import assert_service_access
 from app.core.exceptions import AppError
+from app.models.affectation_agent_arret import AffectationAgentArret
 from app.models.affectation_agent_poste import AffectationAgentPoste
 from app.models.arret_navette import ArretNavette
 from app.models.assignment import Assignment, DemiJournee
@@ -141,6 +142,8 @@ async def get_planning_meta(db: AsyncSession, current_user: User) -> dict[str, A
             "shift_types": shift_types,
             "plans_journalier": [],
             "agents": [],
+            "arrets_navette": [],
+            "trajets": [],
             "default_service_id": None,
             "default_departement_id": None,
         }
@@ -218,6 +221,29 @@ async def get_planning_meta(db: AsyncSession, current_user: User) -> dict[str, A
         User.nom.asc(), User.prenom.asc(), User.id.asc()
     )
     agents_rows = (await db.execute(agents_stmt)).scalars().all()
+    agent_ids = [u.id for u in agents_rows]
+    arret_by_agent: dict[int, int] = {}
+    if agent_ids:
+        aff_arret_rows = (
+            await db.execute(
+                select(AffectationAgentArret.user_id, AffectationAgentArret.arret_navette_id)
+                .where(
+                    AffectationAgentArret.user_id.in_(agent_ids),
+                    AffectationAgentArret.date_debut <= today,
+                    or_(
+                        AffectationAgentArret.date_fin.is_(None),
+                        AffectationAgentArret.date_fin >= today,
+                    ),
+                )
+                .order_by(
+                    AffectationAgentArret.date_debut.desc(),
+                    AffectationAgentArret.id.desc(),
+                )
+            )
+        ).all()
+        for uid, aid in aff_arret_rows:
+            arret_by_agent.setdefault(uid, aid)
+
     teams_by_id = {team.id: team for team, _svc_id in teams_rows}
     agents = [
         {
@@ -230,8 +256,37 @@ async def get_planning_meta(db: AsyncSession, current_user: User) -> dict[str, A
             "equipe_id": u.equipe_id,
             "can_edit": _can_user_edit_agent(current_user, u, teams_by_id),
             "is_vacant_placeholder": u.is_vacant_placeholder,
+            "arret_navette_id": arret_by_agent.get(u.id),
         }
         for u in agents_rows
+    ]
+
+    arrets_stmt = select(ArretNavette).where(ArretNavette.actif.is_(True))
+    trajets_stmt = select(Trajet).where(Trajet.actif.is_(True))
+    if not is_admin:
+        arrets_stmt = arrets_stmt.where(
+            ArretNavette.service_id == current_user.service_id
+        )
+        trajets_stmt = trajets_stmt.where(Trajet.service_id == current_user.service_id)
+    arrets_rows = (
+        await db.execute(
+            arrets_stmt.order_by(ArretNavette.nom.asc(), ArretNavette.id.asc())
+        )
+    ).scalars().all()
+    trajets_rows = (
+        await db.execute(trajets_stmt.order_by(Trajet.nom.asc(), Trajet.id.asc()))
+    ).scalars().all()
+    arrets_navette = [
+        {"id": a.id, "nom": a.nom, "service_id": a.service_id} for a in arrets_rows
+    ]
+    trajets = [
+        {
+            "id": t.id,
+            "nom": t.nom,
+            "direction": t.direction.value if hasattr(t.direction, "value") else str(t.direction),
+            "service_id": t.service_id,
+        }
+        for t in trajets_rows
     ]
 
     pj_stmt = (
@@ -291,6 +346,8 @@ async def get_planning_meta(db: AsyncSession, current_user: User) -> dict[str, A
         "shift_types": shift_types,
         "plans_journalier": plans_journalier,
         "agents": agents,
+        "arrets_navette": arrets_navette,
+        "trajets": trajets,
         "default_service_id": default_service_id,
         "default_departement_id": default_departement_id,
     }

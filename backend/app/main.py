@@ -1,4 +1,8 @@
 """Planning PE — Point d'entrée FastAPI."""
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+import os
 from pathlib import Path
 
 import redis.asyncio as aioredis
@@ -21,11 +25,31 @@ from app.routers.export import router as export_router
 from app.routers.planning import router as planning_router
 from app.routers.suivi import router as suivi_router
 from app.routers.transport import router as transport_router
+from app.services.transport_scheduler import transport_scheduler_loop
 
 APP_VERSION = "0.1.0"
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
-app = FastAPI(title="Planning PE", version=APP_VERSION)
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    stop_event = asyncio.Event()
+    scheduler_task: asyncio.Task[None] | None = None
+    if settings.TRANSPORT_SCHEDULER_ENABLED and "PYTEST_CURRENT_TEST" not in os.environ:
+        scheduler_task = asyncio.create_task(transport_scheduler_loop(stop_event))
+    try:
+        yield
+    finally:
+        if scheduler_task is not None:
+            stop_event.set()
+            scheduler_task.cancel()
+            try:
+                await scheduler_task
+            except asyncio.CancelledError:
+                pass
+
+
+app = FastAPI(title="Planning PE", version=APP_VERSION, lifespan=lifespan)
 
 # AdminGuardMiddleware ajouté avant CORSMiddleware afin que CORS reste externe
 # et pose ses headers même sur les réponses 401/403 du guard.

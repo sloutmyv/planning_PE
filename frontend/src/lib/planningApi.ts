@@ -61,6 +61,19 @@ export interface PlanningMetaPlanJournalier {
   duree_pause_minutes: number;
 }
 
+export interface PlanningMetaArret {
+  id: number;
+  nom: string;
+  service_id: number;
+}
+
+export interface PlanningMetaTrajet {
+  id: number;
+  nom: string;
+  direction: "vers_centrale" | "vers_domicile";
+  service_id: number;
+}
+
 export interface PlanningMetaAgent {
   id: number;
   matricule: string;
@@ -70,6 +83,7 @@ export interface PlanningMetaAgent {
   departement_id: number | null;
   equipe_id: number | null;
   can_edit: boolean;
+  arret_navette_id?: number | null;
 }
 
 export interface PlanningHoliday {
@@ -85,6 +99,8 @@ export interface PlanningMeta {
   shift_types: PlanningMetaShiftType[];
   plans_journalier?: PlanningMetaPlanJournalier[];
   agents?: PlanningMetaAgent[];
+  arrets_navette?: PlanningMetaArret[];
+  trajets?: PlanningMetaTrajet[];
   default_service_id: number | null;
   default_departement_id: number | null;
 }

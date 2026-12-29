@@ -453,12 +453,21 @@ class AffectationAgentArretOut(BaseModel):
     updated_at: datetime
 
 
+AutoGenerateFrequency = Literal["daily", "every_12h", "every_6h", "weekly"]
+
+
 class TransportConfigUpsert(BaseModel):
-    """Création ou mise à jour de la configuration transport d'un service."""
+    """Création ou mise à jour partielle de la configuration transport d'un service."""
 
     email_transporteur: str | None = Field(default=None, max_length=255)
     email_interne: str | None = Field(default=None, max_length=255)
-    actif: bool = True
+    actif: bool | None = None
+    auto_generate_enabled: bool | None = None
+    auto_generate_frequency: AutoGenerateFrequency | None = None
+    auto_generate_time: time | None = None
+    auto_generate_weekday: int | None = Field(default=None, ge=0, le=6)
+    horizon_mois: int | None = Field(default=None, ge=1, le=6)
+    purge_previous_months: bool | None = None
 
     @field_validator("email_transporteur", "email_interne", mode="before")
     @classmethod
@@ -466,9 +475,17 @@ class TransportConfigUpsert(BaseModel):
         return _validate_optional_email(value)
 
     @model_validator(mode="after")
-    def reject_null_actif(self) -> "TransportConfigUpsert":
-        if "actif" in self.model_fields_set and self.actif is None:
-            raise ValueError("Le champ 'actif' ne peut pas être nul")
+    def reject_null_required_fields(self) -> "TransportConfigUpsert":
+        for field_name in (
+            "actif",
+            "auto_generate_enabled",
+            "auto_generate_frequency",
+            "auto_generate_time",
+            "horizon_mois",
+            "purge_previous_months",
+        ):
+            if field_name in self.model_fields_set and getattr(self, field_name) is None:
+                raise ValueError(f"Le champ '{field_name}' ne peut pas être nul")
         return self
 
 
@@ -481,11 +498,54 @@ class TransportConfigOut(BaseModel):
     service_id: int
     service_code: str
     service_nom: str
+    service_fuseau_horaire: str = "Pacific/Noumea"
     email_transporteur: str | None = None
     email_interne: str | None = None
     actif: bool
+    auto_generate_enabled: bool = True
+    auto_generate_frequency: AutoGenerateFrequency = "daily"
+    auto_generate_time: time = time(0, 0)
+    auto_generate_weekday: int | None = 0
+    horizon_mois: int = 2
+    purge_previous_months: bool = True
+    last_auto_generated_at: datetime | None = None
+    last_auto_generate_summary: str | None = None
+    next_auto_generate_at: datetime | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
+
+
+class TransportAutoGenerateRunRequest(BaseModel):
+    """Exécution immédiate (bypass) de la génération automatique des navettes."""
+
+    service_id: int | None = None
+    conserver_modifications: bool = True
+
+
+class TransportAutoGenerateServiceResultOut(BaseModel):
+    """Résultat de la génération automatique immédiate pour un service."""
+
+    service_id: int
+    service_nom: str
+    date_debut: dt.date
+    date_fin: dt.date
+    purged_old: int
+    to_create: int
+    to_update: int
+    to_delete: int
+    preserved: int
+    skipped_no_arret: int
+    skipped_no_trajet: int = 0
+    unmatched_samples: list[str] = Field(default_factory=list)
+    total_targeted: int
+    last_auto_generated_at: dt.datetime
+    summary: str
+
+
+class TransportAutoGenerateRunOut(BaseModel):
+    """Réponse globale de la régénération automatique immédiate."""
+
+    results: list[TransportAutoGenerateServiceResultOut] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -658,11 +718,13 @@ class DailyTransportSlotOut(BaseModel):
     type: TypeTransport
     direction: DirectionTrajet
     heure_sur_site: dt.time | None = None
+    is_past: bool = False
     total_passagers: int = 0
     trajets: list[DailyTransportTrajetOut] = Field(default_factory=list)
 
 
 class DailyTransportDayOut(BaseModel):
     date: dt.date
+    temporal_status: Literal["past", "today", "future"] = "future"
     total_passagers: int = 0
     creneaux: list[DailyTransportSlotOut] = Field(default_factory=list)

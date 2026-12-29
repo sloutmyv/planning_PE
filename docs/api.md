@@ -1066,7 +1066,13 @@ Gestion des affectations périodiques agent → arrêt navette (table `affectati
 
 ### GET /admin/transport/config & PUT /admin/transport/config/{service_id}
 
-Configuration e-mails transport par service (table `transport_configs`, `admin` uniquement). `GET` accepte `?service_id=` et retourne les valeurs par défaut non persistées si le service n'est pas encore configuré ; `PUT` effectue un upsert (`email_transporteur`, `email_interne`, `actif`).
+Configuration e-mails et planification de génération automatique transport par service (table `transport_configs`, `admin` uniquement).
+- `GET` accepte `?service_id=` et retourne les valeurs par défaut non persistées si le service n'est pas encore configuré, incluant `service_fuseau_horaire`, `auto_generate_enabled` (`true`), `auto_generate_frequency` (`daily` | `every_12h` | `every_6h` | `weekly`, défaut `daily`), `auto_generate_time` (défaut `00:00:00`), `auto_generate_weekday` (`0=lundi..6=dimanche`), `horizon_mois` (défaut `2`, `M` et `M+1`), `purge_previous_months` (défaut `true`), `last_auto_generated_at`, `last_auto_generate_summary` et `next_auto_generate_at`.
+- `PUT` effectue un upsert **partiel** (`exclude_unset=True`) afin que l'onglet Emails et l'onglet Règles de génération ne s'écrasent pas mutuellement.
+
+### POST /admin/transport/auto-generate/run
+
+Exécute immédiatement la régénération automatique (bypass du planificateur) pour un service (`service_id`) ou tous les services actifs (`service_id: null`), sur `[jour J, fin M+horizon_mois-1]`, avec purge optionnelle des mois antérieurs (`< 1er du mois M`) et conservation des modifications manuelles (`conserver_modifications`, défaut `true`). **RBAC** : `admin` uniquement.
 
 ### GET /transport
 
@@ -1093,13 +1099,13 @@ Génère (ou simule avec `dry_run=true`) les navettes `aller` et `retour` à par
 
 ### GET /transport/daily-lists
 
-Retourne les listes journalières regroupées par `date` (uniquement les jours ayant au moins un transport non annulé) → créneau `(heure_sur_site, type)` → `trajets` (parents puis filles, avec `correspondance_count` / `correspondance_sources` parent ↔ fille) → `arrets` ordonnés avec `heure_passage` et `passagers`. Mêmes filtres et RBAC strict que `GET /transport`.
+Retourne les listes journalières regroupées par `date` (uniquement les jours ayant au moins un transport non annulé, avec `temporal_status`: `past` | `today` | `future`) → créneau `(heure_sur_site, type, is_past)` → `trajets` (parents puis filles, avec `correspondance_count` / `correspondance_sources` parent ↔ fille ; libellé `Navette manuelle` pour les trajets manuels hors ligne) → `arrets` ordonnés avec **uniquement les arrêts desservis (≥ 1 passager)**, `heure_passage` et `passagers`. Mêmes filtres et RBAC strict que `GET /transport`.
 
 ### POST /transport, PUT /transport/{id}, DELETE /transport/{id}
 
-CRUD manuel (`is_manual = true`, RBAC Manager+, `409 CONFLICT_DUPLICATE` sur `(user_id, date, type)`, rejet `POSTE_VACANT` `422`, cohérence `service_id` de l'arrêt/trajet). Accepte aussi `heure_sur_site`, `display_date`, `display_demi_journee`.
+CRUD manuel (`is_manual = true`, RBAC Manager+, `409 CONFLICT_DUPLICATE` sur `(user_id, date, type)`, rejet `POSTE_VACANT` `422`, cohérence `service_id` de l'arrêt/trajet). Accepte aussi `heure_sur_site`, `display_date`, `display_demi_journee` (à défaut `display_date = date` et `display_demi_journee` déduite de `heure_sur_site`/`heure_estimee`).
 
-*(Note : `GET /planning/departement` expose `transports: PlanningTransportIndicatorOut[]` incluant `heure_sur_site`, `display_date`, `display_demi_journee`, `is_manual`, `commentaire` pour les trajets non annulés ; `GET /export/pdf?type=transport` génère les listes journalières structurées dès qu'il existe des `Transport` persistés, avec repli sur l'ancien tableau si aucun transport persisté.)*
+*(Note : `GET /planning/meta` expose aussi `arrets_navette`, `trajets` et `agents[].arret_navette_id` pour la saisie manuelle de navette depuis `/planning`. `GET /planning/departement` expose `transports: PlanningTransportIndicatorOut[]` incluant `heure_sur_site`, `display_date`, `display_demi_journee`, `is_manual`, `commentaire` pour les trajets non annulés ; `GET /export/pdf?type=transport` génère les listes journalières structurées dès qu'il existe des `Transport` persistés, avec repli sur l'ancien tableau si aucun transport persisté.)*
 
 ---
 

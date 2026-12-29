@@ -12,6 +12,7 @@ from app.core.database import get_db
 from app.core.deps import get_current_user
 from app.core.exceptions import AppError
 from app.models.arret_navette import ArretNavette
+from app.models.assignment import DemiJournee
 from app.models.departement import Departement
 from app.models.service import Service
 from app.models.team import Team
@@ -519,6 +520,17 @@ async def create_manual_transport(
         trajet_id=payload.trajet_id,
     )
 
+    display_date = payload.display_date or payload.date
+    display_demi_journee = payload.display_demi_journee
+    if display_demi_journee is None:
+        ref_time = payload.heure_sur_site or payload.heure_estimee
+        if ref_time is not None and (
+            ref_time < datetime.time(7, 0) or ref_time >= datetime.time(19, 0)
+        ):
+            display_demi_journee = DemiJournee.nuit
+        else:
+            display_demi_journee = DemiJournee.jour
+
     transport = Transport(
         user_id=payload.user_id,
         service_id=payload.service_id,
@@ -529,8 +541,8 @@ async def create_manual_transport(
         statut=payload.statut,
         heure_estimee=payload.heure_estimee,
         heure_sur_site=payload.heure_sur_site,
-        display_date=payload.display_date,
-        display_demi_journee=payload.display_demi_journee,
+        display_date=display_date,
+        display_demi_journee=display_demi_journee,
         is_manual=True,
         commentaire=payload.commentaire,
     )

@@ -560,7 +560,7 @@ describe("Planning PE — Filtres et navigation", () => {
     });
   });
 
-  it("ouvre AddSlotModal via Ajouter un créneau (POST /assignments/bulk mode continuous) et masque le bouton pour agent", async () => {
+  it("ouvre AddSlotModal via Ajouter → Un créneau (POST /assignments/bulk mode continuous) et masque le bouton pour agent", async () => {
     const tokenPayload: TokenResponse = {
       access_token: "token-admin",
       token_type: "bearer",
@@ -593,8 +593,11 @@ describe("Planning PE — Filtres et navigation", () => {
 
     const { unmount } = renderAt("/planning");
 
-    const addBtn = await screen.findByRole("button", { name: "Ajouter un créneau" });
+    const addBtn = await screen.findByRole("button", { name: "Ajouter" });
     fireEvent.click(addBtn);
+
+    expect(screen.getByRole("menuitem", { name: "Une navette" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Un créneau" }));
 
     expect(await screen.findByRole("dialog", { name: "Ajouter un créneau" })).toBeInTheDocument();
     expect(screen.queryByLabelText("Demi-journée")).not.toBeInTheDocument();
@@ -637,7 +640,7 @@ describe("Planning PE — Filtres et navigation", () => {
     );
     renderAt("/planning");
     await screen.findByRole("button", { name: /Filtres/i });
-    expect(screen.queryByRole("button", { name: "Ajouter un créneau" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Ajouter" })).not.toBeInTheDocument();
   });
 
   it("affiche Service en indicateur lecture seule dans la toolbar pour un non-admin", async () => {

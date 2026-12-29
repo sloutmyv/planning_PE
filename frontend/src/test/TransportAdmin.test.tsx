@@ -334,7 +334,16 @@ describe("Admin Transport — Référentiels, page_size & Trajets hiérarchiques
     expect(screen.getByRole("tab", { name: "Arrêts navette" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Trajets" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Affectations Agents → Arrêts" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Listes de transport" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Emails & Config" })).toBeInTheDocument();
+    const tabs = screen.getAllByRole("tab").map((el) => el.textContent?.trim());
+    expect(tabs).toEqual([
+      "Arrêts navette",
+      "Trajets",
+      "Affectations Agents → Arrêts",
+      "Listes de transport",
+      "Emails & Config",
+    ]);
   });
 
   it("crée et modifie un arrêt navette", async () => {
@@ -1026,6 +1035,241 @@ describe("Admin Transport — Référentiels, page_size & Trajets hiérarchiques
       email_transporteur: "nouveau@bus.nc",
       email_interne: "logistique@enercal.nc",
       actif: true,
+    });
+  });
+
+  it("affiche l'onglet Listes de transport (passé/à venir, sans arrêts vides), lance la régénération immédiate et enregistre la planification auto", async () => {
+    let bypassCalled = false;
+    let savedScheduleBody: Record<string, unknown> | null = null;
+    const configs = [
+      {
+        id: 1,
+        service_id: 1,
+        service_code: "NOU",
+        service_nom: "Centrale Nouméa",
+        service_fuseau_horaire: "Pacific/Noumea",
+        email_transporteur: "bus@nc.nc",
+        email_interne: "ops@nc.nc",
+        actif: true,
+        auto_generate_enabled: true,
+        auto_generate_frequency: "daily",
+        auto_generate_time: "00:00:00",
+        auto_generate_weekday: 0,
+        horizon_mois: 2,
+        purge_previous_months: true,
+        last_auto_generated_at: null,
+        last_auto_generate_summary: null,
+        next_auto_generate_at: "2026-12-29T13:00:00Z",
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+
+    const dailyDays = [
+      {
+        date: "2026-12-20",
+        temporal_status: "past",
+        total_passagers: 1,
+        creneaux: [
+          {
+            type: "aller",
+            direction: "vers_centrale",
+            heure_sur_site: "07:00:00",
+            is_past: true,
+            total_passagers: 1,
+            trajets: [
+              {
+                trajet_id: 10,
+                trajet_nom: "NOUMEA-KOUTIO",
+                direction: "vers_centrale",
+                heure_depart: "05:00:00",
+                is_child: false,
+                parent_trajet_ids: [],
+                correspondance_count: 0,
+                correspondance_sources: [],
+                total_passagers: 1,
+                arrets: [
+                  {
+                    arret_navette_id: 1,
+                    arret_nom: "Gare Moselle",
+                    ordre: 1,
+                    heure_passage: "05:00:00",
+                    passagers: [
+                      {
+                        transport_id: 701,
+                        user_id: 1,
+                        matricule: "E1001",
+                        nom: "Dupont",
+                        prenom: "Jean",
+                        equipe_nom: "Équipe A",
+                        statut: "planifie",
+                        heure_estimee: "05:00:00",
+                        is_manual: false,
+                        commentaire: null,
+                      },
+                    ],
+                  },
+                  {
+                    arret_navette_id: 2,
+                    arret_nom: "Arrêt Vide",
+                    ordre: 2,
+                    heure_passage: "05:15:00",
+                    passagers: [],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      {
+        date: "2026-12-30",
+        temporal_status: "future",
+        total_passagers: 1,
+        creneaux: [
+          {
+            type: "retour",
+            direction: "vers_domicile",
+            heure_sur_site: "16:15:00",
+            is_past: false,
+            total_passagers: 1,
+            trajets: [
+              {
+                trajet_id: null,
+                trajet_nom: "Navette manuelle",
+                direction: "vers_domicile",
+                heure_depart: "16:30:00",
+                is_child: false,
+                parent_trajet_ids: [],
+                correspondance_count: 0,
+                correspondance_sources: [],
+                total_passagers: 1,
+                arrets: [
+                  {
+                    arret_navette_id: 1,
+                    arret_nom: "Gare Moselle",
+                    ordre: 1,
+                    heure_passage: "16:30:00",
+                    passagers: [
+                      {
+                        transport_id: 702,
+                        user_id: 1,
+                        matricule: "E1001",
+                        nom: "Dupont",
+                        prenom: "Jean",
+                        equipe_nom: "Équipe A",
+                        statut: "confirme",
+                        heure_estimee: "16:30:00",
+                        is_manual: true,
+                        commentaire: "Spécial",
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ];
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (url.endsWith("/api/v1/auth/refresh")) return jsonResponse(makeTokenResponse(), 200);
+      if (url.startsWith("/api/v1/admin/services") && method === "GET") {
+        return jsonResponse(paginated(SERVICES.slice(0, 1), 200), 200);
+      }
+      if (url.startsWith("/api/v1/admin/agents") && method === "GET") {
+        return jsonResponse(paginated(AGENTS, 200), 200);
+      }
+      if (url.startsWith("/api/v1/admin/arrets-navette") && method === "GET") {
+        return jsonResponse(paginated(makeInitialArrets(), 200), 200);
+      }
+      if (url.startsWith("/api/v1/admin/trajets") && method === "GET") {
+        return jsonResponse(paginated([], 200), 200);
+      }
+      if (url.endsWith("/api/v1/admin/transport/config") && method === "GET") {
+        return jsonResponse(configs, 200);
+      }
+      if (url.includes("/api/v1/transport/daily-lists") && method === "GET") {
+        return jsonResponse(dailyDays, 200);
+      }
+      if (url.endsWith("/api/v1/admin/transport/auto-generate/run") && method === "POST") {
+        bypassCalled = true;
+        return jsonResponse(
+          {
+            results: [
+              {
+                service_id: 1,
+                service_nom: "Centrale Nouméa",
+                date_debut: "2026-12-28",
+                date_fin: "2027-01-31",
+                purged_old: 3,
+                to_create: 12,
+                to_update: 1,
+                to_delete: 0,
+                preserved: 1,
+                skipped_no_arret: 0,
+                skipped_no_trajet: 0,
+                unmatched_samples: [],
+                total_targeted: 14,
+                last_auto_generated_at: "2026-12-28T23:55:00Z",
+                summary: "+12 créés · 3 purgés (M-1)",
+              },
+            ],
+          },
+          200,
+        );
+      }
+      if (url.endsWith("/api/v1/admin/transport/config/1") && method === "PUT") {
+        savedScheduleBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        configs[0] = {
+          ...configs[0],
+          ...savedScheduleBody,
+          updated_at: "2026-12-28T23:56:00Z",
+        };
+        return jsonResponse(configs[0], 200);
+      }
+      return jsonResponse({ detail: `Unexpected: ${method} ${url}` }, 500);
+    });
+
+    const user = userEvent.setup();
+    renderWithRouter("/admin/transport");
+
+    await screen.findByText("Gare Moselle");
+    await user.click(screen.getByRole("tab", { name: "Listes de transport" }));
+
+    expect(await screen.findByText("NOUMEA-KOUTIO")).toBeInTheDocument();
+    expect(screen.getByText("Navette manuelle")).toBeInTheDocument();
+    expect(screen.queryByText("Arrêt Vide")).not.toBeInTheDocument();
+    expect(screen.getByText("Manuel")).toBeInTheDocument();
+    expect(screen.getAllByText("Passé").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("À venir").length).toBeGreaterThanOrEqual(1);
+
+    await user.click(screen.getByRole("button", { name: "Régénérer maintenant (M et M+1)" }));
+    expect(await screen.findByText("Régénération immédiate terminée")).toBeInTheDocument();
+    expect(bypassCalled).toBe(true);
+
+    await user.click(screen.getByRole("tab", { name: "Règles de génération" }));
+    expect(
+      await screen.findByText("Règles métier de génération des navettes"),
+    ).toBeInTheDocument();
+
+    const card = await screen.findByRole("region", {
+      name: "Planification Centrale Nouméa",
+    });
+    await user.selectOptions(within(card).getByLabelText("Fréquence"), "every_12h");
+    await user.click(within(card).getByRole("button", { name: "Enregistrer la planification" }));
+
+    expect(await within(card).findByText("Planification enregistrée.")).toBeInTheDocument();
+    expect(savedScheduleBody).toEqual({
+      auto_generate_enabled: true,
+      auto_generate_frequency: "every_12h",
+      auto_generate_time: "00:00:00",
+      auto_generate_weekday: 0,
+      horizon_mois: 2,
+      purge_previous_months: true,
     });
   });
 });

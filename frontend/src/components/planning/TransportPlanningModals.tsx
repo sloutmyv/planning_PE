@@ -1,32 +1,33 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   AlertCircle,
   AlertTriangle,
   ArrowDown,
   ArrowUp,
-  Bus,
   CheckCircle2,
-  FileDown,
   Loader2,
   Sparkles,
   Trash2,
 } from "lucide-react";
 import Modal from "../admin/Modal";
 import { ApiError } from "../../lib/api";
-import { downloadPdfExport } from "../../lib/exportApi";
 import type {
+  DemiJournee,
   PlanningGridRow,
   PlanningMeta,
+  PlanningMetaAgent,
+  PlanningMetaArret,
+  PlanningMetaTrajet,
   PlanningTransportIndicator,
 } from "../../lib/planningApi";
 import {
+  createTransport,
   deleteTransport,
   generateTransports,
-  getDailyTransportLists,
   updateTransport,
-  type DailyTransportDay,
   type TransportGenerateResult,
   type TransportStatut,
+  type TypeTransport,
 } from "../../lib/transportApi";
 
 function formatHourShort(value: string | null | undefined): string {
@@ -41,18 +42,45 @@ function formatDateFr(iso: string): string {
   return `${parts[2]}/${parts[1]}/${parts[0]}`;
 }
 
-function formatDateLongFr(iso: string): string {
-  const parts = iso.split("-");
-  if (parts.length !== 3) return iso;
-  const dt = new Date(Date.UTC(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2])));
-  const label = new Intl.DateTimeFormat("fr-FR", {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-    timeZone: "UTC",
-  }).format(dt);
-  return label.charAt(0).toUpperCase() + label.slice(1);
+function addDaysIso(dateIso: string, deltaDays: number): string {
+  const parts = dateIso.split("-").map(Number);
+  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) {
+    return dateIso;
+  }
+  const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + deltaDays));
+  return dt.toISOString().slice(0, 10);
+}
+
+function getTodayIsoLocal(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function inferDisplaySlot(
+  sens: TypeTransport,
+  heureSite: string,
+  navetteDate: string,
+): { displayDate: string; displayDemiJournee: DemiJournee; isPrevNight: boolean } {
+  const trimmed = heureSite.trim();
+  const match = /^(\d{2}):(\d{2})/.exec(trimmed);
+  if (!match) {
+    return { displayDate: navetteDate, displayDemiJournee: "07-19", isPrevNight: false };
+  }
+  const minutes = Number(match[1]) * 60 + Number(match[2]);
+  if (sens === "retour" && minutes <= 7 * 60 + 30) {
+    return {
+      displayDate: addDaysIso(navetteDate, -1),
+      displayDemiJournee: "19-07",
+      isPrevNight: true,
+    };
+  }
+  if (minutes < 7 * 60 || minutes >= 19 * 60) {
+    return { displayDate: navetteDate, displayDemiJournee: "19-07", isPrevNight: false };
+  }
+  return { displayDate: navetteDate, displayDemiJournee: "07-19", isPrevNight: false };
 }
 
 function getErrMsg(err: unknown, fallback: string): string {
@@ -61,14 +89,16 @@ function getErrMsg(err: unknown, fallback: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// 1. Modale Génération mensuelle des transports
+// 1. Modale Génération des transports (utilisée depuis Admin → Listes de transport)
 // ---------------------------------------------------------------------------
 
 export interface TransportGenerateModalProps {
   isOpen: boolean;
-  meta: PlanningMeta | null;
+  meta?: PlanningMeta | null;
+  services?: { id: number; nom: string; code: string }[];
+  equipes?: { id: number; nom: string; service_id: number }[];
   serviceId: number | null;
-  equipeId: number | null;
+  equipeId?: number | null;
   startDate: string;
   endDate: string;
   onClose: () => void;
@@ -77,15 +107,25 @@ export interface TransportGenerateModalProps {
 
 export function TransportGenerateModal({
   isOpen,
-  meta,
+  meta = null,
+  services: servicesProp,
+  equipes: equipesProp,
   serviceId,
-  equipeId,
+  equipeId = null,
   startDate,
   endDate,
   onClose,
   onGenerated,
 }: TransportGenerateModalProps) {
-  const services = meta?.services ?? [];
+  const services = useMemo(
+    () => servicesProp ?? meta?.services ?? [],
+    [servicesProp, meta?.services],
+  );
+  const allEquipes = useMemo(
+    () => equipesProp ?? meta?.equipes ?? [],
+    [equipesProp, meta?.equipes],
+  );
+
   const [selectedServiceId, setSelectedServiceId] = useState<string>("");
   const [selectedEquipeIds, setSelectedEquipeIds] = useState<number[]>([]);
   const [dateDebut, setDateDebut] = useState(startDate);
@@ -112,8 +152,8 @@ export function TransportGenerateModal({
   const serviceTeams = useMemo(() => {
     const svc = Number(selectedServiceId);
     if (!selectedServiceId || Number.isNaN(svc)) return [];
-    return (meta?.equipes ?? []).filter((eq) => eq.service_id === svc);
-  }, [meta?.equipes, selectedServiceId]);
+    return allEquipes.filter((eq) => eq.service_id === svc);
+  }, [allEquipes, selectedServiceId]);
 
   const toggleTeam = (teamId: number) => {
     setPreview(null);
@@ -383,13 +423,425 @@ export function TransportGenerateModal({
 }
 
 // ---------------------------------------------------------------------------
-// 2. Modale Ajustement / Annulation d'une navette (clic sur flèche ↑ / ↓)
+// 2. Modale Création manuelle d'une navette (Planning → Ajouter → Une navette)
+// ---------------------------------------------------------------------------
+
+export interface AddTransportModalProps {
+  isOpen: boolean;
+  agents: PlanningMetaAgent[];
+  arrets: PlanningMetaArret[];
+  trajets?: PlanningMetaTrajet[];
+  serviceId: number | null;
+  defaultDate?: string | null;
+  onClose: () => void;
+  onAdded: () => void;
+}
+
+export function AddTransportModal({
+  isOpen,
+  agents,
+  arrets,
+  trajets = [],
+  serviceId,
+  defaultDate,
+  onClose,
+  onAdded,
+}: AddTransportModalProps) {
+  const editableAgents = useMemo(() => {
+    return agents.filter((agent) => {
+      if (!agent.can_edit) return false;
+      if (serviceId !== null && agent.service_id !== serviceId) return false;
+      return true;
+    });
+  }, [agents, serviceId]);
+
+  const [userId, setUserId] = useState("");
+  const [date, setDate] = useState("");
+  const [sens, setSens] = useState<TypeTransport>("aller");
+  const [arretId, setArretId] = useState("");
+  const [heureSurSite, setHeureSurSite] = useState("07:00");
+  const [heureEstimee, setHeureEstimee] = useState("");
+  const [displayDemiJournee, setDisplayDemiJournee] = useState<DemiJournee>("07-19");
+  const [displayDate, setDisplayDate] = useState("");
+  const [slotOverridden, setSlotOverridden] = useState(false);
+  const [trajetId, setTrajetId] = useState("");
+  const [commentaire, setCommentaire] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const initDate = defaultDate || getTodayIsoLocal();
+    setUserId("");
+    setDate(initDate);
+    setSens("aller");
+    setArretId("");
+    setHeureSurSite("07:00");
+    setHeureEstimee("");
+    setDisplayDemiJournee("07-19");
+    setDisplayDate(initDate);
+    setSlotOverridden(false);
+    setTrajetId("");
+    setCommentaire("");
+    setError(null);
+    setIsSaving(false);
+  }, [isOpen, defaultDate]);
+
+  const selectedAgent = useMemo(
+    () => editableAgents.find((a) => String(a.id) === userId) ?? null,
+    [editableAgents, userId],
+  );
+
+  const effectiveServiceId = selectedAgent?.service_id ?? serviceId;
+
+  const availableArrets = useMemo(() => {
+    if (effectiveServiceId === null) return arrets;
+    return arrets.filter((a) => a.service_id === effectiveServiceId);
+  }, [arrets, effectiveServiceId]);
+
+  const availableTrajets = useMemo(() => {
+    const dir = sens === "aller" ? "vers_centrale" : "vers_domicile";
+    return trajets.filter((t) => {
+      if (effectiveServiceId !== null && t.service_id !== effectiveServiceId) return false;
+      return t.direction === dir;
+    });
+  }, [trajets, effectiveServiceId, sens]);
+
+  const inferred = useMemo(
+    () => inferDisplaySlot(sens, heureSurSite, date),
+    [sens, heureSurSite, date],
+  );
+
+  useEffect(() => {
+    if (slotOverridden || !date) return;
+    setDisplayDate(inferred.displayDate);
+    setDisplayDemiJournee(inferred.displayDemiJournee);
+  }, [inferred, slotOverridden, date]);
+
+  const handleAgentChange = (newUserId: string) => {
+    setUserId(newUserId);
+    const ag = editableAgents.find((a) => String(a.id) === newUserId);
+    if (ag) {
+      if (ag.arret_navette_id) {
+        setArretId(String(ag.arret_navette_id));
+      } else {
+        setArretId("");
+      }
+      setTrajetId("");
+    }
+  };
+
+  const handleSensChange = (newSens: TypeTransport) => {
+    setSens(newSens);
+    setTrajetId("");
+    setSlotOverridden(false);
+    if (newSens === "aller" && heureSurSite === "16:15") {
+      setHeureSurSite("07:00");
+    } else if (newSens === "retour" && heureSurSite === "07:00") {
+      setHeureSurSite("16:15");
+    }
+  };
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setError(null);
+
+    if (!selectedAgent) {
+      setError("Veuillez sélectionner un agent.");
+      return;
+    }
+    const targetServiceId = selectedAgent.service_id ?? serviceId;
+    if (targetServiceId === null) {
+      setError("Impossible de déterminer le service de l'agent.");
+      return;
+    }
+    const parsedArretId = Number(arretId);
+    if (!arretId || !Number.isInteger(parsedArretId) || parsedArretId <= 0) {
+      setError("Veuillez sélectionner un arrêt navette.");
+      return;
+    }
+    if (!date) {
+      setError("Veuillez saisir la date de la navette.");
+      return;
+    }
+    if (!heureSurSite.trim()) {
+      setError(
+        sens === "aller"
+          ? "Veuillez saisir l'heure d'arrivée au service."
+          : "Veuillez saisir l'heure de départ du service.",
+      );
+      return;
+    }
+
+    setIsSaving(true);
+    try {
+      await createTransport({
+        user_id: selectedAgent.id,
+        service_id: targetServiceId,
+        date,
+        type: sens,
+        arret_navette_id: parsedArretId,
+        trajet_id: trajetId ? Number(trajetId) : null,
+        heure_sur_site: heureSurSite.trim(),
+        heure_estimee: heureEstimee.trim() ? heureEstimee.trim() : null,
+        display_date: displayDate || date,
+        display_demi_journee: displayDemiJournee,
+        commentaire: commentaire.trim() ? commentaire.trim() : null,
+      });
+      onAdded();
+      onClose();
+    } catch (err) {
+      setError(getErrMsg(err, "Impossible de créer la navette."));
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const isAller = sens === "aller";
+
+  return (
+    <Modal
+      isOpen={isOpen}
+      onClose={isSaving ? () => {} : onClose}
+      title="Ajouter une navette"
+      size="md"
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        {error && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800"
+          >
+            <AlertCircle className="h-4 w-4 mt-0.5 shrink-0 text-red-600" aria-hidden="true" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        <div className="space-y-1">
+          <label
+            htmlFor="add-tr-agent"
+            className="block text-xs font-medium text-slate-700"
+          >
+            Agent <span className="text-red-600">*</span>
+          </label>
+          <select
+            id="add-tr-agent"
+            required
+            value={userId}
+            onChange={(event) => handleAgentChange(event.target.value)}
+            className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+          >
+            <option value="">Sélectionner un agent…</option>
+            {editableAgents.map((agent) => (
+              <option key={agent.id} value={String(agent.id)}>
+                {agent.prenom} {agent.nom} ({agent.matricule})
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="space-y-1">
+            <label
+              htmlFor="add-tr-date"
+              className="block text-xs font-medium text-slate-700"
+            >
+              Date de la navette <span className="text-red-600">*</span>
+            </label>
+            <input
+              id="add-tr-date"
+              type="date"
+              required
+              value={date}
+              onChange={(event) => {
+                setDate(event.target.value);
+                setSlotOverridden(false);
+              }}
+              className="h-9 w-full rounded-lg border border-slate-300 px-2.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label
+              htmlFor="add-tr-sens"
+              className="block text-xs font-medium text-slate-700"
+            >
+              Sens <span className="text-red-600">*</span>
+            </label>
+            <select
+              id="add-tr-sens"
+              value={sens}
+              onChange={(event) => handleSensChange(event.target.value as TypeTransport)}
+              className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+            >
+              <option value="aller">Aller (vers service)</option>
+              <option value="retour">Retour (vers domicile)</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="space-y-1">
+          <label
+            htmlFor="add-tr-arret"
+            className="block text-xs font-medium text-slate-700"
+          >
+            Arrêt navette <span className="text-red-600">*</span>
+          </label>
+          <select
+            id="add-tr-arret"
+            required
+            value={arretId}
+            onChange={(event) => setArretId(event.target.value)}
+            className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+          >
+            <option value="">Sélectionner un arrêt…</option>
+            {availableArrets.map((arret) => (
+              <option key={arret.id} value={String(arret.id)}>
+                {arret.nom}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="space-y-1">
+            <label
+              htmlFor="add-tr-heure-site"
+              className="block text-xs font-medium text-slate-700"
+            >
+              {isAller ? "Heure d'arrivée au service" : "Heure de départ du service"}{" "}
+              <span className="text-red-600">*</span>
+            </label>
+            <input
+              id="add-tr-heure-site"
+              type="time"
+              required
+              value={heureSurSite}
+              onChange={(event) => {
+                setHeureSurSite(event.target.value);
+                setSlotOverridden(false);
+              }}
+              className="h-9 w-full rounded-lg border border-slate-300 px-2.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label
+              htmlFor="add-tr-heure-estimee"
+              className="block text-xs font-medium text-slate-700"
+            >
+              Heure de passage à l&apos;arrêt (opt.)
+            </label>
+            <input
+              id="add-tr-heure-estimee"
+              type="time"
+              value={heureEstimee}
+              onChange={(event) => setHeureEstimee(event.target.value)}
+              className="h-9 w-full rounded-lg border border-slate-300 px-2.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="space-y-1">
+            <label
+              htmlFor="add-tr-slot"
+              className="block text-xs font-medium text-slate-700"
+            >
+              Créneau d&apos;affichage
+            </label>
+            <select
+              id="add-tr-slot"
+              value={displayDemiJournee}
+              onChange={(event) => {
+                setSlotOverridden(true);
+                setDisplayDemiJournee(event.target.value as DemiJournee);
+              }}
+              className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+            >
+              <option value="07-19">Jour (07-19)</option>
+              <option value="19-07">Nuit (19-07)</option>
+            </select>
+          </div>
+
+          <div className="space-y-1">
+            <label
+              htmlFor="add-tr-trajet"
+              className="block text-xs font-medium text-slate-700"
+            >
+              Trajet (optionnel)
+            </label>
+            <select
+              id="add-tr-trajet"
+              value={trajetId}
+              onChange={(event) => setTrajetId(event.target.value)}
+              className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+            >
+              <option value="">Navette manuelle (hors trajet)</option>
+              {availableTrajets.map((t) => (
+                <option key={t.id} value={String(t.id)}>
+                  {t.nom}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {!slotOverridden && inferred.isPrevNight && (
+          <p className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">
+            Affiché sur la nuit de la veille ({formatDateFr(inferred.displayDate)}).
+          </p>
+        )}
+
+        <div className="space-y-1">
+          <label
+            htmlFor="add-tr-comment"
+            className="block text-xs font-medium text-slate-700"
+          >
+            Commentaire
+          </label>
+          <textarea
+            id="add-tr-comment"
+            rows={2}
+            value={commentaire}
+            onChange={(event) => setCommentaire(event.target.value)}
+            placeholder="Précision optionnelle (motif, horaire particulier…)"
+            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+          />
+        </div>
+
+        <div className="flex items-center justify-end gap-2 pt-2">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={isSaving}
+            className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            Annuler
+          </button>
+          <button
+            type="submit"
+            disabled={isSaving}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+          >
+            {isSaving && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+            <span>Ajouter la navette</span>
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 3. Modale Ajustement / Annulation d'une navette (clic sur flèche ↑ / ↓)
 // ---------------------------------------------------------------------------
 
 export interface TransportEditModalProps {
   isOpen: boolean;
   row: PlanningGridRow | null;
   transport: PlanningTransportIndicator | null;
+  arrets?: PlanningMetaArret[];
   onClose: () => void;
   onSaved: () => void;
 }
@@ -398,10 +850,13 @@ export function TransportEditModal({
   isOpen,
   row,
   transport,
+  arrets = [],
   onClose,
   onSaved,
 }: TransportEditModalProps) {
   const [statut, setStatut] = useState<TransportStatut>("planifie");
+  const [arretId, setArretId] = useState("");
+  const [heureSurSite, setHeureSurSite] = useState("");
   const [heureEstimee, setHeureEstimee] = useState("");
   const [commentaire, setCommentaire] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -411,6 +866,8 @@ export function TransportEditModal({
   useEffect(() => {
     if (!isOpen || !transport) return;
     setStatut(transport.statut);
+    setArretId(String(transport.arret_navette_id));
+    setHeureSurSite(transport.heure_sur_site ? transport.heure_sur_site.slice(0, 5) : "");
     setHeureEstimee(transport.heure_estimee ? transport.heure_estimee.slice(0, 5) : "");
     setCommentaire(transport.commentaire ?? "");
     setError(null);
@@ -427,11 +884,16 @@ export function TransportEditModal({
     setError(null);
     setIsSaving(true);
     try {
-      await updateTransport(transport.id, {
+      const payload: Parameters<typeof updateTransport>[1] = {
         statut,
         heure_estimee: heureEstimee.trim() ? heureEstimee.trim() : null,
+        heure_sur_site: heureSurSite.trim() ? heureSurSite.trim() : null,
         commentaire: commentaire.trim() ? commentaire.trim() : null,
-      });
+      };
+      if (arretId && Number(arretId) !== transport.arret_navette_id) {
+        payload.arret_navette_id = Number(arretId);
+      }
+      await updateTransport(transport.id, payload);
       onSaved();
       onClose();
     } catch (err) {
@@ -526,6 +988,45 @@ export function TransportEditModal({
             </select>
           </div>
 
+          {arrets.length > 0 && (
+            <div className="space-y-1">
+              <label
+                htmlFor="edit-tr-arret"
+                className="block text-xs font-medium text-slate-700"
+              >
+                Arrêt navette
+              </label>
+              <select
+                id="edit-tr-arret"
+                value={arretId}
+                onChange={(event) => setArretId(event.target.value)}
+                className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+              >
+                {arrets.map((a) => (
+                  <option key={a.id} value={String(a.id)}>
+                    {a.nom}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div className="space-y-1">
+            <label
+              htmlFor="edit-tr-heure-site"
+              className="block text-xs font-medium text-slate-700"
+            >
+              {isAller ? "Arrivée au service" : "Départ du service"}
+            </label>
+            <input
+              id="edit-tr-heure-site"
+              type="time"
+              value={heureSurSite}
+              onChange={(event) => setHeureSurSite(event.target.value)}
+              className="h-9 w-full rounded-lg border border-slate-300 px-2.5 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+            />
+          </div>
+
           <div className="space-y-1">
             <label
               htmlFor="edit-tr-heure"
@@ -595,296 +1096,6 @@ export function TransportEditModal({
           </div>
         </div>
       </form>
-    </Modal>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// 3. Modale Listes journalières regroupées + export PDF
-// ---------------------------------------------------------------------------
-
-export interface TransportDailyListsModalProps {
-  isOpen: boolean;
-  serviceId: number | null;
-  departementId: number | null;
-  equipeId: number | null;
-  posteId: number | null;
-  startDate: string;
-  endDate: string;
-  onClose: () => void;
-}
-
-export function TransportDailyListsModal({
-  isOpen,
-  serviceId,
-  departementId,
-  equipeId,
-  posteId,
-  startDate,
-  endDate,
-  onClose,
-}: TransportDailyListsModalProps) {
-  const [days, setDays] = useState<DailyTransportDay[]>([]);
-  const [selectedDay, setSelectedDay] = useState<string>("");
-  const [isLoading, setIsLoading] = useState(false);
-  const [isExporting, setIsExporting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const loadLists = useCallback(async () => {
-    if (!isOpen || !startDate || !endDate) return;
-    setIsLoading(true);
-    setError(null);
-    try {
-      const result = await getDailyTransportLists({
-        service_id: serviceId ?? undefined,
-        departement_id: departementId ?? undefined,
-        equipe_id: equipeId ?? undefined,
-        poste_id: posteId ?? undefined,
-        date_debut: startDate,
-        date_fin: endDate,
-      });
-      setDays(result);
-    } catch (err) {
-      setError(getErrMsg(err, "Impossible de charger les listes journalières."));
-    } finally {
-      setIsLoading(false);
-    }
-  }, [isOpen, serviceId, departementId, equipeId, posteId, startDate, endDate]);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    setSelectedDay("");
-    void loadLists();
-  }, [isOpen, loadLists]);
-
-  const visibleDays = useMemo(
-    () => (selectedDay ? days.filter((d) => d.date === selectedDay) : days),
-    [days, selectedDay],
-  );
-
-  const handleExport = async (targetDay?: string) => {
-    setIsExporting(true);
-    setError(null);
-    try {
-      await downloadPdfExport({
-        type: "transport",
-        start_date: targetDay ?? startDate,
-        end_date: targetDay ?? endDate,
-        service_id: serviceId,
-        departement_id: departementId,
-        equipe_id: equipeId,
-        poste_id: posteId,
-      });
-    } catch (err) {
-      setError(getErrMsg(err, "Impossible d'exporter le PDF transport."));
-    } finally {
-      setIsExporting(false);
-    }
-  };
-
-  return (
-    <Modal
-      isOpen={isOpen}
-      onClose={onClose}
-      title="Listes journalières de transport"
-      size="xl"
-    >
-      <div className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
-            <span className="inline-flex items-center gap-1.5 font-medium text-slate-800">
-              <Bus className="h-4 w-4 text-slate-500" aria-hidden="true" />
-              <span>
-                Du {formatDateFr(startDate)} au {formatDateFr(endDate)}
-              </span>
-            </span>
-            {days.length > 0 && (
-              <select
-                aria-label="Filtrer par jour"
-                value={selectedDay}
-                onChange={(event) => setSelectedDay(event.target.value)}
-                className="h-8 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-              >
-                <option value="">Tous les jours ({days.length})</option>
-                {days.map((d) => (
-                  <option key={d.date} value={d.date}>
-                    {formatDateFr(d.date)} ({d.total_passagers} pass.)
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2">
-            {selectedDay && (
-              <button
-                type="button"
-                onClick={() => void handleExport(selectedDay)}
-                disabled={isExporting || isLoading}
-                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-              >
-                <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>PDF du {formatDateFr(selectedDay)}</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => void handleExport()}
-              disabled={isExporting || isLoading || days.length === 0}
-              className="inline-flex h-8 items-center gap-1.5 rounded-md bg-slate-900 px-3 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-            >
-              {isExporting ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              ) : (
-                <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-              <span>Exporter PDF (période)</span>
-            </button>
-          </div>
-        </div>
-
-        {error && (
-          <div
-            role="alert"
-            className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800"
-          >
-            <AlertCircle className="h-4 w-4 mt-0.5 shrink-0 text-red-600" aria-hidden="true" />
-            <span>{error}</span>
-          </div>
-        )}
-
-        {isLoading ? (
-          <div className="flex items-center justify-center gap-2 py-10 text-sm text-slate-500">
-            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-            <span>Chargement des listes journalières...</span>
-          </div>
-        ) : visibleDays.length === 0 ? (
-          <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">
-            Aucune navette planifiée sur cette période.
-          </div>
-        ) : (
-          <div className="space-y-4 max-h-[60vh] overflow-y-auto pr-1">
-            {visibleDays.map((day) => (
-              <section
-                key={day.date}
-                className="rounded-lg border border-slate-200 bg-white overflow-hidden"
-              >
-                <div className="flex items-center justify-between bg-slate-800 px-3 py-2 text-xs font-semibold text-white">
-                  <span>{formatDateLongFr(day.date)}</span>
-                  <span>
-                    {day.total_passagers} passager{day.total_passagers > 1 ? "s" : ""}
-                  </span>
-                </div>
-
-                <div className="divide-y divide-slate-200">
-                  {day.creneaux.map((slot, sIdx) => {
-                    const isAller = slot.type === "aller";
-                    return (
-                      <div key={`${day.date}-${slot.type}-${slot.heure_sur_site}-${sIdx}`} className="p-3 space-y-2.5">
-                        <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
-                          <span
-                            className={`inline-flex h-5 w-5 items-center justify-center rounded-full text-white ${
-                              isAller ? "bg-emerald-600" : "bg-amber-600"
-                            }`}
-                          >
-                            {isAller ? (
-                              <ArrowUp className="h-3 w-3" aria-hidden="true" />
-                            ) : (
-                              <ArrowDown className="h-3 w-3" aria-hidden="true" />
-                            )}
-                          </span>
-                          <span>
-                            {isAller
-                              ? `Vers service — Arrivée site ${formatHourShort(slot.heure_sur_site)}`
-                              : `Vers domicile — Départ site ${formatHourShort(slot.heure_sur_site)}`}
-                          </span>
-                          <span className="text-slate-500 font-normal">
-                            ({slot.total_passagers} passager{slot.total_passagers > 1 ? "s" : ""})
-                          </span>
-                        </div>
-
-                        <div className="space-y-2 pl-2">
-                          {slot.trajets.map((tr, tIdx) => (
-                            <div
-                              key={`${tr.trajet_id ?? "none"}-${tIdx}`}
-                              className="rounded-md border border-slate-200 bg-slate-50/70 p-2.5 space-y-1.5"
-                            >
-                              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                                <span className="font-semibold text-blue-900">
-                                  {tr.trajet_nom}
-                                  {tr.heure_depart && (
-                                    <span className="ml-1.5 font-mono font-normal text-slate-600">
-                                      Départ {formatHourShort(tr.heure_depart)}
-                                    </span>
-                                  )}
-                                </span>
-                                <span className="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-700">
-                                  {tr.total_passagers} passager{tr.total_passagers > 1 ? "s" : ""}
-                                </span>
-                              </div>
-
-                              {tr.correspondance_sources.length > 0 && (
-                                <p className="text-[11px] text-sky-700">
-                                  {isAller
-                                    ? `En correspondance depuis : ${tr.correspondance_sources.join(", ")}`
-                                    : `Correspondance vers : ${tr.correspondance_sources.join(", ")}`}
-                                </p>
-                              )}
-
-                              <div className="overflow-x-auto rounded border border-slate-200 bg-white">
-                                <table className="min-w-full divide-y divide-slate-100 text-xs">
-                                  <thead className="bg-slate-50">
-                                    <tr>
-                                      <th className="px-2.5 py-1.5 text-left font-medium text-slate-600">
-                                        Arrêt
-                                      </th>
-                                      <th className="px-2.5 py-1.5 text-left font-medium text-slate-600 w-20">
-                                        Passage
-                                      </th>
-                                      <th className="px-2.5 py-1.5 text-left font-medium text-slate-600">
-                                        Agents
-                                      </th>
-                                    </tr>
-                                  </thead>
-                                  <tbody className="divide-y divide-slate-100">
-                                    {tr.arrets.map((arret) => (
-                                      <tr key={arret.arret_navette_id}>
-                                        <td className="px-2.5 py-1.5 font-medium text-slate-800 whitespace-nowrap">
-                                          {arret.arret_nom}
-                                        </td>
-                                        <td className="px-2.5 py-1.5 font-mono text-slate-600 whitespace-nowrap">
-                                          {formatHourShort(arret.heure_passage)}
-                                        </td>
-                                        <td className="px-2.5 py-1.5 text-slate-700">
-                                          {arret.passagers.length === 0 ? (
-                                            <span className="text-slate-400">—</span>
-                                          ) : (
-                                            arret.passagers
-                                              .map(
-                                                (p) =>
-                                                  `${p.prenom} ${p.nom}`.trim() +
-                                                  (p.equipe_nom ? ` (${p.equipe_nom})` : ""),
-                                              )
-                                              .join(", ")
-                                          )}
-                                        </td>
-                                      </tr>
-                                    ))}
-                                  </tbody>
-                                </table>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
-            ))}
-          </div>
-        )}
-      </div>
     </Modal>
   );
 }

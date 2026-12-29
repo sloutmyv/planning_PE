@@ -273,6 +273,19 @@ class PlanningMetaPlanJournalierOut(BaseModel):
     duree_pause_minutes: int
 
 
+class PlanningMetaArretOut(BaseModel):
+    id: int
+    nom: str
+    service_id: int
+
+
+class PlanningMetaTrajetOut(BaseModel):
+    id: int
+    nom: str
+    direction: str
+    service_id: int
+
+
 class PlanningMetaAgentOut(BaseModel):
     id: int
     matricule: str
@@ -283,6 +296,7 @@ class PlanningMetaAgentOut(BaseModel):
     equipe_id: int | None
     can_edit: bool
     is_vacant_placeholder: bool = False
+    arret_navette_id: int | None = None
 
 
 class PlanningMetaOut(BaseModel):
@@ -293,6 +307,8 @@ class PlanningMetaOut(BaseModel):
     shift_types: list[PlanningMetaShiftTypeOut]
     plans_journalier: list[PlanningMetaPlanJournalierOut] = []
     agents: list[PlanningMetaAgentOut] = []
+    arrets_navette: list[PlanningMetaArretOut] = []
+    trajets: list[PlanningMetaTrajetOut] = []
     default_service_id: int | None
     default_departement_id: int | None
 

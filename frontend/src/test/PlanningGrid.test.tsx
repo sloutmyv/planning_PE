@@ -977,7 +977,10 @@ describe("Planning PE — Grille planning basique", () => {
     const hsButton = screen.getByRole("button", {
       name: "Jean Dupont - 02/12/2026 - 07-19 - HS",
     });
-    expect(within(hsButton).getByLabelText("Créneau sur mesure")).toBeInTheDocument();
+    const dot = within(hsButton).getByLabelText("Créneau sur mesure");
+    expect(dot).toBeInTheDocument();
+    expect(dot).toHaveClass("bottom-0.5", "left-0.5");
+    expect(dot).not.toHaveClass("-top-0.5", "-right-0.5");
   });
 
   it("pré-sélectionne le mode Roulement journalier et envoie plan_journalier_id dans AssignmentEditModal", async () => {

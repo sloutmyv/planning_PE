@@ -1,5 +1,5 @@
 """Service de regroupement des listes journalières de transport (API & PDF)."""
-from datetime import date, time
+from datetime import date, datetime, time
 from typing import Any
 
 from sqlalchemy import func, or_, select
@@ -9,6 +9,7 @@ from app.core.exceptions import AppError
 from app.models.affectation_agent_poste import AffectationAgentPoste
 from app.models.arret_navette import ArretNavette
 from app.models.departement import Departement
+from app.models.service import Service
 from app.models.team import Team
 from app.models.trajet import (
     DirectionTrajet,
@@ -27,6 +28,7 @@ from app.services.trajet_schedule import (
     compute_trajet_schedule,
     time_minute_key,
 )
+from app.services.transport_scheduler import resolve_service_tz
 
 
 async def _get_manager_team_ids(db: AsyncSession, manager: User) -> set[int]:
@@ -243,6 +245,19 @@ async def build_daily_transport_lists(
 
     # Chargement des trajets & horaires des services présents
     svc_ids = sorted({tr.service_id for tr, _u, _eq, _an in rows})
+    svc_tz_rows = (
+        await db.execute(
+            select(Service.id, Service.fuseau_horaire)
+            .where(Service.id.in_(svc_ids))
+            .order_by(Service.id.asc())
+        )
+    ).all()
+    primary_tz_name = svc_tz_rows[0][1] if svc_tz_rows else "Pacific/Noumea"
+    tz = resolve_service_tz(primary_tz_name)
+    now_local = datetime.now(tz)
+    today_local = now_local.date()
+    now_time = now_local.time()
+
     trajets = (
         await db.execute(
             select(Trajet)
@@ -490,15 +505,18 @@ async def build_daily_transport_lists(
                 if computed_h is not None:
                     for p in computed_h.passages_arrets:
                         used_arret_ids.add(p.arret_navette_id)
+                        passagers = _serialize_passengers(
+                            direct_by_arret.get(p.arret_navette_id, [])
+                        )
+                        if not passagers:
+                            continue
                         arrets_out.append(
                             {
                                 "arret_navette_id": p.arret_navette_id,
                                 "arret_nom": p.arret_nom,
                                 "ordre": p.ordre,
                                 "heure_passage": p.heure_passage,
-                                "passagers": _serialize_passengers(
-                                    direct_by_arret.get(p.arret_navette_id, [])
-                                ),
+                                "passagers": passagers,
                             }
                         )
 
@@ -510,6 +528,9 @@ async def build_daily_transport_lists(
                 extra_arrets.sort(key=lambda pair: (pair[1][0][3].lower(), pair[0]))
                 next_ordre = len(arrets_out) + 1
                 for aid, items in extra_arrets:
+                    passagers = _serialize_passengers(items)
+                    if not passagers:
+                        continue
                     times_set = {
                         tr.heure_estimee for tr, _u, _eq, _an in items if tr.heure_estimee is not None
                     }
@@ -521,7 +542,7 @@ async def build_daily_transport_lists(
                             "heure_passage": (
                                 next(iter(times_set)) if len(times_set) == 1 else None
                             ),
-                            "passagers": _serialize_passengers(items),
+                            "passagers": passagers,
                         }
                     )
                     next_ordre += 1
@@ -538,12 +559,17 @@ async def build_daily_transport_lists(
                     ]
                     heure_depart = min(est_times) if est_times else None
 
+                if t_obj is not None:
+                    trajet_label = t_obj.nom
+                elif direct_rows and all(tr.is_manual for tr, _u, _eq, _an in direct_rows):
+                    trajet_label = "Navette manuelle"
+                else:
+                    trajet_label = "Hors trajet"
+
                 trajets_out.append(
                     {
                         "trajet_id": tid,
-                        "trajet_nom": (
-                            t_obj.nom if t_obj is not None else "Hors trajet"
-                        ),
+                        "trajet_nom": trajet_label,
                         "direction": direction,
                         "heure_depart": heure_depart,
                         "is_child": is_child,
@@ -557,19 +583,36 @@ async def build_daily_transport_lists(
 
             slot_total = len(slot_rows)
             day_total += slot_total
+            slot_is_past = (
+                day < today_local
+                or (
+                    day == today_local
+                    and slot_time is not None
+                    and slot_time < now_time
+                )
+            )
             creneaux_out.append(
                 {
                     "type": t_type,
                     "direction": direction,
                     "heure_sur_site": slot_time,
+                    "is_past": slot_is_past,
                     "total_passagers": slot_total,
                     "trajets": trajets_out,
                 }
             )
 
+        if day < today_local:
+            temporal_status = "past"
+        elif day == today_local:
+            temporal_status = "today"
+        else:
+            temporal_status = "future"
+
         result_days.append(
             {
                 "date": day,
+                "temporal_status": temporal_status,
                 "total_passagers": day_total,
                 "creneaux": creneaux_out,
             }

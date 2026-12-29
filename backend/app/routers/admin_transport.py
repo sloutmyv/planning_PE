@@ -41,10 +41,19 @@ from app.schemas.transport import (
     TrajetOut,
     TrajetParentSummaryOut,
     TrajetUpdate,
+    TransportAutoGenerateRunOut,
+    TransportAutoGenerateRunRequest,
+    TransportAutoGenerateServiceResultOut,
     TransportConfigOut,
     TransportConfigUpsert,
 )
 from app.services.deletion_guard import build_link_group, raise_conflict_in_use
+from app.services.transport_scheduler import (
+    compute_next_trigger_utc,
+    extract_effective_schedule,
+    resolve_service_tz,
+    run_auto_generate_for_service,
+)
 from app.services.trajet_schedule import (
     ComputedHoraire,
     TrajetScheduleInput,
@@ -1634,6 +1643,42 @@ async def delete_agent_arret_affectation(
 # ---------------------------------------------------------------------------
 
 
+def _build_transport_config_out(
+    service: Service, cfg: TransportConfig | None
+) -> TransportConfigOut:
+    eff = extract_effective_schedule(cfg)
+    tz = resolve_service_tz(service.fuseau_horaire)
+    next_run = compute_next_trigger_utc(
+        enabled=eff["auto_generate_enabled"],
+        actif=eff["actif"],
+        frequency=eff["auto_generate_frequency"],
+        exec_time=eff["auto_generate_time"],
+        weekday=eff["auto_generate_weekday"],
+        tz=tz,
+    )
+    return TransportConfigOut(
+        id=cfg.id if cfg is not None else None,
+        service_id=service.id,
+        service_code=service.code,
+        service_nom=service.nom,
+        service_fuseau_horaire=service.fuseau_horaire,
+        email_transporteur=cfg.email_transporteur if cfg is not None else None,
+        email_interne=cfg.email_interne if cfg is not None else None,
+        actif=eff["actif"],
+        auto_generate_enabled=eff["auto_generate_enabled"],
+        auto_generate_frequency=eff["auto_generate_frequency"],
+        auto_generate_time=eff["auto_generate_time"],
+        auto_generate_weekday=eff["auto_generate_weekday"],
+        horizon_mois=eff["horizon_mois"],
+        purge_previous_months=eff["purge_previous_months"],
+        last_auto_generated_at=eff["last_auto_generated_at"],
+        last_auto_generate_summary=eff["last_auto_generate_summary"],
+        next_auto_generate_at=next_run,
+        created_at=cfg.created_at if cfg is not None else None,
+        updated_at=cfg.updated_at if cfg is not None else None,
+    )
+
+
 @router.get("/transport/config", response_model=list[TransportConfigOut])
 async def list_transport_configs(
     service_id: int | None = Query(None),
@@ -1648,20 +1693,7 @@ async def list_transport_configs(
     stmt = stmt.order_by(Service.nom.asc(), Service.id.asc())
 
     rows = (await db.execute(stmt)).all()
-    return [
-        TransportConfigOut(
-            id=cfg.id if cfg is not None else None,
-            service_id=svc.id,
-            service_code=svc.code,
-            service_nom=svc.nom,
-            email_transporteur=cfg.email_transporteur if cfg is not None else None,
-            email_interne=cfg.email_interne if cfg is not None else None,
-            actif=cfg.actif if cfg is not None else True,
-            created_at=cfg.created_at if cfg is not None else None,
-            updated_at=cfg.updated_at if cfg is not None else None,
-        )
-        for svc, cfg in rows
-    ]
+    return [_build_transport_config_out(svc, cfg) for svc, cfg in rows]
 
 
 @router.put("/transport/config/{service_id}", response_model=TransportConfigOut)
@@ -1670,10 +1702,9 @@ async def upsert_transport_config(
     payload: TransportConfigUpsert,
     db: AsyncSession = Depends(get_db),
 ) -> TransportConfigOut:
-    """Crée ou met à jour la configuration transport d'un service (upsert)."""
+    """Crée ou met à jour partiellement la configuration transport d'un service (upsert)."""
     service = await _get_service_or_404(db, service_id)
-    service_code = service.code
-    service_nom = service.nom
+    updates = payload.model_dump(exclude_unset=True)
 
     cfg = (
         await db.execute(
@@ -1683,26 +1714,72 @@ async def upsert_transport_config(
     if cfg is None:
         cfg = TransportConfig(
             service_id=service_id,
-            email_transporteur=payload.email_transporteur,
-            email_interne=payload.email_interne,
-            actif=payload.actif,
+            email_transporteur=updates.get("email_transporteur"),
+            email_interne=updates.get("email_interne"),
+            actif=updates.get("actif", True),
+            auto_generate_enabled=updates.get("auto_generate_enabled", True),
+            auto_generate_frequency=updates.get("auto_generate_frequency", "daily"),
+            auto_generate_time=updates.get("auto_generate_time")
+            or extract_effective_schedule(None)["auto_generate_time"],
+            auto_generate_weekday=updates.get("auto_generate_weekday", 0),
+            horizon_mois=updates.get("horizon_mois", 2),
+            purge_previous_months=updates.get("purge_previous_months", True),
         )
         db.add(cfg)
     else:
-        cfg.email_transporteur = payload.email_transporteur
-        cfg.email_interne = payload.email_interne
-        cfg.actif = payload.actif
+        for field_name, value in updates.items():
+            setattr(cfg, field_name, value)
 
     await db.commit()
     await db.refresh(cfg)
-    return TransportConfigOut(
-        id=cfg.id,
-        service_id=service_id,
-        service_code=service_code,
-        service_nom=service_nom,
-        email_transporteur=cfg.email_transporteur,
-        email_interne=cfg.email_interne,
-        actif=cfg.actif,
-        created_at=cfg.created_at,
-        updated_at=cfg.updated_at,
-    )
+    return _build_transport_config_out(service, cfg)
+
+
+@router.post(
+    "/transport/auto-generate/run",
+    response_model=TransportAutoGenerateRunOut,
+)
+async def run_transport_auto_generate_now(
+    payload: TransportAutoGenerateRunRequest,
+    db: AsyncSession = Depends(get_db),
+) -> TransportAutoGenerateRunOut:
+    """Exécute immédiatement (bypass planning auto) la génération des navettes M..M+horizon."""
+    results: list[TransportAutoGenerateServiceResultOut] = []
+
+    if payload.service_id is not None:
+        service = await _get_service_or_404(db, payload.service_id)
+        cfg = (
+            await db.execute(
+                select(TransportConfig).where(
+                    TransportConfig.service_id == payload.service_id
+                )
+            )
+        ).scalar_one_or_none()
+        res = await run_auto_generate_for_service(
+            db,
+            service,
+            cfg,
+            conserver_modifications=payload.conserver_modifications,
+        )
+        results.append(TransportAutoGenerateServiceResultOut(**res))
+        return TransportAutoGenerateRunOut(results=results)
+
+    rows = (
+        await db.execute(
+            select(Service, TransportConfig)
+            .outerjoin(TransportConfig, TransportConfig.service_id == Service.id)
+            .order_by(Service.nom.asc(), Service.id.asc())
+        )
+    ).all()
+    for service, cfg in rows:
+        if cfg is not None and not cfg.actif:
+            continue
+        res = await run_auto_generate_for_service(
+            db,
+            service,
+            cfg,
+            conserver_modifications=payload.conserver_modifications,
+        )
+        results.append(TransportAutoGenerateServiceResultOut(**res))
+
+    return TransportAutoGenerateRunOut(results=results)

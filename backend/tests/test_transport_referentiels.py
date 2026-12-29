@@ -926,6 +926,11 @@ async def test_transport_config_defaults_validation_and_idempotent_upsert(
     assert configs[0]["email_transporteur"] is None
     assert configs[0]["email_interne"] is None
     assert configs[0]["actif"] is True
+    assert configs[0]["auto_generate_enabled"] is True
+    assert configs[0]["auto_generate_frequency"] == "daily"
+    assert configs[0]["horizon_mois"] == 2
+    assert configs[0]["purge_previous_months"] is True
+    assert configs[0]["next_auto_generate_at"] is not None
 
     # Aucune ligne persistée en base par GET
     persisted_count = len(

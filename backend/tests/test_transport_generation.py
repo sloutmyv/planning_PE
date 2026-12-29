@@ -1427,7 +1427,7 @@ async def test_generate_transports_quart_vs_hors_quart_as_ad_ns_and_daily_lists(
     assert r_ns.display_date == date(2026, 1, 12)
     assert r_ns.display_demi_journee == DemiJournee.nuit
 
-    # daily-lists : uniquement les jours avec navettes + correspondance parent/fille
+    # daily-lists : uniquement les jours avec navettes, arrêts non vides, indicateurs temporels & correspondance parent/fille
     dl_resp = await api_client.get(
         "/api/v1/transport/daily-lists",
         headers=headers,
@@ -1445,12 +1445,20 @@ async def test_generate_transports_quart_vs_hors_quart_as_ad_ns_and_daily_lists(
         "2026-01-12",
         "2026-01-13",
     ]
+    for d in days:
+        assert d["temporal_status"] in ("past", "today", "future")
+        for c in d["creneaux"]:
+            assert isinstance(c["is_past"], bool)
+            for tr in c["trajets"]:
+                assert all(len(a["passagers"]) > 0 for a in tr["arrets"])
     day1 = days[0]
     aller_slot = next(c for c in day1["creneaux"] if c["type"] == "aller")
     child_tr = next(t for t in aller_slot["trajets"] if t["trajet_id"] == f_aller_id)
     assert child_tr["correspondance_count"] == 1
     assert child_tr["total_passagers"] == 2
     assert "NOUMEA-KOUTIO (1)" in child_tr["correspondance_sources"]
+    # Trajet fille : uniquement l'arrêt desservi par u_relais (MACDO Koutio)
+    assert [a["arret_nom"] for a in child_tr["arrets"]] == ["MACDO Koutio"]
 
     # Export PDF structuré valide
     pdf_resp = await api_client.get(
@@ -1460,3 +1468,198 @@ async def test_generate_transports_quart_vs_hors_quart_as_ad_ns_and_daily_lists(
     )
     assert pdf_resp.status_code == 200
     assert pdf_resp.content.startswith(b"%PDF-")
+
+
+@pytest.mark.asyncio
+async def test_auto_scheduler_purge_partial_config_and_planning_meta(
+    api_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    """Teste transport_scheduler (due/purge M-1/préservation passé M+manuels), bypass API, PUT partiel et /planning/meta."""
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+
+    from app.models.transport_config import TransportConfig
+    from app.services.transport_scheduler import (
+        is_service_due,
+        run_auto_generate_for_service,
+    )
+
+    tz = ZoneInfo("Pacific/Noumea")
+    # 2026-12-28 01:00 local Nouméa (UTC+11) = 2026-12-27 14:00 UTC
+    now_local = datetime(2026, 12, 28, 1, 0, tzinfo=tz)
+    now_utc = now_local.astimezone(timezone.utc)
+
+    # is_service_due : daily, every_12h, weekly
+    cfg_daily = TransportConfig(
+        service_id=1,
+        actif=True,
+        auto_generate_enabled=True,
+        auto_generate_frequency="daily",
+        auto_generate_time=time(0, 0),
+        last_auto_generated_at=datetime(2026, 12, 27, 1, 0, tzinfo=tz).astimezone(timezone.utc),
+    )
+    assert is_service_due(cfg_daily, tz, now_utc) is True
+    cfg_daily.last_auto_generated_at = datetime(2026, 12, 28, 0, 5, tzinfo=tz).astimezone(timezone.utc)
+    assert is_service_due(cfg_daily, tz, now_utc) is False
+
+    cfg_12h = TransportConfig(
+        service_id=1,
+        actif=True,
+        auto_generate_enabled=True,
+        auto_generate_frequency="every_12h",
+        auto_generate_time=time(0, 0),
+        last_auto_generated_at=datetime(2026, 12, 27, 13, 0, tzinfo=tz).astimezone(timezone.utc),
+    )
+    assert is_service_due(cfg_12h, tz, now_utc) is True
+
+    cfg_weekly = TransportConfig(
+        service_id=1,
+        actif=True,
+        auto_generate_enabled=True,
+        auto_generate_frequency="weekly",
+        auto_generate_time=time(0, 0),
+        auto_generate_weekday=0,  # 2026-12-28 est un lundi
+        last_auto_generated_at=datetime(2026, 12, 27, 23, 0, tzinfo=tz).astimezone(timezone.utc),
+    )
+    assert is_service_due(cfg_weekly, tz, now_utc) is True
+
+    # Seed service, agent, arrêt, trajet, créneaux futurs + transports M-1 / passé M / manuel futur
+    env = await _seed_transport_env(db_session)
+    s1 = env["s1"]
+    a1 = env["agent_1"]
+    t1 = env["t1"]
+    st_jt = env["st_jt"]
+    arret_m = env["arret_moselle"]
+    arret_v = env["arret_vata"]
+    admin_headers = _auth_headers(env["admin"])
+    agent_headers = _auth_headers(a1)
+
+    # 1 transport M-1 (doit être purgé), 1 transport passé de M (doit rester), 1 manuel futur (doit être préservé)
+    # (agent_1 a déjà une affectation arrêt Moselle ouverte depuis le 01/05/2026 via _seed_transport_env)
+    db_session.add_all([
+        Transport(
+            user_id=a1.id,
+            service_id=s1.id,
+            date=date(2026, 11, 20),
+            type=TypeTransport.aller,
+            arret_navette_id=arret_m.id,
+            statut=TransportStatut.planifie,
+            is_manual=False,
+        ),
+        Transport(
+            user_id=a1.id,
+            service_id=s1.id,
+            date=date(2026, 12, 10),
+            type=TypeTransport.aller,
+            arret_navette_id=arret_m.id,
+            statut=TransportStatut.planifie,
+            is_manual=False,
+        ),
+        Transport(
+            user_id=a1.id,
+            service_id=s1.id,
+            date=date(2026, 12, 29),
+            type=TypeTransport.aller,
+            arret_navette_id=arret_v.id,
+            statut=TransportStatut.confirme,
+            is_manual=True,
+        ),
+        Assignment(
+            user_id=a1.id,
+            equipe_id=t1.id,
+            date=date(2026, 12, 29),
+            demi_journee=DemiJournee.jour,
+            type_horaire_id=st_jt.id,
+            heure_debut=time(7, 0),
+            heure_fin=time(19, 0),
+        ),
+        Assignment(
+            user_id=a1.id,
+            equipe_id=t1.id,
+            date=date(2027, 1, 15),
+            demi_journee=DemiJournee.jour,
+            type_horaire_id=st_jt.id,
+            heure_debut=time(7, 0),
+            heure_fin=time(19, 0),
+        ),
+    ])
+    await db_session.commit()
+
+    # PUT partiel : emails puis planification -> ne doivent pas s'écraser mutuellement
+    p1 = await api_client.put(
+        f"/api/v1/admin/transport/config/{s1.id}",
+        headers=admin_headers,
+        json={"email_transporteur": "bus@pe.nc", "email_interne": "ops@pe.nc", "actif": True},
+    )
+    assert p1.status_code == 200
+    p2 = await api_client.put(
+        f"/api/v1/admin/transport/config/{s1.id}",
+        headers=admin_headers,
+        json={
+            "auto_generate_enabled": True,
+            "auto_generate_frequency": "every_12h",
+            "auto_generate_time": "05:30:00",
+            "horizon_mois": 2,
+            "purge_previous_months": True,
+        },
+    )
+    assert p2.status_code == 200
+    p2_data = p2.json()
+    assert p2_data["email_transporteur"] == "bus@pe.nc"
+    assert p2_data["email_interne"] == "ops@pe.nc"
+    assert p2_data["auto_generate_frequency"] == "every_12h"
+
+    cfg_db = (
+        await db_session.execute(select(TransportConfig).where(TransportConfig.service_id == s1.id))
+    ).scalar_one()
+    res = await run_auto_generate_for_service(
+        db_session, s1, cfg_db, now_utc=now_utc, conserver_modifications=True
+    )
+    assert res["purged_old"] == 1
+    assert res["date_debut"] == date(2026, 12, 28)
+    assert res["date_fin"] == date(2027, 1, 31)
+    assert res["preserved"] == 1
+    assert res["to_create"] == 3  # 29/12 retour + 15/01 aller & retour
+    assert cfg_db.last_auto_generated_at is not None
+    assert cfg_db.last_auto_generate_summary
+
+    remaining_dates = sorted(
+        (
+            await db_session.execute(
+                select(Transport.date, Transport.type, Transport.is_manual).where(
+                    Transport.service_id == s1.id
+                )
+            )
+        ).all()
+    )
+    assert (date(2026, 11, 20), TypeTransport.aller, False) not in remaining_dates
+    assert (date(2026, 12, 10), TypeTransport.aller, False) in remaining_dates
+    assert (date(2026, 12, 29), TypeTransport.aller, True) in remaining_dates
+    assert (date(2027, 1, 15), TypeTransport.aller, False) in remaining_dates
+
+    # Bypass API : 403 pour agent, 200 pour admin
+    forbidden = await api_client.post(
+        "/api/v1/admin/transport/auto-generate/run",
+        headers=agent_headers,
+        json={"service_id": s1.id},
+    )
+    assert forbidden.status_code == 403
+
+    bypass = await api_client.post(
+        "/api/v1/admin/transport/auto-generate/run",
+        headers=admin_headers,
+        json={"service_id": s1.id, "conserver_modifications": True},
+    )
+    assert bypass.status_code == 200, bypass.text
+    assert len(bypass.json()["results"]) == 1
+
+    # /api/v1/planning/meta expose arrets_navette, trajets et agent.arret_navette_id (cloisonné par service)
+    meta_resp = await api_client.get("/api/v1/planning/meta", headers=agent_headers)
+    assert meta_resp.status_code == 200, meta_resp.text
+    meta = meta_resp.json()
+    assert len(meta["arrets_navette"]) >= 2
+    assert all(a["service_id"] == s1.id for a in meta["arrets_navette"])
+    assert len(meta["trajets"]) >= 2
+    assert all(t["service_id"] == s1.id for t in meta["trajets"])
+    ag_meta = next(x for x in meta["agents"] if x["id"] == a1.id)
+    assert ag_meta["arret_navette_id"] == arret_m.id

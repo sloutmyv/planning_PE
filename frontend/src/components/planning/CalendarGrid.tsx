@@ -283,6 +283,55 @@ function detectMergedSpans(
   return byStartIdx;
 }
 
+function renderTransportBadgeItem(
+  tr: PlanningTransportIndicator,
+  row: PlanningGridRow,
+  cellDateIso: string,
+  onTransportClick?: (row: PlanningGridRow, transport: PlanningTransportIndicator) => void,
+) {
+  const isAller = tr.type === "aller";
+  const tooltipText = formatSingleTransportTooltip(tr, cellDateIso);
+  const badgeClass = isAller
+    ? "bg-emerald-600 text-white hover:bg-emerald-700"
+    : "bg-amber-600 text-white hover:bg-amber-700";
+  const icon = isAller ? (
+    <ArrowUp className="h-2.5 w-2.5" aria-hidden="true" />
+  ) : (
+    <ArrowDown className="h-2.5 w-2.5" aria-hidden="true" />
+  );
+  if (row.can_edit && onTransportClick) {
+    return (
+      <button
+        key={tr.id}
+        type="button"
+        data-testid="transport-indicator"
+        data-transport-type={tr.type}
+        title={tooltipText}
+        aria-label={tooltipText}
+        onClick={(event) => {
+          event.stopPropagation();
+          onTransportClick(row, tr);
+        }}
+        className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded-full shadow-sm focus:outline-none focus:ring-1 focus:ring-blue-500 ${badgeClass}`}
+      >
+        {icon}
+      </button>
+    );
+  }
+  return (
+    <span
+      key={tr.id}
+      data-testid="transport-indicator"
+      data-transport-type={tr.type}
+      title={tooltipText}
+      aria-label={tooltipText}
+      className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded-full shadow-sm ${badgeClass}`}
+    >
+      {icon}
+    </span>
+  );
+}
+
 function CalendarGrid({
   grid,
   onCellClick,
@@ -762,6 +811,50 @@ function CalendarGrid({
                     className={`group/cell relative ${rowBottomBorder} ${borderClass} ${cellTone} p-0.5 align-middle`}
                   >
                     <div className="relative h-[22px] w-full">
+                      {showTransports &&
+                        Array.from({ length: K }, (_, localIdx) => {
+                          const slotItem = visibleSlots[merged.startIdx + localIdx];
+                          const slotTransports = transportSlotMap?.get(slotItem.key) ?? [];
+                          if (slotTransports.length === 0) return null;
+                          const slotAller = slotTransports.filter((t) => t.type === "aller");
+                          const slotRetour = slotTransports.filter((t) => t.type === "retour");
+                          return (
+                            <span key={`tr-${slotItem.key}`}>
+                              {slotAller.length > 0 && (
+                                <div
+                                  data-testid="transport-slot-aller"
+                                  style={{ left: `${(localIdx / K) * 100}%` }}
+                                  className="pointer-events-auto absolute top-0 z-[19] flex items-center gap-0.5"
+                                >
+                                  {slotAller.map((tr) =>
+                                    renderTransportBadgeItem(
+                                      tr,
+                                      row,
+                                      slotItem.day.iso,
+                                      onTransportClick,
+                                    ),
+                                  )}
+                                </div>
+                              )}
+                              {slotRetour.length > 0 && (
+                                <div
+                                  data-testid="transport-slot-retour"
+                                  style={{ right: `${((K - 1 - localIdx) / K) * 100}%` }}
+                                  className="pointer-events-auto absolute top-0 z-[19] flex items-center gap-0.5"
+                                >
+                                  {slotRetour.map((tr) =>
+                                    renderTransportBadgeItem(
+                                      tr,
+                                      row,
+                                      slotItem.day.iso,
+                                      onTransportClick,
+                                    ),
+                                  )}
+                                </div>
+                              )}
+                            </span>
+                          );
+                        })}
                       {onCellClick && row.can_edit && (
                         <button
                           type="button"
@@ -931,6 +1024,8 @@ function CalendarGrid({
               const cellTransports = showTransports
                 ? (transportSlotMap?.get(cellSlotKey) ?? [])
                 : [];
+              const allerTransports = cellTransports.filter((t) => t.type === "aller");
+              const retourTransports = cellTransports.filter((t) => t.type === "retour");
 
               const cellTone = getCellTone(day, isHoliday);
               const borderClass =
@@ -960,51 +1055,24 @@ function CalendarGrid({
                   onMouseLeave={clearTooltip}
                   className={`group/cell relative w-[44px] min-w-[44px] ${rowBottomBorder} ${borderClass} ${cellTone} p-0.5 align-middle`}
                 >
-                  {cellTransports.length > 0 && (
-                    <div className="pointer-events-auto absolute top-0 left-0 z-[18] flex items-center gap-0.5">
-                      {cellTransports.map((tr) => {
-                        const isAller = tr.type === "aller";
-                        const tooltipText = formatSingleTransportTooltip(tr, day.iso);
-                        const badgeClass = isAller
-                          ? "bg-emerald-600 text-white hover:bg-emerald-700"
-                          : "bg-amber-600 text-white hover:bg-amber-700";
-                        const icon = isAller ? (
-                          <ArrowUp className="h-2.5 w-2.5" aria-hidden="true" />
-                        ) : (
-                          <ArrowDown className="h-2.5 w-2.5" aria-hidden="true" />
-                        );
-                        if (row.can_edit && onTransportClick) {
-                          return (
-                            <button
-                              key={tr.id}
-                              type="button"
-                              data-testid="transport-indicator"
-                              data-transport-type={tr.type}
-                              title={tooltipText}
-                              aria-label={tooltipText}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                onTransportClick(row, tr);
-                              }}
-                              className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded-full shadow-sm focus:outline-none focus:ring-1 focus:ring-blue-500 ${badgeClass}`}
-                            >
-                              {icon}
-                            </button>
-                          );
-                        }
-                        return (
-                          <span
-                            key={tr.id}
-                            data-testid="transport-indicator"
-                            data-transport-type={tr.type}
-                            title={tooltipText}
-                            aria-label={tooltipText}
-                            className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded-full shadow-sm ${badgeClass}`}
-                          >
-                            {icon}
-                          </span>
-                        );
-                      })}
+                  {allerTransports.length > 0 && (
+                    <div
+                      data-testid="transport-slot-aller"
+                      className="pointer-events-auto absolute top-0 left-0 z-[19] flex items-center gap-0.5"
+                    >
+                      {allerTransports.map((tr) =>
+                        renderTransportBadgeItem(tr, row, day.iso, onTransportClick),
+                      )}
+                    </div>
+                  )}
+                  {retourTransports.length > 0 && (
+                    <div
+                      data-testid="transport-slot-retour"
+                      className="pointer-events-auto absolute top-0 right-0 z-[19] flex items-center gap-0.5"
+                    >
+                      {retourTransports.map((tr) =>
+                        renderTransportBadgeItem(tr, row, day.iso, onTransportClick),
+                      )}
                     </div>
                   )}
                   {cellSegments.length === 0 ? (
@@ -1121,7 +1189,9 @@ function CalendarGrid({
                           onClick={() =>
                             handleCellClick(row, day.iso, slot.value, null, nativeCellAssignments)
                           }
-                          className="absolute right-0 top-1/2 -translate-y-1/2 z-[18] inline-flex h-[16px] w-[14px] items-center justify-center rounded border border-dashed border-slate-400 bg-white/95 text-[10px] font-bold leading-none text-slate-600 opacity-0 group-hover/cell:opacity-100 focus:opacity-100 hover:border-blue-500 hover:bg-blue-50 hover:text-blue-700 transition-opacity focus:outline-none focus:ring-1 focus:ring-blue-500"
+                          className={`absolute right-0 ${
+                            retourTransports.length > 0 ? "bottom-0" : "top-1/2 -translate-y-1/2"
+                          } z-[18] inline-flex h-[16px] w-[14px] items-center justify-center rounded border border-dashed border-slate-400 bg-white/95 text-[10px] font-bold leading-none text-slate-600 opacity-0 group-hover/cell:opacity-100 focus:opacity-100 hover:border-blue-500 hover:bg-blue-50 hover:text-blue-700 transition-opacity focus:outline-none focus:ring-1 focus:ring-blue-500`}
                         >
                           +
                         </button>

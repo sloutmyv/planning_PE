@@ -32,6 +32,9 @@ class Settings(BaseSettings):
     LDAP_VERIFY_TLS: bool = True
     LDAP_TIMEOUT: int = 10
 
+    TRANSPORT_SCHEDULER_ENABLED: bool = True
+    TRANSPORT_SCHEDULER_POLL_SECONDS: int = 60
+
     @property
     def cookie_secure(self) -> bool:
         """Retourne True si les cookies doivent être marqués Secure."""

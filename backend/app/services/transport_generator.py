@@ -267,7 +267,7 @@ def _is_user_quart_on_day(
 
 async def generate_transports(
     db: AsyncSession,
-    current_user: User,
+    current_user: User | None = None,
     *,
     service_id: int,
     date_debut: date,

@@ -268,6 +268,9 @@ export interface TransportCreate {
   trajet_id?: number | null;
   statut?: TransportStatut;
   heure_estimee?: string | null;
+  heure_sur_site?: string | null;
+  display_date?: string | null;
+  display_demi_journee?: "07-19" | "19-07" | null;
   commentaire?: string | null;
 }
 
@@ -276,25 +279,73 @@ export interface TransportUpdate {
   trajet_id?: number | null;
   statut?: TransportStatut;
   heure_estimee?: string | null;
+  heure_sur_site?: string | null;
+  display_date?: string | null;
+  display_demi_journee?: "07-19" | "19-07" | null;
   commentaire?: string | null;
 }
+
+export type AutoGenerateFrequency = "daily" | "every_12h" | "every_6h" | "weekly";
 
 export interface TransportConfig {
   id: number | null;
   service_id: number;
   service_code: string | null;
   service_nom: string | null;
+  service_fuseau_horaire?: string;
   email_transporteur: string | null;
   email_interne: string | null;
   actif: boolean;
+  auto_generate_enabled?: boolean;
+  auto_generate_frequency?: AutoGenerateFrequency;
+  auto_generate_time?: string;
+  auto_generate_weekday?: number | null;
+  horizon_mois?: number;
+  purge_previous_months?: boolean;
+  last_auto_generated_at?: string | null;
+  last_auto_generate_summary?: string | null;
+  next_auto_generate_at?: string | null;
   created_at: string | null;
   updated_at: string | null;
 }
 
 export interface TransportConfigUpsert {
-  email_transporteur: string | null;
-  email_interne: string | null;
-  actif: boolean;
+  email_transporteur?: string | null;
+  email_interne?: string | null;
+  actif?: boolean;
+  auto_generate_enabled?: boolean;
+  auto_generate_frequency?: AutoGenerateFrequency;
+  auto_generate_time?: string;
+  auto_generate_weekday?: number | null;
+  horizon_mois?: number;
+  purge_previous_months?: boolean;
+}
+
+export interface TransportAutoGenerateRunRequest {
+  service_id?: number | null;
+  conserver_modifications?: boolean;
+}
+
+export interface TransportAutoGenerateServiceResult {
+  service_id: number;
+  service_nom: string;
+  date_debut: string;
+  date_fin: string;
+  purged_old: number;
+  to_create: number;
+  to_update: number;
+  to_delete: number;
+  preserved: number;
+  skipped_no_arret: number;
+  skipped_no_trajet: number;
+  unmatched_samples: string[];
+  total_targeted: number;
+  last_auto_generated_at: string;
+  summary: string;
+}
+
+export interface TransportAutoGenerateRunResult {
+  results: TransportAutoGenerateServiceResult[];
 }
 
 function buildQueryString(
@@ -453,6 +504,15 @@ export async function upsertTransportConfig(
   });
 }
 
+export async function runAutoGenerateTransports(
+  payload: TransportAutoGenerateRunRequest = {},
+): Promise<TransportAutoGenerateRunResult> {
+  return apiFetch<TransportAutoGenerateRunResult>("/admin/transport/auto-generate/run", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Planning Transport (génération & opérations)
 // ---------------------------------------------------------------------------
@@ -547,12 +607,14 @@ export interface DailyTransportSlot {
   type: TypeTransport;
   direction: DirectionTrajet;
   heure_sur_site: string | null;
+  is_past?: boolean;
   total_passagers: number;
   trajets: DailyTransportTrajet[];
 }
 
 export interface DailyTransportDay {
   date: string;
+  temporal_status?: "past" | "today" | "future";
   total_passagers: number;
   creneaux: DailyTransportSlot[];
 }

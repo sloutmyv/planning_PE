@@ -15,6 +15,7 @@ import { DeleteIconButton, EditIconButton } from "../../components/admin/ActionI
 import ConfirmDialog from "../../components/admin/ConfirmDialog";
 import Modal from "../../components/admin/Modal";
 import Pagination from "../../components/admin/Pagination";
+import TransportListsTab from "../../components/admin/TransportListsTab";
 import {
   extractDeletionBlockContext,
   fetchAllPages,
@@ -51,7 +52,7 @@ import {
 
 const PAGE_SIZE = 20;
 
-type TransportTab = "arrets" | "trajets" | "affectations" | "config";
+type TransportTab = "arrets" | "trajets" | "affectations" | "listes" | "config";
 
 interface TabDefinition {
   id: TransportTab;
@@ -62,6 +63,7 @@ const TRANSPORT_TABS: TabDefinition[] = [
   { id: "arrets", label: "Arrêts navette" },
   { id: "trajets", label: "Trajets" },
   { id: "affectations", label: "Affectations Agents → Arrêts" },
+  { id: "listes", label: "Listes de transport" },
   { id: "config", label: "Emails & Config" },
 ];
 
@@ -3063,7 +3065,18 @@ export default function TransportAdminPage() {
         </div>
       )}
 
-      {/* Panel 4 : Emails & Config */}
+      {/* Panel 4 : Listes de transport & Règles de génération */}
+      {activeTab === "listes" && (
+        <div
+          role="tabpanel"
+          id="panel-transport-listes"
+          aria-labelledby="tab-transport-listes"
+        >
+          <TransportListsTab services={services} />
+        </div>
+      )}
+
+      {/* Panel 5 : Emails & Config */}
       {activeTab === "config" && (
         <div
           role="tabpanel"
