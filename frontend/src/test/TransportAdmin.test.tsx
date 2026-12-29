@@ -1240,12 +1240,29 @@ describe("Admin Transport — Référentiels, page_size & Trajets hiérarchiques
     await screen.findByText("Gare Moselle");
     await user.click(screen.getByRole("tab", { name: "Listes de transport" }));
 
+    // Jours pliés par défaut
+    const pastBanner = await screen.findByRole("button", { name: /20 décembre 2026/i });
+    const futureBanner = screen.getByRole("button", { name: /30 décembre 2026/i });
+    expect(pastBanner).toHaveAttribute("aria-expanded", "false");
+    expect(futureBanner).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("NOUMEA-KOUTIO")).not.toBeInTheDocument();
+    expect(screen.queryByText("Navette manuelle")).not.toBeInTheDocument();
+    expect(screen.getAllByText("Passé").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("À venir").length).toBeGreaterThanOrEqual(1);
+
+    // Déplier tout
+    await user.click(screen.getByRole("button", { name: "Tout déplier" }));
+    expect(pastBanner).toHaveAttribute("aria-expanded", "true");
+    expect(futureBanner).toHaveAttribute("aria-expanded", "true");
     expect(await screen.findByText("NOUMEA-KOUTIO")).toBeInTheDocument();
     expect(screen.getByText("Navette manuelle")).toBeInTheDocument();
     expect(screen.queryByText("Arrêt Vide")).not.toBeInTheDocument();
     expect(screen.getByText("Manuel")).toBeInTheDocument();
-    expect(screen.getAllByText("Passé").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText("À venir").length).toBeGreaterThanOrEqual(1);
+
+    // Replier tout
+    await user.click(screen.getByRole("button", { name: "Tout plier" }));
+    expect(pastBanner).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("NOUMEA-KOUTIO")).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Régénérer maintenant (M et M+1)" }));
     expect(await screen.findByText("Régénération immédiate terminée")).toBeInTheDocument();

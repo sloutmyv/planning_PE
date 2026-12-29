@@ -6,6 +6,8 @@ import {
   ArrowUp,
   CalendarClock,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Clock,
   FileDown,
   Info,
@@ -159,6 +161,7 @@ export default function TransportListsTab({ services }: TransportListsTabProps) 
   const [endDate, setEndDate] = useState(defaultRange.end);
   const [temporalFilter, setTemporalFilter] = useState<TemporalFilter>("all");
   const [selectedDay, setSelectedDay] = useState<string>("");
+  const [expandedDays, setExpandedDays] = useState<Set<string>>(() => new Set());
 
   // Données listes
   const [days, setDays] = useState<DailyTransportDay[]>([]);
@@ -399,6 +402,35 @@ export default function TransportListsTab({ services }: TransportListsTabProps) 
       return true;
     });
   }, [days, selectedDay, temporalFilter]);
+
+  const toggleDay = (dayIso: string) => {
+    setExpandedDays((prev) => {
+      const next = new Set(prev);
+      if (next.has(dayIso)) {
+        next.delete(dayIso);
+      } else {
+        next.add(dayIso);
+      }
+      return next;
+    });
+  };
+
+  const expandAllVisibleDays = () => {
+    setExpandedDays((prev) => {
+      const next = new Set(prev);
+      for (const d of visibleDays) {
+        next.add(d.date);
+      }
+      return next;
+    });
+  };
+
+  const collapseAllDays = () => {
+    setExpandedDays(new Set());
+  };
+
+  const allVisibleExpanded =
+    visibleDays.length > 0 && visibleDays.every((d) => expandedDays.has(d.date));
 
   const serviceOptions = useMemo(() => {
     if (services.length > 0) return services;
@@ -677,7 +709,17 @@ export default function TransportListsTab({ services }: TransportListsTabProps) 
                   <select
                     aria-label="Aller à un jour"
                     value={selectedDay}
-                    onChange={(event) => setSelectedDay(event.target.value)}
+                    onChange={(event) => {
+                      const val = event.target.value;
+                      setSelectedDay(val);
+                      if (val) {
+                        setExpandedDays((prev) => {
+                          const next = new Set(prev);
+                          next.add(val);
+                          return next;
+                        });
+                      }
+                    }}
                     className="h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
                   >
                     <option value="">Tous les jours ({days.length})</option>
@@ -687,6 +729,26 @@ export default function TransportListsTab({ services }: TransportListsTabProps) 
                       </option>
                     ))}
                   </select>
+                )}
+
+                {visibleDays.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={allVisibleExpanded ? collapseAllDays : expandAllVisibleDays}
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    {allVisibleExpanded ? (
+                      <>
+                        <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Tout plier</span>
+                      </>
+                    ) : (
+                      <>
+                        <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Tout déplier</span>
+                      </>
+                    )}
+                  </button>
                 )}
               </div>
 
@@ -757,6 +819,14 @@ export default function TransportListsTab({ services }: TransportListsTabProps) 
                     ? "Aujourd'hui"
                     : "À venir";
 
+                const isExpanded = expandedDays.has(day.date);
+                const allerCount = day.creneaux
+                  .filter((c) => c.type === "aller")
+                  .reduce((acc, c) => acc + c.total_passagers, 0);
+                const retourCount = day.creneaux
+                  .filter((c) => c.type === "retour")
+                  .reduce((acc, c) => acc + c.total_passagers, 0);
+
                 return (
                   <section
                     key={day.date}
@@ -765,10 +835,18 @@ export default function TransportListsTab({ services }: TransportListsTabProps) 
                       isPastDay ? "opacity-80" : ""
                     }`}
                   >
-                    <div
-                      className={`flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs font-semibold text-white ${bannerClass}`}
+                    <button
+                      type="button"
+                      aria-expanded={isExpanded}
+                      onClick={() => toggleDay(day.date)}
+                      className={`w-full flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-left text-xs font-semibold text-white transition-opacity hover:opacity-95 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-white/60 ${bannerClass}`}
                     >
                       <div className="flex items-center gap-2">
+                        {isExpanded ? (
+                          <ChevronDown className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        ) : (
+                          <ChevronRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        )}
                         <span>{formatDateLongFr(day.date)}</span>
                         <span
                           className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold ${badgeClass}`}
@@ -776,11 +854,26 @@ export default function TransportListsTab({ services }: TransportListsTabProps) 
                           {badgeLabel}
                         </span>
                       </div>
-                      <span>
-                        {day.total_passagers} passager{day.total_passagers > 1 ? "s" : ""}
-                      </span>
-                    </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {allerCount > 0 && (
+                          <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-600/90 px-2 py-0.5 text-[10px] font-medium text-white">
+                            <ArrowUp className="h-2.5 w-2.5" aria-hidden="true" />
+                            <span>{allerCount}</span>
+                          </span>
+                        )}
+                        {retourCount > 0 && (
+                          <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-500/90 px-2 py-0.5 text-[10px] font-medium text-white">
+                            <ArrowDown className="h-2.5 w-2.5" aria-hidden="true" />
+                            <span>{retourCount}</span>
+                          </span>
+                        )}
+                        <span>
+                          {day.total_passagers} passager{day.total_passagers > 1 ? "s" : ""}
+                        </span>
+                      </div>
+                    </button>
 
+                    {isExpanded && (
                     <div className="divide-y divide-slate-200">
                       {day.creneaux.map((slot, sIdx) => {
                         const isAller = slot.type === "aller";
@@ -927,6 +1020,7 @@ export default function TransportListsTab({ services }: TransportListsTabProps) 
                         );
                       })}
                     </div>
+                    )}
                   </section>
                 );
               })}

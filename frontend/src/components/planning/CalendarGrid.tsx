@@ -387,6 +387,8 @@ function CalendarGrid({
     };
   }, [clearTooltip]);
 
+  const todayIso = useMemo(() => getTodayIsoLocal(), []);
+
   const days = useMemo(
     () => buildDayList(grid.period_start, grid.period_end),
     [grid.period_start, grid.period_end],
@@ -1209,6 +1211,35 @@ function CalendarGrid({
                 ? "border-b-2 border-b-slate-300"
                 : "border-b border-b-slate-200";
 
+            const hasTodayAller =
+              showTransports &&
+              !row.is_vacant_placeholder &&
+              (row.transports ?? []).some(
+                (tr) => tr.statut !== "annule" && tr.date === todayIso && tr.type === "aller",
+              );
+            const hasTodayRetour =
+              showTransports &&
+              !row.is_vacant_placeholder &&
+              (row.transports ?? []).some(
+                (tr) => tr.statut !== "annule" && tr.date === todayIso && tr.type === "retour",
+              );
+            let agentBgClass = "bg-white";
+            let todayTransportAttr: "aller" | "retour" | "both" | undefined;
+            let todayTransportSuffix = "";
+            if (hasTodayAller && hasTodayRetour) {
+              agentBgClass = "bg-gradient-to-r from-emerald-100 to-orange-100";
+              todayTransportAttr = "both";
+              todayTransportSuffix = " · Arrivée et départ aujourd'hui";
+            } else if (hasTodayAller) {
+              agentBgClass = "bg-emerald-100";
+              todayTransportAttr = "aller";
+              todayTransportSuffix = " · Arrive aujourd'hui";
+            } else if (hasTodayRetour) {
+              agentBgClass = "bg-orange-100";
+              todayTransportAttr = "retour";
+              todayTransportSuffix = " · Part aujourd'hui";
+            }
+
             return (
               <tr
                 key={rowKey}
@@ -1256,8 +1287,9 @@ function CalendarGrid({
                 </td>
 
                 <td
-                  title={`${fullName} (${row.matricule})`}
-                  className={`sticky left-[227px] z-20 w-[135px] min-w-[135px] max-w-[135px] ${rowBottomBorder} border-r-2 border-r-slate-300 bg-white px-2 py-0.5`}
+                  data-today-transport={todayTransportAttr}
+                  title={`${fullName} (${row.matricule})${todayTransportSuffix}`}
+                  className={`sticky left-[227px] z-20 w-[135px] min-w-[135px] max-w-[135px] ${rowBottomBorder} border-r-2 border-r-slate-300 ${agentBgClass} px-2 py-0.5`}
                 >
                   <div className="flex items-center justify-between gap-1 min-w-0">
                     {row.is_vacant_placeholder ? (
@@ -1297,6 +1329,7 @@ function CalendarGrid({
     highlightTypeHoraireId,
     showTransports,
     onTransportClick,
+    todayIso,
   ]);
 
   if (grid.rows.length === 0) {

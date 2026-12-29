@@ -354,4 +354,197 @@ describe("Transport intégré au Planning (flèches ↑ gauche / ↓ droite, éd
     });
     expect(await screen.findByLabelText(/Afficher transports/i)).toBeChecked();
   });
+
+  it("colore le fond de la cellule Agent en vert/orange/dégradé le jour J uniquement quand Afficher transports est coché", async () => {
+    const now = new Date();
+    const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const user = makeUser({ role: "admin" });
+
+    const gridToday: PlanningGrid = {
+      period: "1w",
+      reference_date: todayIso,
+      period_start: todayIso,
+      period_end: todayIso,
+      service: { id: 1, code: "PROD", nom: "Production" },
+      departement: { id: 10, code: "CENTRALE", nom: "Centrale", service_id: 1, ordre: 1 },
+      rows: [
+        {
+          user_id: 1,
+          matricule: "E1001",
+          nom: "AllerOnly",
+          prenom: "Alice",
+          departement_id: 10,
+          departement_nom: "Centrale",
+          equipe_id: 100,
+          equipe_nom: "Équipe A",
+          equipe_couleur: "#2563eb",
+          poste_id: 1,
+          poste_nom: "Chef de quart",
+          poste_ordre: 1,
+          can_edit: true,
+          n_chambre: null,
+          arret_navette: "Boulari",
+          assignments: [],
+          transports: [
+            {
+              id: 601,
+              date: todayIso,
+              type: "aller",
+              arret_navette_id: 10,
+              arret_navette_nom: "Boulari",
+              trajet_id: 2,
+              trajet_nom: "NOUMEA-KOUTIO",
+              heure_estimee: "05:00:00",
+              heure_sur_site: "07:00:00",
+              display_date: todayIso,
+              display_demi_journee: "07-19",
+              statut: "planifie",
+            },
+          ],
+        },
+        {
+          user_id: 2,
+          matricule: "E1002",
+          nom: "RetourOnly",
+          prenom: "Bob",
+          departement_id: 10,
+          departement_nom: "Centrale",
+          equipe_id: 100,
+          equipe_nom: "Équipe A",
+          equipe_couleur: "#2563eb",
+          poste_id: 1,
+          poste_nom: "Chef de quart",
+          poste_ordre: 2,
+          can_edit: true,
+          n_chambre: null,
+          arret_navette: "Boulari",
+          assignments: [],
+          transports: [
+            {
+              id: 602,
+              date: todayIso,
+              type: "retour",
+              arret_navette_id: 10,
+              arret_navette_nom: "Boulari",
+              trajet_id: 3,
+              trajet_nom: "KOUTIO-NOUMEA",
+              heure_estimee: "16:30:00",
+              heure_sur_site: "16:15:00",
+              display_date: todayIso,
+              display_demi_journee: "07-19",
+              statut: "confirme",
+            },
+          ],
+        },
+        {
+          user_id: 3,
+          matricule: "E1003",
+          nom: "BothWay",
+          prenom: "Chloe",
+          departement_id: 10,
+          departement_nom: "Centrale",
+          equipe_id: 100,
+          equipe_nom: "Équipe A",
+          equipe_couleur: "#2563eb",
+          poste_id: 1,
+          poste_nom: "Chef de quart",
+          poste_ordre: 3,
+          can_edit: true,
+          n_chambre: null,
+          arret_navette: "Boulari",
+          assignments: [],
+          transports: [
+            {
+              id: 603,
+              date: todayIso,
+              type: "aller",
+              arret_navette_id: 10,
+              arret_navette_nom: "Boulari",
+              trajet_id: 2,
+              trajet_nom: "NOUMEA-KOUTIO",
+              heure_estimee: "05:00:00",
+              heure_sur_site: "07:00:00",
+              display_date: todayIso,
+              display_demi_journee: "07-19",
+              statut: "planifie",
+            },
+            {
+              id: 604,
+              date: todayIso,
+              type: "retour",
+              arret_navette_id: 10,
+              arret_navette_nom: "Boulari",
+              trajet_id: 3,
+              trajet_nom: "KOUTIO-NOUMEA",
+              heure_estimee: "16:30:00",
+              heure_sur_site: "16:15:00",
+              display_date: todayIso,
+              display_demi_journee: "07-19",
+              statut: "planifie",
+            },
+          ],
+        },
+        {
+          user_id: 4,
+          matricule: "E1004",
+          nom: "NoTrip",
+          prenom: "David",
+          departement_id: 10,
+          departement_nom: "Centrale",
+          equipe_id: 100,
+          equipe_nom: "Équipe A",
+          equipe_couleur: "#2563eb",
+          poste_id: 1,
+          poste_nom: "Chef de quart",
+          poste_ordre: 4,
+          can_edit: true,
+          n_chambre: null,
+          arret_navette: null,
+          assignments: [],
+          transports: [],
+        },
+      ],
+      deviations: [],
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const urlStr = typeof input === "string" ? input : input.toString();
+      if (urlStr.endsWith("/api/v1/auth/refresh")) {
+        const tokenPayload: TokenResponse = {
+          access_token: "token-test",
+          token_type: "bearer",
+          expires_in: 900,
+          user,
+        };
+        return jsonResponse(tokenPayload, 200);
+      }
+      if (urlStr.endsWith("/api/v1/planning/meta")) return jsonResponse(makeMeta(), 200);
+      if (urlStr.includes("/api/v1/planning/departement")) return jsonResponse(gridToday, 200);
+      return jsonResponse({ detail: `Unexpected: ${urlStr}` }, 500);
+    });
+
+    renderAt(`/planning?period=1j&date=${todayIso}`);
+
+    const allerCell = (await screen.findByText("Alice AllerOnly")).closest("td")!;
+    const retourCell = screen.getByText("Bob RetourOnly").closest("td")!;
+    const bothCell = screen.getByText("Chloe BothWay").closest("td")!;
+    const noneCell = screen.getByText("David NoTrip").closest("td")!;
+
+    // Avant de cocher « Afficher transports », tout reste neutre (bg-white)
+    for (const cell of [allerCell, retourCell, bothCell, noneCell]) {
+      expect(cell).toHaveClass("bg-white");
+      expect(cell).not.toHaveAttribute("data-today-transport");
+    }
+
+    fireEvent.click(screen.getByLabelText(/Afficher transports/i));
+
+    expect(allerCell).toHaveAttribute("data-today-transport", "aller");
+    expect(allerCell).toHaveClass("bg-emerald-100");
+    expect(retourCell).toHaveAttribute("data-today-transport", "retour");
+    expect(retourCell).toHaveClass("bg-orange-100");
+    expect(bothCell).toHaveAttribute("data-today-transport", "both");
+    expect(bothCell).toHaveClass("from-emerald-100", "to-orange-100");
+    expect(noneCell).not.toHaveAttribute("data-today-transport");
+    expect(noneCell).toHaveClass("bg-white");
+  });
 });
