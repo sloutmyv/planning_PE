@@ -9,14 +9,11 @@ import {
   deleteJourFerie,
   detachJourFerieLinks,
   extractDeletionBlockContext,
-  fetchAllPages,
   listJoursFeries,
-  listServices,
   updateJourFerie,
   type DeletionBlockContext,
   type JourFerie,
   type JourFeriePayload,
-  type Service,
   type TypeJourFerie,
 } from "../../lib/adminApi";
 import { ApiError } from "../../lib/api";
@@ -30,7 +27,6 @@ interface JourFerieFormState {
   jour: string;
   mois: string;
   date: string;
-  service_id: string;
 }
 
 const INITIAL_FORM_STATE: JourFerieFormState = {
@@ -39,7 +35,6 @@ const INITIAL_FORM_STATE: JourFerieFormState = {
   jour: "1",
   mois: "1",
   date: "",
-  service_id: "",
 };
 
 function getErrorMessage(err: unknown, fallback: string): string {
@@ -50,8 +45,6 @@ function getErrorMessage(err: unknown, fallback: string): string {
 }
 
 export default function JoursFeriesPage() {
-  const [services, setServices] = useState<Service[]>([]);
-
   // Section 1 : Fixes annuels (date_annuel)
   const [annuels, setAnnuels] = useState<JourFerie[]>([]);
   const [totalAnnuel, setTotalAnnuel] = useState(0);
@@ -68,9 +61,8 @@ export default function JoursFeriesPage() {
   const [loadingSpecifique, setLoadingSpecifique] = useState(true);
   const [errorSpecifique, setErrorSpecifique] = useState<string | null>(null);
 
-  // Filtres communs
+  // Filtre commun
   const [search, setSearch] = useState("");
-  const [serviceFilter, setServiceFilter] = useState<string>("");
 
   // Modale création / édition
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -86,32 +78,14 @@ export default function JoursFeriesPage() {
   const [isDeleting, setIsDeleting] = useState(false);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
 
-  const loadServices = useCallback(async () => {
-    try {
-      const items = await fetchAllPages(
-        (pageNum, pageSize) => listServices({ page: pageNum, page_size: pageSize }),
-        200,
-      );
-      setServices(items);
-    } catch {
-      // Les erreurs de liste principale sont gérées séparément
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadServices();
-  }, [loadServices]);
-
   const fetchAnnuels = useCallback(async () => {
     setLoadingAnnuel(true);
     setErrorAnnuel(null);
     try {
-      const parsedServiceId = serviceFilter ? Number(serviceFilter) : undefined;
       const response = await listJoursFeries({
         page: pageAnnuel,
         page_size: PAGE_SIZE,
         search: search.trim() || undefined,
-        service_id: parsedServiceId,
         type: "date_annuel",
       });
       setAnnuels(response.items);
@@ -124,18 +98,16 @@ export default function JoursFeriesPage() {
     } finally {
       setLoadingAnnuel(false);
     }
-  }, [pageAnnuel, search, serviceFilter]);
+  }, [pageAnnuel, search]);
 
   const fetchSpecifiques = useCallback(async () => {
     setLoadingSpecifique(true);
     setErrorSpecifique(null);
     try {
-      const parsedServiceId = serviceFilter ? Number(serviceFilter) : undefined;
       const response = await listJoursFeries({
         page: pageSpecifique,
         page_size: PAGE_SIZE,
         search: search.trim() || undefined,
-        service_id: parsedServiceId,
         type: "chome_specifique",
       });
       setSpecifiques(response.items);
@@ -148,7 +120,7 @@ export default function JoursFeriesPage() {
     } finally {
       setLoadingSpecifique(false);
     }
-  }, [pageSpecifique, search, serviceFilter]);
+  }, [pageSpecifique, search]);
 
   useEffect(() => {
     void fetchAnnuels();
@@ -164,26 +136,17 @@ export default function JoursFeriesPage() {
     setPageSpecifique(1);
   };
 
-  const handleServiceFilterChange = (value: string) => {
-    setServiceFilter(value);
-    setPageAnnuel(1);
-    setPageSpecifique(1);
-  };
-
   const openCreateModal = (type: TypeJourFerie) => {
-    void loadServices();
     setEditingItem(null);
     setForm({
       ...INITIAL_FORM_STATE,
       type,
-      service_id: serviceFilter || "",
     });
     setFormError(null);
     setIsModalOpen(true);
   };
 
   const openEditModal = (item: JourFerie) => {
-    void loadServices();
     setEditingItem(item);
     setForm({
       nom: item.nom,
@@ -191,7 +154,6 @@ export default function JoursFeriesPage() {
       jour: item.jour !== null ? String(item.jour) : "1",
       mois: item.mois !== null ? String(item.mois) : "1",
       date: item.date ?? "",
-      service_id: item.service_id !== null ? String(item.service_id) : "",
     });
     setFormError(null);
     setIsModalOpen(true);
@@ -235,16 +197,6 @@ export default function JoursFeriesPage() {
       return;
     }
 
-    let serviceId: number | null = null;
-    if (form.service_id.trim() !== "") {
-      const parsed = Number(form.service_id);
-      if (Number.isNaN(parsed)) {
-        setFormError("Le service sélectionné est invalide.");
-        return;
-      }
-      serviceId = parsed;
-    }
-
     let payload: JourFeriePayload;
     if (form.type === "date_annuel") {
       const jourNum = Number(form.jour);
@@ -267,7 +219,7 @@ export default function JoursFeriesPage() {
         jour: jourNum,
         mois: moisNum,
         date: null,
-        service_id: serviceId,
+        service_id: null,
       };
     } else {
       const trimmedDate = form.date.trim();
@@ -281,7 +233,7 @@ export default function JoursFeriesPage() {
         date: trimmedDate,
         jour: null,
         mois: null,
-        service_id: serviceId,
+        service_id: null,
       };
     }
 
@@ -421,37 +373,21 @@ export default function JoursFeriesPage() {
         </div>
       )}
 
-      {/* Barre de filtres commune */}
+      {/* Barre de recherche commune */}
       <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-        <div className="flex flex-col md:flex-row md:items-center gap-3">
-          <div className="relative flex-1 max-w-md">
-            <Search
-              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              value={search}
-              onChange={(event) => handleSearchChange(event.target.value)}
-              placeholder="Rechercher par nom..."
-              aria-label="Rechercher un jour férié"
-              className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-            />
-          </div>
-
-          <select
-            value={serviceFilter}
-            onChange={(event) => handleServiceFilterChange(event.target.value)}
-            aria-label="Filtrer par service"
-            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-          >
-            <option value="">Tous les services</option>
-            {services.map((service) => (
-              <option key={service.id} value={service.id}>
-                {service.nom} ({service.code})
-              </option>
-            ))}
-          </select>
+        <div className="relative max-w-md">
+          <Search
+            className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+            aria-hidden="true"
+          />
+          <input
+            type="search"
+            value={search}
+            onChange={(event) => handleSearchChange(event.target.value)}
+            placeholder="Rechercher par nom..."
+            aria-label="Rechercher un jour férié"
+            className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+          />
         </div>
       </div>
 
@@ -505,12 +441,6 @@ export default function JoursFeriesPage() {
                   </th>
                   <th
                     scope="col"
-                    className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
-                  >
-                    Portée
-                  </th>
-                  <th
-                    scope="col"
                     className="px-4 py-3 text-right font-semibold text-slate-700 whitespace-nowrap"
                   >
                     Actions
@@ -520,7 +450,7 @@ export default function JoursFeriesPage() {
               <tbody className="divide-y divide-slate-200 bg-white">
                 {loadingAnnuel ? (
                   <tr>
-                    <td colSpan={4} className="px-4 py-8 text-center text-slate-500">
+                    <td colSpan={3} className="px-4 py-8 text-center text-slate-500">
                       <span className="inline-flex items-center gap-2">
                         <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                         <span>Chargement des jours fixes annuels...</span>
@@ -529,7 +459,7 @@ export default function JoursFeriesPage() {
                   </tr>
                 ) : annuels.length === 0 ? (
                   <tr>
-                    <td colSpan={4} className="px-4 py-8 text-center text-slate-500">
+                    <td colSpan={3} className="px-4 py-8 text-center text-slate-500">
                       Aucun jour férié fixe annuel trouvé.
                     </td>
                   </tr>
@@ -541,15 +471,6 @@ export default function JoursFeriesPage() {
                       </td>
                       <td className="px-4 py-3 font-medium text-slate-900 whitespace-nowrap">
                         {item.nom}
-                      </td>
-                      <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
-                        {item.service_id === null ? (
-                          <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700">
-                            Global
-                          </span>
-                        ) : (
-                          (item.service_nom ?? `Service #${item.service_id}`)
-                        )}
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
@@ -624,12 +545,6 @@ export default function JoursFeriesPage() {
                   </th>
                   <th
                     scope="col"
-                    className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
-                  >
-                    Portée
-                  </th>
-                  <th
-                    scope="col"
                     className="px-4 py-3 text-right font-semibold text-slate-700 whitespace-nowrap"
                   >
                     Actions
@@ -639,7 +554,7 @@ export default function JoursFeriesPage() {
               <tbody className="divide-y divide-slate-200 bg-white">
                 {loadingSpecifique ? (
                   <tr>
-                    <td colSpan={4} className="px-4 py-8 text-center text-slate-500">
+                    <td colSpan={3} className="px-4 py-8 text-center text-slate-500">
                       <span className="inline-flex items-center gap-2">
                         <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                         <span>Chargement des jours fériés spécifiques...</span>
@@ -648,7 +563,7 @@ export default function JoursFeriesPage() {
                   </tr>
                 ) : specifiques.length === 0 ? (
                   <tr>
-                    <td colSpan={4} className="px-4 py-8 text-center text-slate-500">
+                    <td colSpan={3} className="px-4 py-8 text-center text-slate-500">
                       Aucun jour férié spécifique trouvé.
                     </td>
                   </tr>
@@ -660,15 +575,6 @@ export default function JoursFeriesPage() {
                       </td>
                       <td className="px-4 py-3 font-medium text-slate-900 whitespace-nowrap">
                         {item.nom}
-                      </td>
-                      <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
-                        {item.service_id === null ? (
-                          <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700">
-                            Global
-                          </span>
-                        ) : (
-                          (item.service_nom ?? `Service #${item.service_id}`)
-                        )}
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
@@ -808,25 +714,6 @@ export default function JoursFeriesPage() {
               />
             </div>
           )}
-
-          <div className="space-y-1.5">
-            <label htmlFor="jf-service" className="block text-sm font-medium text-slate-700">
-              Portée / Service
-            </label>
-            <select
-              id="jf-service"
-              value={form.service_id}
-              onChange={(event) => setForm((prev) => ({ ...prev, service_id: event.target.value }))}
-              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-            >
-              <option value="">Global (tous les services)</option>
-              {services.map((service) => (
-                <option key={service.id} value={service.id}>
-                  {service.nom} ({service.code})
-                </option>
-              ))}
-            </select>
-          </div>
 
           <div className="flex items-center justify-end gap-2 pt-2">
             <button

@@ -4,7 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppRoutes } from "../App";
 import { AuthProvider } from "../context/AuthContext";
-import type { JourFerie, PaginatedResponse, Service } from "../lib/adminApi";
+import type { JourFerie } from "../lib/adminApi";
 import type { AuthUser, TokenResponse } from "../lib/api";
 
 function makeAdminUser(): AuthUser {
@@ -55,19 +55,7 @@ describe("Planning — Jours fériés (2 catégories distinctes)", () => {
     vi.restoreAllMocks();
   });
 
-  it("affiche les 2 sections, formate 14 juillet et 06/04/2026 et crée un jour fixe annuel sans année", async () => {
-    const services: Service[] = [
-      {
-        id: 1,
-        code: "NOU",
-        nom: "Centrale Nouméa",
-        fuseau_horaire: "Pacific/Noumea",
-        adresse: null,
-        created_at: "2026-01-01T00:00:00Z",
-        updated_at: "2026-01-01T00:00:00Z",
-      },
-    ];
-
+  it("affiche les 2 sections, formate 14 juillet et 06/04/2026 et crée un jour fixe annuel sans année ni portée", async () => {
     const initialAnnuel: JourFerie = {
       id: 1,
       nom: "Fête nationale",
@@ -101,8 +89,8 @@ describe("Planning — Jours fériés (2 catégories distinctes)", () => {
       mois: 9,
       date: null,
       type: "date_annuel",
-      service_id: 1,
-      service_nom: "Centrale Nouméa",
+      service_id: null,
+      service_nom: null,
       synced_assignments: 5,
       created_at: "2026-01-02T00:00:00Z",
       updated_at: "2026-01-02T00:00:00Z",
@@ -116,17 +104,6 @@ describe("Planning — Jours fériés (2 catégories distinctes)", () => {
 
       if (url.endsWith("/api/v1/auth/refresh")) {
         return jsonResponse(makeTokenResponse(), 200);
-      }
-
-      if (url.startsWith("/api/v1/admin/services") && method === "GET") {
-        const response: PaginatedResponse<Service> = {
-          items: services,
-          total: services.length,
-          page: 1,
-          page_size: 200,
-          pages: 1,
-        };
-        return jsonResponse(response, 200);
       }
 
       if (url.startsWith("/api/v1/admin/jours-feries") && method === "GET") {
@@ -168,23 +145,20 @@ describe("Planning — Jours fériés (2 catégories distinctes)", () => {
     expect(screen.getByText("14 juillet")).toBeInTheDocument();
     expect(screen.getByText("Lundi de Pâques 2026")).toBeInTheDocument();
     expect(screen.getByText("06/04/2026")).toBeInTheDocument();
-
-    await waitFor(() => {
-      expect(screen.getByRole("option", { name: /Centrale Nouméa \(NOU\)/i })).toBeInTheDocument();
-    });
+    expect(screen.queryByRole("columnheader", { name: /Portée/i })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Filtrer par service/i)).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /Nouveau jour fixe/i }));
 
     const dialog = await screen.findByRole("dialog", { name: /Nouveau jour férié/i });
+    expect(within(dialog).queryByLabelText(/Portée \/ Service/i)).not.toBeInTheDocument();
     await user.type(within(dialog).getByLabelText(/Nom/i), "Fête de la Citoyenneté");
     await user.selectOptions(within(dialog).getByLabelText(/^Mois/i), "9");
     await user.selectOptions(within(dialog).getByLabelText(/^Jour/i), "24");
-    await user.selectOptions(within(dialog).getByLabelText(/Portée \/ Service/i), "1");
     await user.click(within(dialog).getByRole("button", { name: "Créer" }));
 
     expect(await screen.findByText("Fête de la Citoyenneté")).toBeInTheDocument();
     expect(screen.getByText("24 septembre")).toBeInTheDocument();
-    expect(screen.getByText("Centrale Nouméa")).toBeInTheDocument();
     expect(
       screen.getByText(/5 créneau\(x\) de planning mis à jour automatiquement/i),
     ).toBeInTheDocument();
@@ -201,7 +175,7 @@ describe("Planning — Jours fériés (2 catégories distinctes)", () => {
             jour: 24,
             mois: 9,
             date: null,
-            service_id: 1,
+            service_id: null,
           }),
         }),
       );

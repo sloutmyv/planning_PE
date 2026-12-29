@@ -116,6 +116,9 @@ describe("Planning PE — Administration", () => {
     await user.click(submitButton);
 
     expect(await screen.findByText("Planning - Admin")).toBeInTheDocument();
+    expect(screen.getByText("CCORP 2026")).toBeInTheDocument();
+    expect(screen.getByText("v0.1")).toBeInTheDocument();
+    expect(screen.queryByText("Espace d'administration")).not.toBeInTheDocument();
     expect(
       await screen.findByRole("heading", { name: /Tableau de bord administration/i }),
     ).toBeInTheDocument();

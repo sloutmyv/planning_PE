@@ -17,6 +17,7 @@ import {
   LogOut,
   Menu,
   Repeat,
+  Rocket,
   Settings,
   ShieldCheck,
   UserCheck,
@@ -24,6 +25,7 @@ import {
   X,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
+import { APP_VERSION } from "../lib/version";
 
 interface NavItem {
   label: string;
@@ -139,9 +141,15 @@ export default function AdminLayout() {
           })}
         </nav>
 
-        <div className="p-4 border-t border-slate-800 text-xs text-slate-400">
-          Espace d&apos;administration
-        </div>
+        <footer className="px-4 py-3 border-t border-slate-800 text-xs text-slate-400">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 font-medium tracking-wide">
+              <Rocket className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+              <span>CCORP 2026</span>
+            </span>
+            <span className="font-mono text-xs text-slate-400">v{APP_VERSION}</span>
+          </div>
+        </footer>
       </aside>
 
       {/* Main Content Area */}
