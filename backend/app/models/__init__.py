@@ -16,7 +16,7 @@ from app.models.plan_roulement_journalier import PlanRoulementJournalier
 from app.models.poste import Poste
 from app.models.service import Service
 from app.models.shift_type import ShiftType
-from app.models.team import Team
+from app.models.team import Team, TeamManager
 from app.models.trajet import (
     DirectionTrajet,
     Trajet,
@@ -60,6 +60,7 @@ __all__ = [
     "Service",
     "ShiftType",
     "Team",
+    "TeamManager",
     "Trajet",
     "TrajetArret",
     "TrajetHoraire",

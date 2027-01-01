@@ -20,6 +20,7 @@ from app.models.trajet import (
 )
 from app.models.transport import Transport, TransportStatut, TypeTransport
 from app.models.user import User, UserRole
+from app.services.team_access import get_managed_team_ids
 from app.services.trajet_schedule import (
     ComputedHoraire,
     TrajetScheduleInput,
@@ -32,11 +33,7 @@ from app.services.transport_scheduler import resolve_service_tz
 
 
 async def _get_manager_team_ids(db: AsyncSession, manager: User) -> set[int]:
-    conds = [Team.manager_id == manager.id]
-    if manager.equipe_id is not None:
-        conds.append(Team.id == manager.equipe_id)
-    rows = (await db.execute(select(Team.id).where(or_(*conds)))).scalars().all()
-    return set(rows)
+    return await get_managed_team_ids(db, manager)
 
 
 async def build_daily_transport_lists(

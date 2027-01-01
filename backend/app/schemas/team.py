@@ -24,6 +24,17 @@ class ManagerOptionOut(BaseModel):
     prenom: str
 
 
+def _validate_manager_ids(value: list[int] | None) -> list[int] | None:
+    if value is None:
+        return None
+    cleaned: list[int] = []
+    for item in value:
+        if isinstance(item, bool) or not isinstance(item, int) or item < 1:
+            raise ValueError("Chaque identifiant de manager doit être un entier positif")
+        cleaned.append(item)
+    return list(dict.fromkeys(cleaned))
+
+
 class TeamBase(BaseModel):
     nom: str = Field(..., max_length=100)
     description: str | None = None
@@ -31,7 +42,13 @@ class TeamBase(BaseModel):
     couleur: str | None = None
     ordre: int = Field(default=10, ge=0)
     manager_id: int | None = None
+    manager_ids: list[int] | None = None
     effectif_cible: int | None = Field(default=None, ge=0)
+
+    @field_validator("manager_ids")
+    @classmethod
+    def validate_manager_ids(cls, value: list[int] | None) -> list[int] | None:
+        return _validate_manager_ids(value)
 
     @field_validator("nom", mode="before")
     @classmethod
@@ -60,7 +77,13 @@ class TeamUpdate(BaseModel):
     couleur: str | None = None
     ordre: int | None = Field(default=None, ge=0)
     manager_id: int | None = None
+    manager_ids: list[int] | None = None
     effectif_cible: int | None = Field(default=None, ge=0)
+
+    @field_validator("manager_ids")
+    @classmethod
+    def validate_manager_ids(cls, value: list[int] | None) -> list[int] | None:
+        return _validate_manager_ids(value)
 
     @field_validator("nom", mode="before")
     @classmethod
@@ -101,6 +124,8 @@ class TeamOut(BaseModel):
     ordre: int
     manager_id: int | None = None
     manager_nom: str | None = None
+    manager_ids: list[int] = Field(default_factory=list)
+    managers: list[ManagerOptionOut] = Field(default_factory=list)
     effectif_cible: int | None = None
     postes_count: int = 0
     agents_count: int = 0

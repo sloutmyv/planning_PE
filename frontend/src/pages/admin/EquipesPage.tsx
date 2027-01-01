@@ -10,6 +10,7 @@ import {
   Search,
   UserPlus,
   Users,
+  X,
 } from "lucide-react";
 import { DeleteIconButton, EditIconButton } from "../../components/admin/ActionIconButtons";
 import ColorPickerField from "../../components/admin/ColorPickerField";
@@ -58,7 +59,7 @@ interface TeamFormState {
   nom: string;
   description: string;
   departement_id: string;
-  manager_id: string;
+  manager_ids: number[];
   effectif_cible: string;
   ordre: string;
   couleur: string | null;
@@ -68,7 +69,7 @@ const INITIAL_FORM_STATE: TeamFormState = {
   nom: "",
   description: "",
   departement_id: "",
-  manager_id: "",
+  manager_ids: [],
   effectif_cible: "",
   ordre: "10",
   couleur: null,
@@ -163,6 +164,9 @@ export default function EquipesPage() {
   const [departements, setDepartements] = useState<Departement[]>([]);
   const [deptsLoaded, setDeptsLoaded] = useState(false);
   const [managers, setManagers] = useState<ManagerOption[]>([]);
+  const [fallbackManagersById, setFallbackManagersById] = useState<Record<number, ManagerOption>>(
+    {},
+  );
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [pages, setPages] = useState(1);
@@ -843,6 +847,7 @@ export default function EquipesPage() {
     void loadReferences();
     const source = allEquipes.length > 0 ? allEquipes : equipes;
     setEditingTeam(null);
+    setFallbackManagersById({});
     setForm({
       ...INITIAL_FORM_STATE,
       departement_id: departementFilter || "",
@@ -855,11 +860,31 @@ export default function EquipesPage() {
   const openEditModal = (team: Team) => {
     void loadReferences();
     setEditingTeam(team);
+    const initialManagerIds =
+      team.manager_ids && team.manager_ids.length > 0
+        ? [...team.manager_ids]
+        : team.manager_id !== null
+          ? [team.manager_id]
+          : [];
+    const fallbacks: Record<number, ManagerOption> = {};
+    if (team.managers && team.managers.length > 0) {
+      for (const m of team.managers) {
+        fallbacks[m.id] = m;
+      }
+    } else if (team.manager_id !== null && team.manager_nom) {
+      fallbacks[team.manager_id] = {
+        id: team.manager_id,
+        matricule: "",
+        nom: team.manager_nom,
+        prenom: "",
+      };
+    }
+    setFallbackManagersById(fallbacks);
     setForm({
       nom: team.nom,
       description: team.description ?? "",
       departement_id: String(team.departement_id),
-      manager_id: team.manager_id !== null ? String(team.manager_id) : "",
+      manager_ids: initialManagerIds,
       effectif_cible: team.effectif_cible !== null ? String(team.effectif_cible) : "",
       ordre: String(team.ordre),
       couleur: team.couleur,
@@ -874,6 +899,7 @@ export default function EquipesPage() {
     }
     setIsModalOpen(false);
     setEditingTeam(null);
+    setFallbackManagersById({});
     setFormError(null);
   };
 
@@ -889,15 +915,7 @@ export default function EquipesPage() {
       return;
     }
 
-    let managerId: number | null = null;
-    if (form.manager_id.trim() !== "") {
-      const parsedManagerId = Number(form.manager_id);
-      if (Number.isNaN(parsedManagerId)) {
-        setFormError("Le manager sélectionné est invalide.");
-        return;
-      }
-      managerId = parsedManagerId;
-    }
+    const managerIds = form.manager_ids;
 
     let effectifCible: number | null = null;
     if (form.effectif_cible.trim() !== "") {
@@ -921,7 +939,8 @@ export default function EquipesPage() {
       departement_id: departementId,
       ordre: parsedOrdre,
       couleur: form.couleur && form.couleur.trim() !== "" ? form.couleur.trim() : null,
-      manager_id: managerId,
+      manager_id: managerIds[0] ?? null,
+      manager_ids: managerIds,
       effectif_cible: effectifCible,
     };
 
@@ -1149,7 +1168,7 @@ export default function EquipesPage() {
                   scope="col"
                   className="px-4 py-3 text-left font-semibold text-slate-700 whitespace-nowrap"
                 >
-                  Manager
+                  Manager(s)
                 </th>
                 <th
                   scope="col"
@@ -1250,8 +1269,21 @@ export default function EquipesPage() {
                             </div>
                           )}
                         </td>
-                        <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
-                          {team.manager_nom ?? "—"}
+                        <td className="px-4 py-3 text-slate-600">
+                          {team.managers && team.managers.length > 0 ? (
+                            <div className="flex flex-wrap gap-1">
+                              {team.managers.map((m) => (
+                                <span
+                                  key={m.id}
+                                  className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700"
+                                >
+                                  {`${m.prenom} ${m.nom}`.trim()}
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            (team.manager_nom ?? "—")
+                          )}
                         </td>
                         <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
                           {team.effectif_cible !== null ? team.effectif_cible : "—"}
@@ -1469,23 +1501,77 @@ export default function EquipesPage() {
 
             <div className="space-y-1.5">
               <label htmlFor="team-manager" className="block text-sm font-medium text-slate-700">
-                Manager
+                Manager(s)
               </label>
-              <select
-                id="team-manager"
-                value={form.manager_id}
-                onChange={(event) =>
-                  setForm((prev) => ({ ...prev, manager_id: event.target.value }))
-                }
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
-              >
-                <option value="">— Aucun manager —</option>
-                {managers.map((manager) => (
-                  <option key={manager.id} value={manager.id}>
-                    {manager.prenom} {manager.nom} ({manager.matricule})
-                  </option>
-                ))}
-              </select>
+              {form.manager_ids.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 mb-1.5">
+                  {form.manager_ids.map((mid) => {
+                    const mgr =
+                      managers.find((m) => m.id === mid) ?? fallbackManagersById[mid];
+                    const label = mgr
+                      ? `${mgr.prenom} ${mgr.nom}`.trim()
+                      : `Utilisateur #${mid}`;
+                    return (
+                      <span
+                        key={mid}
+                        className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-800 ring-1 ring-inset ring-blue-600/20"
+                      >
+                        <span>{label}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setForm((prev) => ({
+                              ...prev,
+                              manager_ids: prev.manager_ids.filter((id) => id !== mid),
+                            }))
+                          }
+                          aria-label={`Retirer ${label}`}
+                          className="inline-flex h-4 w-4 items-center justify-center rounded-full text-blue-700 hover:bg-blue-200/70 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                        >
+                          <X className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+              {(() => {
+                const availableManagers = managers.filter(
+                  (m) => !form.manager_ids.includes(m.id),
+                );
+                return (
+                  <select
+                    id="team-manager"
+                    value=""
+                    onChange={(event) => {
+                      const raw = event.target.value;
+                      if (!raw) {
+                        return;
+                      }
+                      const parsed = Number(raw);
+                      if (!Number.isNaN(parsed)) {
+                        setForm((prev) =>
+                          prev.manager_ids.includes(parsed)
+                            ? prev
+                            : { ...prev, manager_ids: [...prev.manager_ids, parsed] },
+                        );
+                      }
+                    }}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
+                  >
+                    <option value="">
+                      {availableManagers.length > 0
+                        ? "— Ajouter un manager —"
+                        : "— Aucun autre manager disponible —"}
+                    </option>
+                    {availableManagers.map((manager) => (
+                      <option key={manager.id} value={manager.id}>
+                        {manager.prenom} {manager.nom} ({manager.matricule})
+                      </option>
+                    ))}
+                  </select>
+                );
+              })()}
             </div>
           </div>
 

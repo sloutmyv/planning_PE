@@ -457,3 +457,160 @@ async def test_equipes_and_postes_rbac_non_admin_403(
         resp = await api_client.get(path, headers=headers)
         assert resp.status_code == 403
         assert resp.json()["code"] == "ADMIN_REQUIRED"
+
+
+async def test_equipes_multi_managers_crud_validation_and_legacy_compat(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+    db_session: AsyncSession,
+) -> None:
+    from sqlalchemy import select
+
+    from app.core.seed import seed_vacant_agent
+    from app.models.team import TeamManager
+
+    _service, d1, _d2 = await _create_service_and_departements(
+        api_client, admin_auth_headers
+    )
+    mgr1 = User(
+        matricule="MM_1",
+        nom="Alpha",
+        prenom="Alice",
+        role=UserRole.manager,
+        is_active=True,
+    )
+    mgr2 = User(
+        matricule="MM_2",
+        nom="Beta",
+        prenom="Benoit",
+        role=UserRole.manager,
+        is_active=True,
+    )
+    mgr3 = User(
+        matricule="MM_3",
+        nom="Gamma",
+        prenom="Claire",
+        role=UserRole.manager,
+        is_active=True,
+    )
+    db_session.add_all([mgr1, mgr2, mgr3])
+    vacant = await seed_vacant_agent(db_session)
+    await db_session.commit()
+    await db_session.refresh(mgr1)
+    await db_session.refresh(mgr2)
+    await db_session.refresh(mgr3)
+
+    # GET /managers exclut Poste Vacant
+    mgr_opts = await api_client.get(
+        "/api/v1/admin/equipes/managers",
+        headers=admin_auth_headers,
+    )
+    assert mgr_opts.status_code == 200
+    opt_ids = {m["id"] for m in mgr_opts.json()}
+    assert {mgr1.id, mgr2.id, mgr3.id}.issubset(opt_ids)
+    assert vacant.id not in opt_ids
+
+    # Rejet Poste Vacant -> 422
+    vac_resp = await api_client.post(
+        "/api/v1/admin/equipes",
+        headers=admin_auth_headers,
+        json={
+            "nom": "Équipe Vacant Mgr",
+            "departement_id": d1["id"],
+            "manager_ids": [vacant.id],
+        },
+    )
+    assert vac_resp.status_code == 422
+    assert vac_resp.json()["code"] == "VACANT_AGENT_NOT_ALLOWED"
+
+    # Rejet ID inexistant -> 404
+    bad_resp = await api_client.post(
+        "/api/v1/admin/equipes",
+        headers=admin_auth_headers,
+        json={
+            "nom": "Équipe Bad Mgr",
+            "departement_id": d1["id"],
+            "manager_ids": [mgr1.id, 999999],
+        },
+    )
+    assert bad_resp.status_code == 404
+    assert bad_resp.json()["code"] == "NOT_FOUND"
+
+    # Création avec 2 managers + doublon dédupliqué
+    create_resp = await api_client.post(
+        "/api/v1/admin/equipes",
+        headers=admin_auth_headers,
+        json={
+            "nom": "Équipe Multi",
+            "departement_id": d1["id"],
+            "manager_ids": [mgr1.id, mgr2.id, mgr1.id],
+        },
+    )
+    assert create_resp.status_code == 201, create_resp.text
+    created = create_resp.json()
+    team_id = created["id"]
+    assert created["manager_id"] == mgr1.id
+    assert created["manager_ids"] == [mgr1.id, mgr2.id]
+    assert created["manager_nom"] == "Alice Alpha, Benoit Beta"
+    assert [m["id"] for m in created["managers"]] == [mgr1.id, mgr2.id]
+
+    # Vérification en base
+    tm_rows = (
+        await db_session.execute(
+            select(TeamManager.user_id)
+            .where(TeamManager.team_id == team_id)
+            .order_by(TeamManager.id.asc())
+        )
+    ).scalars().all()
+    assert list(tm_rows) == [mgr1.id, mgr2.id]
+
+    # Update avec manager_ids -> remplacement par [mgr2, mgr3]
+    upd_resp = await api_client.put(
+        f"/api/v1/admin/equipes/{team_id}",
+        headers=admin_auth_headers,
+        json={"manager_ids": [mgr2.id, mgr3.id]},
+    )
+    assert upd_resp.status_code == 200
+    upd = upd_resp.json()
+    assert upd["manager_id"] == mgr2.id
+    assert upd["manager_ids"] == [mgr2.id, mgr3.id]
+    assert upd["manager_nom"] == "Benoit Beta, Claire Gamma"
+
+    # Update avec champ manager_id legacy uniquement -> remplace par [mgr1]
+    upd_leg = await api_client.put(
+        f"/api/v1/admin/equipes/{team_id}",
+        headers=admin_auth_headers,
+        json={"manager_id": mgr1.id},
+    )
+    assert upd_leg.status_code == 200
+    assert upd_leg.json()["manager_ids"] == [mgr1.id]
+    assert upd_leg.json()["manager_nom"] == "Alice Alpha"
+
+    # Vidage via manager_ids: []
+    upd_empty = await api_client.put(
+        f"/api/v1/admin/equipes/{team_id}",
+        headers=admin_auth_headers,
+        json={"manager_ids": []},
+    )
+    assert upd_empty.status_code == 200
+    assert upd_empty.json()["manager_id"] is None
+    assert upd_empty.json()["manager_ids"] == []
+    assert upd_empty.json()["managers"] == []
+    assert upd_empty.json()["manager_nom"] is None
+
+    # GET liste retourne bien les managers hydratés
+    await api_client.put(
+        f"/api/v1/admin/equipes/{team_id}",
+        headers=admin_auth_headers,
+        json={"manager_ids": [mgr1.id, mgr3.id]},
+    )
+    list_resp = await api_client.get(
+        "/api/v1/admin/equipes",
+        headers=admin_auth_headers,
+        params={"search": "Équipe Multi"},
+    )
+    assert list_resp.status_code == 200
+    item = list_resp.json()["items"][0]
+    assert item["manager_ids"] == [mgr1.id, mgr3.id]
+    assert item["manager_nom"] == "Alice Alpha, Claire Gamma"
+

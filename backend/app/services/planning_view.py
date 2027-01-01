@@ -24,6 +24,7 @@ from app.models.trajet import Trajet
 from app.models.transport import Transport, TransportStatut
 from app.models.user import User, UserRole
 from app.services.planning_rules import compute_deviations_for_users
+from app.services.team_access import get_managed_team_ids
 from app.services.time_utils import (
     compute_assignment_work_and_pause_minutes,
     compute_plan_journalier_durations,
@@ -60,6 +61,7 @@ def _can_user_edit_agent(
     current_user: User,
     agent: User,
     teams_by_id: dict[int, Team],
+    managed_team_ids: set[int] | None = None,
 ) -> bool:
     """Détermine si l'utilisateur courant peut éditer le planning de l'agent."""
     if current_user.role == UserRole.admin:
@@ -72,6 +74,8 @@ def _can_user_edit_agent(
     if current_user.role == UserRole.manager:
         if agent.equipe_id is None:
             return False
+        if managed_team_ids is not None:
+            return agent.equipe_id in managed_team_ids
         if current_user.equipe_id == agent.equipe_id:
             return True
         team = teams_by_id.get(agent.equipe_id)
@@ -79,13 +83,20 @@ def _can_user_edit_agent(
     return False
 
 
-def can_user_edit_team(current_user: User, team: Team, dept_service_id: int) -> bool:
+def can_user_edit_team(
+    current_user: User,
+    team: Team,
+    dept_service_id: int,
+    managed_team_ids: set[int] | None = None,
+) -> bool:
     """Détermine si l'utilisateur courant peut éditer le planning de l'équipe."""
     if current_user.role == UserRole.admin:
         return True
     if current_user.role == UserRole.cadre:
         return current_user.service_id == dept_service_id
     if current_user.role == UserRole.manager:
+        if managed_team_ids is not None:
+            return team.id in managed_team_ids
         return current_user.equipe_id == team.id or team.manager_id == current_user.id
     return False
 
@@ -245,6 +256,11 @@ async def get_planning_meta(db: AsyncSession, current_user: User) -> dict[str, A
             arret_by_agent.setdefault(uid, aid)
 
     teams_by_id = {team.id: team for team, _svc_id in teams_rows}
+    managed_team_ids = (
+        await get_managed_team_ids(db, current_user)
+        if current_user.role == UserRole.manager
+        else None
+    )
     agents = [
         {
             "id": u.id,
@@ -254,7 +270,9 @@ async def get_planning_meta(db: AsyncSession, current_user: User) -> dict[str, A
             "service_id": u.service_id,
             "departement_id": u.departement_id,
             "equipe_id": u.equipe_id,
-            "can_edit": _can_user_edit_agent(current_user, u, teams_by_id),
+            "can_edit": _can_user_edit_agent(
+                current_user, u, teams_by_id, managed_team_ids=managed_team_ids
+            ),
             "is_vacant_placeholder": u.is_vacant_placeholder,
             "arret_navette_id": arret_by_agent.get(u.id),
         }
@@ -716,6 +734,11 @@ async def get_planning_grid(
                     "assignments": [],
                 }
 
+    managed_team_ids = (
+        await get_managed_team_ids(db, current_user)
+        if current_user.role == UserRole.manager
+        else None
+    )
     sortable_rows: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     for (eq_id, _poste_key, _uid), entry in rows_by_key.items():
         row_poste_id: int | None = entry["poste_id"]
@@ -756,7 +779,12 @@ async def get_planning_grid(
             "poste_id": row_poste_id,
             "poste_nom": row_poste_nom,
             "poste_ordre": poste_ordre,
-            "can_edit": can_user_edit_team(current_user, team, dept.service_id),
+            "can_edit": can_user_edit_team(
+                current_user,
+                team,
+                dept.service_id,
+                managed_team_ids=managed_team_ids,
+            ),
             "is_vacant_placeholder": user.is_vacant_placeholder,
             "n_chambre": getattr(user, "n_chambre", None),
             "arret_navette": getattr(user, "arret_navette", None),

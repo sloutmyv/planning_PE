@@ -27,6 +27,7 @@ from app.schemas.transport import (
     TransportOut,
     TransportUpdate,
 )
+from app.services.team_access import get_managed_team_ids
 from app.services.transport_generator import generate_transports
 from app.services.transport_lists import build_daily_transport_lists
 
@@ -78,13 +79,7 @@ def _resolve_date_range(
 
 
 async def _get_manager_team_ids(db: AsyncSession, manager: User) -> set[int]:
-    conds = [Team.manager_id == manager.id]
-    if manager.equipe_id is not None:
-        conds.append(Team.id == manager.equipe_id)
-    rows = (
-        await db.execute(select(Team.id).where(or_(*conds)))
-    ).scalars().all()
-    return set(rows)
+    return await get_managed_team_ids(db, manager)
 
 
 def _transport_to_out(

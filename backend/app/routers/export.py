@@ -31,6 +31,7 @@ from app.models.transport import Transport, TransportStatut, TypeTransport
 from app.models.user import User, UserRole
 from app.schemas.json_export import JsonExportDump, JsonImportOut
 from app.services.json_export import build_json_dump, import_json_dump
+from app.services.team_access import manager_team_condition
 from app.services.pdf_export import (
     render_base_vie_pdf,
     render_planning_pdf,
@@ -144,14 +145,11 @@ async def _enforce_strict_rbac_filters(
         return resolved_service, resolved_dept, effective_service_id, None, is_empty
 
     # UserRole.manager : périmètre strictement limité à ses équipes
-    team_conds = [Team.manager_id == current_user.id]
-    if current_user.equipe_id is not None:
-        team_conds.append(Team.id == current_user.equipe_id)
     manager_rows = (
         await db.execute(
             select(Team, Departement)
             .join(Departement, Team.departement_id == Departement.id)
-            .where(or_(*team_conds))
+            .where(manager_team_condition(current_user))
         )
     ).all()
     allowed_team_ids = {t.id for t, _d in manager_rows}

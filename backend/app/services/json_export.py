@@ -27,7 +27,7 @@ from app.models.plan_roulement_journalier import PlanRoulementJournalier
 from app.models.poste import Poste
 from app.models.service import Service
 from app.models.shift_type import ShiftType
-from app.models.team import Team
+from app.models.team import Team, TeamManager
 from app.models.trajet import Trajet, TrajetArret, TrajetHoraire, TrajetParent
 from app.models.transport import Transport
 from app.models.transport_config import TransportConfig
@@ -139,6 +139,14 @@ def _empty_table_counts() -> dict[str, JsonImportTableCount]:
     return {table_name: JsonImportTableCount() for table_name in EXPORT_TABLES}
 
 
+def _resolve_export_team_manager_ids(row: Any) -> list[int]:
+    if row.manager_ids:
+        return list(dict.fromkeys(row.manager_ids))
+    if row.manager_id is not None:
+        return [row.manager_id]
+    return []
+
+
 def _collect_unique_ids(
     rows: list[Any],
     table_name: str,
@@ -202,6 +210,11 @@ def _validate_import_references(payload: JsonExportDump) -> None:
             errors.append(
                 f"teams[{row.id}]: manager_id={row.manager_id} introuvable dans users"
             )
+        for mid in row.manager_ids:
+            if mid not in user_ids:
+                errors.append(
+                    f"teams[{row.id}]: manager_ids contient user_id={mid} introuvable dans users"
+                )
 
     for row in data.users:
         if row.service_id is not None and row.service_id not in service_ids:
@@ -383,6 +396,20 @@ async def build_json_dump(db: AsyncSession, current_user: User) -> JsonExportDum
     teams = (
         await db.execute(select(Team).order_by(Team.id.asc()))
     ).scalars().all()
+    team_manager_rows = (
+        await db.execute(
+            select(TeamManager).order_by(
+                TeamManager.team_id.asc(), TeamManager.id.asc()
+            )
+        )
+    ).scalars().all()
+    manager_ids_by_team: dict[int, list[int]] = defaultdict(list)
+    for tm in team_manager_rows:
+        if tm.user_id not in manager_ids_by_team[tm.team_id]:
+            manager_ids_by_team[tm.team_id].append(tm.user_id)
+    for t in teams:
+        if t.manager_id is not None and t.manager_id not in manager_ids_by_team[t.id]:
+            manager_ids_by_team[t.id].insert(0, t.manager_id)
     users = (
         await db.execute(select(User).order_by(User.id.asc()))
     ).scalars().all()
@@ -478,7 +505,12 @@ async def build_json_dump(db: AsyncSession, current_user: User) -> JsonExportDum
                 departement_id=t.departement_id,
                 couleur=t.couleur,
                 ordre=t.ordre,
-                manager_id=t.manager_id,
+                manager_id=(
+                    manager_ids_by_team[t.id][0]
+                    if manager_ids_by_team.get(t.id)
+                    else None
+                ),
+                manager_ids=list(manager_ids_by_team.get(t.id, [])),
                 effectif_cible=t.effectif_cible,
             )
             for t in teams
@@ -926,14 +958,35 @@ async def _run_merge_import(
         user_is_vacant_by_db_id[obj.id] = obj.is_vacant_placeholder
     await db.flush()
 
-    # Passe 2 pour teams.manager_id
+    # Passe 2 pour teams.manager_id et team_managers
+    existing_tm_by_team: dict[int, list[int]] = defaultdict(list)
+    for tm in (
+        await db.execute(
+            select(TeamManager).order_by(
+                TeamManager.team_id.asc(), TeamManager.id.asc()
+            )
+        )
+    ).scalars().all():
+        existing_tm_by_team[tm.team_id].append(tm.user_id)
+
     for row in data.teams:
         obj, pass1_status = team_pass1_state[row.id]
-        target_mgr_id = (
-            user_id_map[row.manager_id] if row.manager_id is not None else None
-        )
-        if obj.manager_id != target_mgr_id:
+        target_mgr_ids = [
+            user_id_map[mid] for mid in _resolve_export_team_manager_ids(row)
+        ]
+        target_mgr_id = target_mgr_ids[0] if target_mgr_ids else None
+        current_mgr_ids = existing_tm_by_team.get(obj.id, [])
+        if obj.manager_id != target_mgr_id or current_mgr_ids != target_mgr_ids:
             obj.manager_id = target_mgr_id
+            await db.execute(
+                delete(TeamManager).where(TeamManager.team_id == obj.id)
+            )
+            if target_mgr_ids:
+                await db.execute(
+                    insert(TeamManager),
+                    [{"team_id": obj.id, "user_id": uid} for uid in target_mgr_ids],
+                )
+            existing_tm_by_team[obj.id] = list(target_mgr_ids)
             if pass1_status == "skipped":
                 tables["teams"].skipped -= 1
                 tables["teams"].updated += 1
@@ -1342,6 +1395,7 @@ async def _run_replace_import(
 
     # Rupture de la circularité teams.manager_id -> users.id et trajets.parent_trajet_id -> trajets.id
     await db.execute(update(Team).values(manager_id=None))
+    await db.execute(delete(TeamManager))
     await db.execute(update(Trajet).values(parent_trajet_id=None))
 
     # Nettoyage des tables base vie & transport hors EXPORT_TABLES en ordre inverse des FK
@@ -1502,12 +1556,18 @@ async def _run_replace_import(
         )
         tables["users"].created = len(data.users)
 
-    # Passe 2 teams : restauration des manager_id
+    # Passe 2 teams : restauration des manager_id et team_managers
+    team_manager_inserts: list[dict[str, int]] = []
     for r in data.teams:
-        if r.manager_id is not None:
+        mids = _resolve_export_team_manager_ids(r)
+        if mids:
             await db.execute(
-                update(Team).where(Team.id == r.id).values(manager_id=r.manager_id)
+                update(Team).where(Team.id == r.id).values(manager_id=mids[0])
             )
+            for mid in mids:
+                team_manager_inserts.append({"team_id": r.id, "user_id": mid})
+    if team_manager_inserts:
+        await db.execute(insert(TeamManager), team_manager_inserts)
 
     if data.plans_roulement_journalier:
         await db.execute(

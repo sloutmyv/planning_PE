@@ -34,6 +34,7 @@ from app.services.planning_generator import (
     generate_planning_multi,
     regenerate_planning_multi,
 )
+from app.services.team_access import is_user_manager_of_team
 from app.services.planning_rules import compute_deviations_for_users
 from app.services.planning_view import get_planning_grid, get_planning_meta
 from app.services.time_utils import compute_assignment_work_and_pause_minutes
@@ -67,7 +68,7 @@ async def require_planning_write_for_team(
             "SERVICE_ACCESS_DENIED",
         )
     if current_user.role == UserRole.manager:
-        if current_user.equipe_id == team.id or team.manager_id == current_user.id:
+        if await is_user_manager_of_team(db, current_user, team):
             return team
         raise AppError(
             403,

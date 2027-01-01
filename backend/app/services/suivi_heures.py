@@ -25,6 +25,7 @@ from app.services.planning_generator import (
     compute_cycle_week_and_day,
 )
 from app.services.planning_rules import shift_interval
+from app.services.team_access import manager_team_condition
 from app.services.time_utils import (
     _plan_pause_interval_for_anchor,
     compute_assignment_work_and_pause_minutes,
@@ -418,14 +419,11 @@ async def _resolve_rbac_scope(
         return False, None, current_user.service_id
 
     # UserRole.manager
-    team_conds = [Team.manager_id == current_user.id]
-    if current_user.equipe_id is not None:
-        team_conds.append(Team.id == current_user.equipe_id)
     manager_team_rows = (
         await db.execute(
             select(Team, Departement)
             .join(Departement, Team.departement_id == Departement.id)
-            .where(or_(*team_conds))
+            .where(manager_team_condition(current_user))
         )
     ).all()
     allowed_team_ids = {t.id for t, _d in manager_team_rows}

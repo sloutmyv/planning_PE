@@ -20,7 +20,7 @@ from app.models.equipe_poste import EquipePoste
 from app.models.mise_a_blanc import MiseABlanc
 from app.models.poste import Poste
 from app.models.service import Service
-from app.models.team import Team
+from app.models.team import Team, TeamManager
 from app.models.transport import Transport
 from app.models.user import TypeAgent, User, UserRole, UserStatut
 from app.schemas.agent import (
@@ -327,19 +327,21 @@ async def delete_agent(
             "CANNOT_DELETE_SELF",
         )
 
+    is_manager_cond = or_(
+        Team.manager_id == agent_id,
+        Team.id.in_(
+            select(TeamManager.team_id).where(TeamManager.user_id == agent_id)
+        ),
+    )
     mgr_count = int(
-        (
-            await db.execute(
-                select(func.count(Team.id)).where(Team.manager_id == agent_id)
-            )
-        ).scalar_one()
+        (await db.execute(select(func.count(Team.id)).where(is_manager_cond))).scalar_one()
     )
     mgr_rows = [
         (row.id, row.nom)
         for row in (
             await db.execute(
                 select(Team.id, Team.nom)
-                .where(Team.manager_id == agent_id)
+                .where(is_manager_cond)
                 .order_by(Team.nom, Team.id)
                 .limit(10)
             )
@@ -575,9 +577,44 @@ async def detach_agent_links(
     """Détache un agent des équipes dont il est manager et supprime ses affectations."""
     await _get_agent_or_404(db, agent_id)
 
-    mgr_res = await db.execute(
-        update(Team).where(Team.manager_id == agent_id).values(manager_id=None)
+    affected_team_ids = set(
+        (
+            await db.execute(
+                select(Team.id).where(
+                    or_(
+                        Team.manager_id == agent_id,
+                        Team.id.in_(
+                            select(TeamManager.team_id).where(
+                                TeamManager.user_id == agent_id
+                            )
+                        ),
+                    )
+                )
+            )
+        ).scalars().all()
     )
+    managed_teams_count = len(affected_team_ids)
+
+    await db.execute(delete(TeamManager).where(TeamManager.user_id == agent_id))
+    await db.flush()
+
+    primary_teams = (
+        await db.execute(select(Team).where(Team.manager_id == agent_id))
+    ).scalars().all()
+    if primary_teams:
+        primary_team_ids = [t.id for t in primary_teams]
+        remaining_rows = (
+            await db.execute(
+                select(TeamManager.team_id, TeamManager.user_id)
+                .where(TeamManager.team_id.in_(primary_team_ids))
+                .order_by(TeamManager.team_id.asc(), TeamManager.id.asc())
+            )
+        ).all()
+        next_mgr_by_team: dict[int, int] = {}
+        for tid, uid in remaining_rows:
+            next_mgr_by_team.setdefault(tid, uid)
+        for t in primary_teams:
+            t.manager_id = next_mgr_by_team.get(t.id)
     aff_res = await db.execute(
         delete(AffectationAgentPoste).where(
             AffectationAgentPoste.user_id == agent_id
@@ -605,7 +642,7 @@ async def detach_agent_links(
     await db.commit()
 
     detached: dict[str, int] = {
-        "managed_teams": int(mgr_res.rowcount or 0),
+        "managed_teams": managed_teams_count,
         "affectations_agent_poste": int(aff_res.rowcount or 0),
         "assignments": int(assign_res.rowcount or 0),
     }

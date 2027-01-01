@@ -3037,3 +3037,160 @@ async def test_clear_planning_multi_dry_run_preserve_manual_and_rbac(
     assert r_apply_all.json()["preserved"] == 0
     final_rows = (await db_session.execute(select(Assignment))).scalars().all()
     assert [a.date for a in final_rows] == [date(2026, 10, 5)]
+
+
+async def test_second_manager_in_team_managers_has_full_team_rbac(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    """Un 2e manager (team_managers uniquement, sans team.manager_id ni equipe_id) peut gérer l'équipe."""
+    from app.models.team import TeamManager
+
+    env = await _seed_planning_env(db_session)
+    team = env["t1"]
+    svc = env["s1"]
+    dept = env["d1"]
+    other_team = env["t1_other"]
+
+    mgr_primary = User(
+        matricule="RBAC_MM1",
+        nom="Primary",
+        prenom="Paul",
+        role=UserRole.manager,
+        service_id=svc.id,
+        departement_id=dept.id,
+    )
+    mgr_second = User(
+        matricule="RBAC_MM2",
+        nom="Second",
+        prenom="Sarah",
+        role=UserRole.manager,
+        service_id=svc.id,
+        departement_id=dept.id,
+        equipe_id=other_team.id,
+    )
+    mgr_outsider = User(
+        matricule="RBAC_MM3",
+        nom="Outsider",
+        prenom="Marc",
+        role=UserRole.manager,
+        service_id=svc.id,
+        departement_id=dept.id,
+    )
+    agent = User(
+        matricule="RBAC_AG1",
+        nom="Agent",
+        prenom="Leo",
+        role=UserRole.agent,
+        service_id=svc.id,
+        departement_id=dept.id,
+        equipe_id=team.id,
+    )
+    db_session.add_all([mgr_primary, mgr_second, mgr_outsider, agent])
+    await db_session.flush()
+
+    team.manager_id = mgr_primary.id
+    db_session.add_all(
+        [
+            TeamManager(team_id=team.id, user_id=mgr_primary.id),
+            TeamManager(team_id=team.id, user_id=mgr_second.id),
+            AffectationAgentPoste(
+                user_id=agent.id,
+                equipe_poste_id=env["ep1"].id,
+                equipe_id=team.id,
+                poste_id=env["p1"].id,
+                date_debut=date(2026, 6, 1),
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    second_headers = _auth_headers(mgr_second)
+    outsider_headers = _auth_headers(mgr_outsider)
+
+    # 1. planning/meta -> can_edit=True pour agent de team
+    meta_resp = await api_client.get(
+        "/api/v1/planning/meta", headers=second_headers
+    )
+    assert meta_resp.status_code == 200
+    meta_agent = next(
+        a for a in meta_resp.json()["agents"] if a["id"] == agent.id
+    )
+    assert meta_agent["can_edit"] is True
+
+    # 2. planning/departement -> can_edit=True pour mgr_second, False pour mgr_outsider
+    grid_second = await api_client.get(
+        "/api/v1/planning/departement",
+        headers=second_headers,
+        params={"period": "1w", "date": "2026-06-08", "equipe_id": team.id},
+    )
+    assert grid_second.status_code == 200, grid_second.text
+    row_second = next(
+        r for r in grid_second.json()["rows"] if r["user_id"] == agent.id
+    )
+    assert row_second["can_edit"] is True
+
+    grid_outsider = await api_client.get(
+        "/api/v1/planning/departement",
+        headers=outsider_headers,
+        params={"period": "1w", "date": "2026-06-08", "equipe_id": team.id},
+    )
+    assert grid_outsider.status_code == 200, grid_outsider.text
+    row_outsider = next(
+        r for r in grid_outsider.json()["rows"] if r["user_id"] == agent.id
+    )
+    assert row_outsider["can_edit"] is False
+
+    # 3. planning/generate -> 200 pour mgr_second, 403 pour mgr_outsider
+    gen_payload = {
+        "equipe_id": team.id,
+        "date_debut": "2026-06-08",
+        "date_fin": "2026-06-14",
+        "dry_run": True,
+    }
+    assert (
+        await api_client.post(
+            "/api/v1/planning/generate", headers=second_headers, json=gen_payload
+        )
+    ).status_code == 200
+    assert (
+        await api_client.post(
+            "/api/v1/planning/generate", headers=outsider_headers, json=gen_payload
+        )
+    ).status_code == 403
+
+    # 4. POST /assignments -> 201 pour mgr_second, 403 pour mgr_outsider
+    assign_payload = {
+        "user_id": agent.id,
+        "equipe_id": team.id,
+        "date": "2026-06-08",
+        "demi_journee": "07-19",
+        "type_horaire_id": env["st_jt"].id,
+    }
+    r_assign_ok = await api_client.post(
+        "/api/v1/assignments", headers=second_headers, json=assign_payload
+    )
+    assert r_assign_ok.status_code == 201, r_assign_ok.text
+    assert (
+        await api_client.post(
+            "/api/v1/assignments", headers=outsider_headers, json=assign_payload
+        )
+    ).status_code == 403
+
+    # 5. GET /suivi/heures -> 200 pour mgr_second sur team, 403 pour mgr_outsider
+    suivi_params = {
+        "start_date": "2026-06-01",
+        "end_date": "2026-06-30",
+        "equipe_id": team.id,
+    }
+    assert (
+        await api_client.get(
+            "/api/v1/suivi/heures", headers=second_headers, params=suivi_params
+        )
+    ).status_code == 200
+    assert (
+        await api_client.get(
+            "/api/v1/suivi/heures", headers=outsider_headers, params=suivi_params
+        )
+    ).status_code == 403
+

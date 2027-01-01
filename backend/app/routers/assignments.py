@@ -31,6 +31,7 @@ from app.schemas.assignment import (
 from app.schemas.planning import AssignmentOut
 from app.services.planning_generator import map_plan_journalier_to_demi_journee
 from app.services.planning_rules import check_assignment_conflicts, shift_interval
+from app.services.team_access import is_user_manager_of_team
 from app.services.time_utils import (
     compute_assignment_work_and_pause_minutes,
     slice_interval_to_half_days,
@@ -126,10 +127,7 @@ async def require_assignment_write_access(
         if (
             resolved_equipe_id is not None
             and team is not None
-            and (
-                current_user.equipe_id == resolved_equipe_id
-                or team.manager_id == current_user.id
-            )
+            and await is_user_manager_of_team(db, current_user, team)
         ):
             return target_user, resolved_equipe_id, resolved_service_id
         raise AppError(

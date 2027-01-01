@@ -1229,3 +1229,117 @@ async def test_json_export_import_shift_type_categorie(
     ).scalar_one()
     assert leg_r.categorie == "repos"
     assert leg_t.categorie == "travail"
+
+
+async def test_export_import_json_multi_managers_merge_replace_and_legacy(
+    api_client: httpx.AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    from app.models.team import TeamManager
+
+    env = await _seed_full_json_env(db_session)
+    headers = _auth_headers(env["admin"])
+    t1 = env["t1"]
+    t1_id = t1.id
+    mgr1 = env["mgr"]
+    mgr1_id = mgr1.id
+    mgr2 = User(
+        matricule="J_MGR2",
+        nom="CoManager",
+        prenom="Julie",
+        role=UserRole.manager,
+        service_id=env["s1"].id,
+        departement_id=env["d1"].id,
+    )
+    db_session.add(mgr2)
+    await db_session.flush()
+    mgr2_id = mgr2.id
+    db_session.add_all(
+        [
+            TeamManager(team_id=t1_id, user_id=mgr1_id),
+            TeamManager(team_id=t1_id, user_id=mgr2_id),
+        ]
+    )
+    await db_session.commit()
+
+    # 1. Export contient manager_ids = [mgr1_id, mgr2_id]
+    exp_resp = await api_client.get("/api/v1/export/json", headers=headers)
+    assert exp_resp.status_code == 200
+    dump = exp_resp.json()
+    team_entry = next(t for t in dump["data"]["teams"] if t["id"] == t1_id)
+    assert team_entry["manager_id"] == mgr1_id
+    assert team_entry["manager_ids"] == [mgr1_id, mgr2_id]
+
+    # 2. Suppression de mgr2 dans team_managers puis import merge -> restaure [mgr1, mgr2]
+    tm_to_del = (
+        await db_session.execute(
+            select(TeamManager).where(
+                TeamManager.team_id == t1_id, TeamManager.user_id == mgr2_id
+            )
+        )
+    ).scalar_one()
+    await db_session.delete(tm_to_del)
+    await db_session.commit()
+
+    merge_resp = await api_client.post(
+        "/api/v1/export/json/import",
+        params={"mode": "merge", "dry_run": "false"},
+        json=dump,
+        headers=headers,
+    )
+    assert merge_resp.status_code == 200, merge_resp.text
+    db_session.expire_all()
+    tm_after_merge = (
+        await db_session.execute(
+            select(TeamManager.user_id)
+            .where(TeamManager.team_id == t1_id)
+            .order_by(TeamManager.id.asc())
+        )
+    ).scalars().all()
+    assert len(tm_after_merge) == 2
+    assert set(tm_after_merge) == {mgr1_id, mgr2_id}
+
+    # 3. Import replace restaure aussi les 2 managers dans team_managers
+    replace_resp = await api_client.post(
+        "/api/v1/export/json/import",
+        params={"mode": "replace", "dry_run": "false"},
+        json=dump,
+        headers=headers,
+    )
+    assert replace_resp.status_code == 200, replace_resp.text
+    db_session.expire_all()
+    tm_after_replace = (
+        await db_session.execute(
+            select(TeamManager.user_id)
+            .where(TeamManager.team_id == t1_id)
+            .order_by(TeamManager.id.asc())
+        )
+    ).scalars().all()
+    assert list(tm_after_replace) == [mgr1_id, mgr2_id]
+    t1_reloaded = await db_session.get(Team, t1_id)
+    assert t1_reloaded is not None and t1_reloaded.manager_id == mgr1_id
+
+    # 4. Dump legacy (sans manager_ids, uniquement manager_id) reste 100% compatible
+    legacy_dump = dict(dump)
+    legacy_dump["data"] = dict(dump["data"])
+    legacy_teams = []
+    for t in dump["data"]["teams"]:
+        t_copy = dict(t)
+        t_copy.pop("manager_ids", None)
+        legacy_teams.append(t_copy)
+    legacy_dump["data"]["teams"] = legacy_teams
+    leg_resp = await api_client.post(
+        "/api/v1/export/json/import",
+        params={"mode": "merge", "dry_run": "false"},
+        json=legacy_dump,
+        headers=headers,
+    )
+    assert leg_resp.status_code == 200, leg_resp.text
+    db_session.expire_all()
+    tm_after_legacy = (
+        await db_session.execute(
+            select(TeamManager.user_id).where(TeamManager.team_id == t1_id)
+        )
+    ).scalars().all()
+    assert list(tm_after_legacy) == [mgr1_id]
+

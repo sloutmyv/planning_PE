@@ -1026,3 +1026,84 @@ async def test_double_anti_overlap_on_equipe_poste(
         )
     ).json()
     assert len(comp_t2["postes"]) == 0
+
+
+async def test_agent_delete_guard_and_detach_multi_managers(
+    api_client: httpx.AsyncClient,
+    admin_auth_headers: dict[str, str],
+) -> None:
+    svc = (
+        await api_client.post(
+            "/api/v1/admin/services",
+            headers=admin_auth_headers,
+            json={"code": "S_MM", "nom": "Service Multi Mgr"},
+        )
+    ).json()
+    dept = (
+        await api_client.post(
+            "/api/v1/admin/departements",
+            headers=admin_auth_headers,
+            json={"code": "D_MM", "nom": "Dept MM", "service_id": svc["id"]},
+        )
+    ).json()
+    mgr1 = (
+        await api_client.post(
+            "/api/v1/admin/agents",
+            headers=admin_auth_headers,
+            json={"matricule": "MM_DEL1", "nom": "Un", "prenom": "Mgr", "role": "manager"},
+        )
+    ).json()
+    mgr2 = (
+        await api_client.post(
+            "/api/v1/admin/agents",
+            headers=admin_auth_headers,
+            json={"matricule": "MM_DEL2", "nom": "Deux", "prenom": "Mgr", "role": "manager"},
+        )
+    ).json()
+    team = (
+        await api_client.post(
+            "/api/v1/admin/equipes",
+            headers=admin_auth_headers,
+            json={
+                "nom": "Équipe Duo",
+                "departement_id": dept["id"],
+                "manager_ids": [mgr1["id"], mgr2["id"]],
+            },
+        )
+    ).json()
+
+    # Le 2e manager (absent de team.manager_id) doit être bloqué en 409 CONFLICT_IN_USE
+    del_mgr2 = await api_client.delete(
+        f"/api/v1/admin/agents/{mgr2['id']}",
+        headers=admin_auth_headers,
+    )
+    assert del_mgr2.status_code == 409
+    assert del_mgr2.json()["code"] == "CONFLICT_IN_USE"
+    link_keys = {g["type"] for g in del_mgr2.json()["context"]["links"]}
+    assert "managed_teams" in link_keys
+
+    # Détacher mgr1 (manager principal) promeut automatiquement mgr2 en manager_id
+    detach_mgr1 = await api_client.post(
+        f"/api/v1/admin/agents/{mgr1['id']}/detach-links",
+        headers=admin_auth_headers,
+    )
+    assert detach_mgr1.status_code == 200
+    assert detach_mgr1.json()["detached"]["managed_teams"] == 1
+
+    team_after = (
+        await api_client.get(
+            f"/api/v1/admin/equipes/{team['id']}",
+            headers=admin_auth_headers,
+        )
+    ).json()
+    assert team_after["manager_id"] == mgr2["id"]
+    assert team_after["manager_ids"] == [mgr2["id"]]
+    assert team_after["manager_nom"] == "Mgr Deux"
+
+    # mgr1 peut maintenant être supprimé proprement
+    del_mgr1_ok = await api_client.delete(
+        f"/api/v1/admin/agents/{mgr1['id']}",
+        headers=admin_auth_headers,
+    )
+    assert del_mgr1_ok.status_code == 204
+

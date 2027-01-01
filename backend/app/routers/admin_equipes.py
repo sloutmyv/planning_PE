@@ -17,7 +17,7 @@ from app.models.equipe_poste_jour_ferie import EquipePosteJourFerie
 from app.models.plan_roulement import PlanRoulement
 from app.models.poste import Poste
 from app.models.service import Service
-from app.models.team import Team
+from app.models.team import Team, TeamManager
 from app.models.user import User
 from app.schemas.common import PaginatedResponse, build_paginated
 from app.schemas.team import (
@@ -50,17 +50,16 @@ router = APIRouter(
 )
 
 
-def _format_manager_nom(manager: User | None) -> str | None:
-    if manager is None:
-        return None
-    full_name = f"{manager.prenom} {manager.nom}".strip()
-    return full_name or None
+def _format_managers_nom(managers: list[User]) -> str | None:
+    names = [f"{m.prenom} {m.nom}".strip() for m in managers]
+    non_empty = [name for name in names if name]
+    return ", ".join(non_empty) if non_empty else None
 
 
 def _to_out(
     team: Team,
     departement_nom: str | None,
-    manager: User | None,
+    managers: list[User],
     postes_count: int = 0,
     agents_count: int = 0,
     service_id: int | None = None,
@@ -76,14 +75,99 @@ def _to_out(
         service_nom=service_nom,
         couleur=team.couleur,
         ordre=team.ordre,
-        manager_id=team.manager_id,
-        manager_nom=_format_manager_nom(manager),
+        manager_id=managers[0].id if managers else None,
+        manager_nom=_format_managers_nom(managers),
+        manager_ids=[m.id for m in managers],
+        managers=[ManagerOptionOut.model_validate(m) for m in managers],
         effectif_cible=team.effectif_cible,
         postes_count=postes_count,
         agents_count=agents_count,
         created_at=team.created_at,
         updated_at=team.updated_at,
     )
+
+
+async def _load_team_managers_map(
+    db: AsyncSession, teams: list[Team]
+) -> dict[int, list[User]]:
+    if not teams:
+        return {}
+
+    team_ids = [t.id for t in teams]
+    rows = (
+        await db.execute(
+            select(TeamManager.team_id, User)
+            .join(User, TeamManager.user_id == User.id)
+            .where(TeamManager.team_id.in_(team_ids))
+            .order_by(TeamManager.team_id.asc(), TeamManager.id.asc())
+        )
+    ).all()
+
+    managers_map: dict[int, list[User]] = {tid: [] for tid in team_ids}
+    seen_by_team: dict[int, set[int]] = {tid: set() for tid in team_ids}
+    for tid, user in rows:
+        if user.id not in seen_by_team[tid]:
+            managers_map[tid].append(user)
+            seen_by_team[tid].add(user.id)
+
+    missing_primary_ids: set[int] = set()
+    for team in teams:
+        if (
+            team.manager_id is not None
+            and team.manager_id not in seen_by_team[team.id]
+        ):
+            missing_primary_ids.add(team.manager_id)
+
+    if missing_primary_ids:
+        legacy_users = {
+            u.id: u
+            for u in (
+                await db.execute(
+                    select(User).where(User.id.in_(missing_primary_ids))
+                )
+            ).scalars().all()
+        }
+        for team in teams:
+            if (
+                team.manager_id is not None
+                and team.manager_id not in seen_by_team[team.id]
+                and team.manager_id in legacy_users
+            ):
+                managers_map[team.id].insert(0, legacy_users[team.manager_id])
+                seen_by_team[team.id].add(team.manager_id)
+
+    return managers_map
+
+
+def _resolve_manager_ids_create(payload: TeamCreate) -> tuple[list[int], str]:
+    if "manager_ids" in payload.model_fields_set and payload.manager_ids is not None:
+        return payload.manager_ids, "manager_ids"
+    if payload.manager_id is not None:
+        return [payload.manager_id], "manager_id"
+    return [], "manager_ids"
+
+
+def _resolve_manager_ids_update(
+    payload: TeamUpdate,
+) -> tuple[bool, list[int], str]:
+    if "manager_ids" in payload.model_fields_set:
+        return True, payload.manager_ids or [], "manager_ids"
+    if "manager_id" in payload.model_fields_set:
+        return (
+            True,
+            [payload.manager_id] if payload.manager_id is not None else [],
+            "manager_id",
+        )
+    return False, [], "manager_ids"
+
+
+async def _sync_team_managers(
+    db: AsyncSession, team: Team, manager_ids: list[int]
+) -> None:
+    team.manager_id = manager_ids[0] if manager_ids else None
+    await db.execute(delete(TeamManager).where(TeamManager.team_id == team.id))
+    for uid in manager_ids:
+        db.add(TeamManager(team_id=team.id, user_id=uid))
 
 
 async def _get_team_counts(
@@ -135,12 +219,31 @@ async def _get_departement_or_404(db: AsyncSession, departement_id: int) -> Depa
     return departement
 
 
-async def _get_manager_or_404(db: AsyncSession, manager_id: int) -> User:
-    result = await db.execute(select(User).where(User.id == manager_id))
-    manager = result.scalar_one_or_none()
-    if manager is None:
-        raise AppError(404, "Responsable introuvable", "NOT_FOUND", field="manager_id")
-    return manager
+async def _get_managers_or_404(
+    db: AsyncSession,
+    manager_ids: list[int],
+    field: str = "manager_ids",
+) -> list[User]:
+    if not manager_ids:
+        return []
+    rows = (
+        await db.execute(select(User).where(User.id.in_(manager_ids)))
+    ).scalars().all()
+    users_by_id = {u.id: u for u in rows}
+    ordered: list[User] = []
+    for mid in manager_ids:
+        user = users_by_id.get(mid)
+        if user is None:
+            raise AppError(404, "Responsable introuvable", "NOT_FOUND", field=field)
+        if user.is_vacant_placeholder:
+            raise AppError(
+                422,
+                "L'agent système Poste Vacant ne peut pas être manager d'une équipe",
+                "VACANT_AGENT_NOT_ALLOWED",
+                field=field,
+            )
+        ordered.append(user)
+    return ordered
 
 
 async def _get_team_or_404(
@@ -209,7 +312,11 @@ async def list_manager_options(
     """Liste des utilisateurs actifs éligibles comme responsables d'équipe."""
     stmt = (
         select(User)
-        .where(User.is_active.is_(True), User.date_depart.is_(None))
+        .where(
+            User.is_active.is_(True),
+            User.date_depart.is_(None),
+            User.is_vacant_placeholder.is_(False),
+        )
         .order_by(User.nom, User.prenom, User.id)
     )
     users = (await db.execute(stmt)).scalars().all()
@@ -241,10 +348,9 @@ async def list_equipes(
             Departement, Team.departement_id == Departement.id
         )
     items_stmt = (
-        select(Team, Departement.nom, Service.id, Service.nom, User)
+        select(Team, Departement.nom, Service.id, Service.nom)
         .join(Departement, Team.departement_id == Departement.id)
         .join(Service, Departement.service_id == Service.id)
-        .outerjoin(User, Team.manager_id == User.id)
     )
     if filters:
         count_stmt = count_stmt.where(*filters)
@@ -257,21 +363,23 @@ async def list_equipes(
         .limit(page_size)
     )
     rows = (await db.execute(items_stmt)).all()
-    team_ids = [team.id for team, _, _, _, _ in rows]
+    teams_list = [team for team, _, _, _ in rows]
+    team_ids = [team.id for team in teams_list]
     postes_counts, agents_counts = await _get_team_counts(db, team_ids)
+    managers_map = await _load_team_managers_map(db, teams_list)
 
     return build_paginated(
         items=[
             _to_out(
                 team,
                 dept_nom,
-                manager,
+                managers_map.get(team.id, []),
                 postes_count=postes_counts.get(team.id, 0),
                 agents_count=agents_counts.get(team.id, 0),
                 service_id=svc_id,
                 service_nom=svc_nom,
             )
-            for team, dept_nom, svc_id, svc_nom, manager in rows
+            for team, dept_nom, svc_id, svc_nom in rows
         ],
         total=total,
         page=page,
@@ -286,21 +394,21 @@ async def get_equipe(
 ) -> TeamOut:
     """Retourne le détail d'une équipe par son identifiant."""
     result = await db.execute(
-        select(Team, Departement.nom, Service.id, Service.nom, User)
+        select(Team, Departement.nom, Service.id, Service.nom)
         .join(Departement, Team.departement_id == Departement.id)
         .join(Service, Departement.service_id == Service.id)
-        .outerjoin(User, Team.manager_id == User.id)
         .where(Team.id == team_id)
     )
     row = result.one_or_none()
     if row is None:
         raise AppError(404, "Équipe introuvable", "NOT_FOUND", field="team_id")
-    team, dept_nom, svc_id, svc_nom, manager = row
+    team, dept_nom, svc_id, svc_nom = row
     postes_counts, agents_counts = await _get_team_counts(db, [team.id])
+    managers_map = await _load_team_managers_map(db, [team])
     return _to_out(
         team,
         dept_nom,
-        manager,
+        managers_map.get(team.id, []),
         postes_count=postes_counts.get(team.id, 0),
         agents_count=agents_counts.get(team.id, 0),
         service_id=svc_id,
@@ -316,13 +424,17 @@ async def create_equipe(
     """Crée une nouvelle équipe rattachée à un département existant."""
     departement = await _get_departement_or_404(db, payload.departement_id)
     service = await db.get(Service, departement.service_id)
-    manager: User | None = None
-    if payload.manager_id is not None:
-        manager = await _get_manager_or_404(db, payload.manager_id)
+    manager_ids, err_field = _resolve_manager_ids_create(payload)
+    managers = await _get_managers_or_404(db, manager_ids, field=err_field)
 
-    team = Team(**payload.model_dump())
+    data = payload.model_dump(exclude={"manager_ids", "manager_id"})
+    data["manager_id"] = manager_ids[0] if manager_ids else None
+    team = Team(**data)
     db.add(team)
     try:
+        await db.flush()
+        for uid in manager_ids:
+            db.add(TeamManager(team_id=team.id, user_id=uid))
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
@@ -336,7 +448,7 @@ async def create_equipe(
     return _to_out(
         team,
         departement.nom,
-        manager,
+        managers,
         service_id=departement.service_id,
         service_nom=service.nom if service else None,
     )
@@ -356,13 +468,23 @@ async def update_equipe(
     departement = await _get_departement_or_404(db, target_departement_id)
     service = await db.get(Service, departement.service_id)
 
-    target_manager_id = updates.get("manager_id", team.manager_id)
-    manager: User | None = None
-    if target_manager_id is not None:
-        manager = await _get_manager_or_404(db, target_manager_id)
+    managers_changed, target_manager_ids, err_field = _resolve_manager_ids_update(
+        payload
+    )
+    if managers_changed:
+        managers = await _get_managers_or_404(
+            db, target_manager_ids, field=err_field
+        )
+    else:
+        managers_map = await _load_team_managers_map(db, [team])
+        managers = managers_map.get(team.id, [])
 
+    updates.pop("manager_id", None)
+    updates.pop("manager_ids", None)
     for field_name, value in updates.items():
         setattr(team, field_name, value)
+    if managers_changed:
+        await _sync_team_managers(db, team, target_manager_ids)
     try:
         await db.commit()
     except IntegrityError as exc:
@@ -378,7 +500,7 @@ async def update_equipe(
     return _to_out(
         team,
         departement.nom,
-        manager,
+        managers,
         postes_count=postes_counts.get(team.id, 0),
         agents_count=agents_counts.get(team.id, 0),
         service_id=departement.service_id,
@@ -692,21 +814,21 @@ async def get_equipe_composition(
     """Retourne l'équipe, ses postes rattachés (agents, plans, jours fériés) et les agents non affectés."""
     team_row = (
         await db.execute(
-            select(Team, Departement.nom, User)
+            select(Team, Departement.nom)
             .join(Departement, Team.departement_id == Departement.id)
-            .outerjoin(User, Team.manager_id == User.id)
             .where(Team.id == team_id)
         )
     ).one_or_none()
     if team_row is None:
         raise AppError(404, "Équipe introuvable", "NOT_FOUND", field="team_id")
 
-    team, dept_nom, manager = team_row
+    team, dept_nom = team_row
     postes_counts, agents_counts = await _get_team_counts(db, [team.id])
+    managers_map = await _load_team_managers_map(db, [team])
     team_out = _to_out(
         team,
         dept_nom,
-        manager,
+        managers_map.get(team.id, []),
         postes_count=postes_counts.get(team.id, 0),
         agents_count=agents_counts.get(team.id, 0),
     )

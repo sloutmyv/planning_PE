@@ -540,7 +540,7 @@ Effacer (ou prévisualiser avec `dry_run: true`) les créneaux de planning d'une
 |------|----------------------|-----------------------|
 | `admin` | Tous les services | — |
 | `cadre` | Son service de rattachement (`service_id`) | `403 SERVICE_ACCESS_DENIED` |
-| `manager` | Son équipe (`equipe_id == team.id` ou `team.manager_id == current_user.id`) | `403 TEAM_ACCESS_DENIED` |
+| `manager` | Ses équipes (`equipe_id == team.id`, `team.manager_id == current_user.id` ou présence dans `team_managers`) | `403 TEAM_ACCESS_DENIED` |
 | `agent` | Lecture seule (aucune écriture) | `403 PLANNING_WRITE_DENIED` |
 
 **Multi-créneaux par demi-journée (migration `0010_assignments_multi_slot`)** : la contrainte d'unicité `uq_assignments_user_date_demi` est remplacée par l'index non unique `ix_assignments_user_date_demi` sur `(user_id, date, demi_journee)` afin d'autoriser le fractionnement multi-créneaux au sein d'une même demi-journée.
@@ -801,7 +801,7 @@ Gestion départements. **Prérequis** : ≥ 1 Service.
 
 Gestion équipes. **Prérequis** : ≥ 1 Département.
 
-**Champs** : nom (unique par `(departement_id, nom)`), description, departement_id, departement_nom, `service_id`, `service_nom`, couleur, `ordre` (`int >= 0`, saisie libre `step=1`, défaut `10`), manager_id, effectif_cible (tri : `(ordre ASC, nom ASC, id ASC)` ; filtre query param `service_id` disponible sur `GET /admin/equipes` ; `code`, `date_cloture` et filtre `include_closed` retirés)
+**Champs** : nom (unique par `(departement_id, nom)`), description, departement_id, departement_nom, `service_id`, `service_nom`, couleur, `ordre` (`int >= 0`, saisie libre `step=1`, défaut `10`), `manager_ids` (`list[int]`, multi-managers via `team_managers`), `managers` (`list[{id, matricule, nom, prenom}]`), `manager_id` / `manager_nom` (rétrocompatibilité : premier manager et noms joints par `, `), effectif_cible (tri : `(ordre ASC, nom ASC, id ASC)` ; filtre query param `service_id` disponible sur `GET /admin/equipes` ; `code`, `date_cloture` et filtre `include_closed` retirés)
 
 #### Composition d'équipe (`EquipePoste`, `AffectationAgentPoste`, `AffectationPlanPoste`)
 

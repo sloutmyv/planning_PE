@@ -175,7 +175,7 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
     ).toBeInTheDocument();
     await user.type(within(dialog).getByLabelText(/Nom/i), "Équipe Quart A");
     await user.selectOptions(within(dialog).getByLabelText(/^Département/i), "10");
-    await user.selectOptions(within(dialog).getByLabelText(/^Manager$/i), "5");
+    await user.selectOptions(within(dialog).getByLabelText(/^Manager\(s\)$/i), "5");
     await user.type(within(dialog).getByLabelText(/Effectif cible/i), "6");
     await user.type(within(dialog).getByLabelText(/^Couleur$/i), "#0EA5E9");
     await user.click(within(dialog).getByRole("button", { name: "Créer" }));
@@ -202,6 +202,7 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
             ordre: 10,
             couleur: "#0EA5E9",
             manager_id: 5,
+            manager_ids: [5],
             effectif_cible: 6,
           }),
         }),
@@ -1239,5 +1240,154 @@ describe("Planning PE — Équipes, Composition et Postes", () => {
     expect(
       within(agentSelect).getByRole("option", { name: "E2968 — Joël SIOREMU" }),
     ).toBeInTheDocument();
+  });
+
+  it("permet d'affecter plusieurs managers, d'en retirer un et d'afficher tous les badges dans Manager(s)", async () => {
+    const departements: Departement[] = [
+      {
+        id: 10,
+        code: "PROD",
+        nom: "Production",
+        service_id: 1,
+        service_nom: "Centrale Nouméa",
+        ordre: 10,
+        date_cloture: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+    const managers: ManagerOption[] = [
+      { id: 5, matricule: "MGR01", nom: "Dupont", prenom: "Jean" },
+      { id: 6, matricule: "MGR02", nom: "Martin", prenom: "Claire" },
+      { id: 7, matricule: "MGR03", nom: "Bernard", prenom: "Luc" },
+    ];
+    const createdTeam: Team = {
+      id: 22,
+      nom: "Équipe Duo",
+      description: null,
+      departement_id: 10,
+      departement_nom: "Production",
+      ordre: 10,
+      couleur: "#0EA5E9",
+      manager_id: 5,
+      manager_nom: "Jean Dupont, Claire Martin",
+      manager_ids: [5, 6],
+      managers: [managers[0], managers[1]],
+      effectif_cible: 4,
+      postes_count: 0,
+      agents_count: 0,
+      created_at: "2026-01-02T00:00:00Z",
+      updated_at: "2026-01-02T00:00:00Z",
+    };
+
+    let listCalls = 0;
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (url.endsWith("/api/v1/auth/refresh")) return jsonResponse(makeTokenResponse(), 200);
+      if (url.startsWith("/api/v1/admin/departements")) {
+        return jsonResponse(
+          { items: departements, total: 1, page: 1, page_size: 200, pages: 1 },
+          200,
+        );
+      }
+      if (url.endsWith("/api/v1/admin/equipes/managers")) return jsonResponse(managers, 200);
+      if (url.startsWith("/api/v1/admin/equipes") && method === "GET") {
+        if (url.includes("page_size=200")) {
+          return jsonResponse({ items: [], total: 0, page: 1, page_size: 200, pages: 1 }, 200);
+        }
+        listCalls += 1;
+        const items = listCalls === 1 ? [] : [createdTeam];
+        return jsonResponse(
+          { items, total: items.length, page: 1, page_size: 20, pages: 1 },
+          200,
+        );
+      }
+      if (url.endsWith("/api/v1/admin/equipes") && method === "POST") {
+        return jsonResponse(createdTeam, 201);
+      }
+      if (url.endsWith("/api/v1/admin/equipes/22") && method === "PUT") {
+        return jsonResponse(
+          {
+            ...createdTeam,
+            manager_id: 6,
+            manager_ids: [6, 7],
+            manager_nom: "Claire Martin, Luc Bernard",
+            managers: [managers[1], managers[2]],
+          },
+          200,
+        );
+      }
+      return jsonResponse({ detail: `Unexpected URL: ${method} ${url}` }, 500);
+    });
+
+    const user = userEvent.setup();
+    renderWithRouter("/admin/equipes");
+
+    expect(await screen.findByText("Aucune équipe trouvée.")).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "Manager(s)" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Nouvelle équipe/i }));
+    const dialog = await screen.findByRole("dialog", { name: /Nouvelle équipe/i });
+    await user.type(within(dialog).getByLabelText(/Nom/i), "Équipe Duo");
+    await user.selectOptions(within(dialog).getByLabelText(/^Département/i), "10");
+    await user.selectOptions(within(dialog).getByLabelText(/^Manager\(s\)$/i), "5");
+    await user.selectOptions(within(dialog).getByLabelText(/^Manager\(s\)$/i), "6");
+    expect(within(dialog).getByRole("button", { name: "Retirer Jean Dupont" })).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("button", { name: "Retirer Claire Martin" }),
+    ).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Créer" }));
+
+    const teamRow = (await screen.findByText("Équipe Duo")).closest("tr");
+    expect(teamRow).not.toBeNull();
+    expect(within(teamRow!).getByText("Jean Dupont")).toBeInTheDocument();
+    expect(within(teamRow!).getByText("Claire Martin")).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/v1/admin/equipes",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({
+            nom: "Équipe Duo",
+            description: null,
+            departement_id: 10,
+            ordre: 10,
+            couleur: null,
+            manager_id: 5,
+            manager_ids: [5, 6],
+            effectif_cible: null,
+          }),
+        }),
+      );
+    });
+
+    // Édition : retrait de Jean Dupont, ajout de Luc Bernard
+    await user.click(screen.getByRole("button", { name: "Modifier" }));
+    const editDialog = await screen.findByRole("dialog", { name: /Modifier l'équipe/i });
+    await user.click(within(editDialog).getByRole("button", { name: "Retirer Jean Dupont" }));
+    await user.selectOptions(within(editDialog).getByLabelText(/^Manager\(s\)$/i), "7");
+    await user.click(within(editDialog).getByRole("button", { name: "Enregistrer" }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/v1/admin/equipes/22",
+        expect.objectContaining({
+          method: "PUT",
+          body: JSON.stringify({
+            nom: "Équipe Duo",
+            description: null,
+            departement_id: 10,
+            ordre: 10,
+            couleur: "#0EA5E9",
+            manager_id: 6,
+            manager_ids: [6, 7],
+            effectif_cible: 4,
+          }),
+        }),
+      );
+    });
   });
 });

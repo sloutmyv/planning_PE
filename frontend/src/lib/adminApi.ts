@@ -130,6 +130,8 @@ export interface Team {
   couleur: string | null;
   manager_id: number | null;
   manager_nom: string | null;
+  manager_ids?: number[];
+  managers?: ManagerOption[];
   effectif_cible: number | null;
   postes_count: number;
   agents_count: number;
@@ -144,6 +146,7 @@ export interface TeamPayload {
   ordre: number;
   couleur: string | null;
   manager_id: number | null;
+  manager_ids?: number[];
   effectif_cible: number | null;
 }
 
